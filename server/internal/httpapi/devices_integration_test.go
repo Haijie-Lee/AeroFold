@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
+	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -54,7 +56,13 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 	if err != nil {
 		t.Fatalf("NewSignerFromSeedB64: %v", err)
 	}
-	mux, err := httpapi.NewRouter(httpapi.Config{Version: "it-v1", Pool: pool, Signer: signer})
+	// keys/audit 装配（Task 5）：pepper 用固定测试值（≥32B，与生产 env 无关）
+	hasher := &keys.Hasher{Pepper: []byte("aerofold-integration-pepper-0123456789abcdef")}
+	keySvc := &keys.Service{DB: pool, Hasher: hasher}
+	auditor := &audit.Logger{DB: pool}
+	mux, err := httpapi.NewRouter(httpapi.Config{
+		Version: "it-v1", Pool: pool, Signer: signer, Keys: keySvc, Auditor: auditor,
+	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
@@ -115,10 +123,17 @@ func (k deviceKey) signNonce(t *testing.T, nonce string) string {
 	return base64.StdEncoding.EncodeToString(sig)
 }
 
-// cleanupDevice 按外键序清数据（device_auth_challenges 先于 devices），幂等。
+// cleanupDevice 按外键序清数据（receive_keys → device_auth_challenges → devices；
+// key_audit_log 无外键但随 actor_device_id 一并清），幂等。
 func cleanupDevice(t *testing.T, pool *store.Pool, deviceID string) {
 	t.Helper()
 	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `DELETE FROM receive_keys WHERE device_id = $1`, deviceID); err != nil {
+		t.Logf("cleanup receive_keys: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM key_audit_log WHERE actor_device_id = $1`, deviceID); err != nil {
+		t.Logf("cleanup key_audit_log: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `DELETE FROM device_auth_challenges WHERE device_id = $1`, deviceID); err != nil {
 		t.Logf("cleanup challenges: %v", err)
 	}

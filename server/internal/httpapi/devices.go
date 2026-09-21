@@ -65,8 +65,8 @@ type tokenResponse struct {
 	ExpiresAt   string `json:"expires_at"`
 }
 
-// decodeDeviceJSON 解码 JSON 请求体；失败即写 400 VALIDATION_FAILED 并返回 false。
-func decodeDeviceJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+// decodeJSON 解码 JSON 请求体；失败即写 400 VALIDATION_FAILED 并返回 false。
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request body is not valid JSON", nil)
 		return false
@@ -97,7 +97,7 @@ func fingerprintHex(pub []byte) string {
 func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req registerRequest
-		if !decodeDeviceJSON(w, r, &req) {
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 		pub, err := base64.StdEncoding.DecodeString(req.PublicKey)
@@ -149,7 +149,7 @@ func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc
 func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req challengeRequest
-		if !decodeDeviceJSON(w, r, &req) {
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 		if req.DeviceID == "" {
@@ -194,7 +194,7 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFun
 func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req tokenRequest
-		if !decodeDeviceJSON(w, r, &req) {
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 		sig, err := base64.StdEncoding.DecodeString(req.Signature)

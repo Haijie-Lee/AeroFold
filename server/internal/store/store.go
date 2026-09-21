@@ -60,6 +60,13 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return p.pool.QueryRow(ctx, sql, args...)
 }
 
+// Begin 开启 pgx 事务：keys Service 的「写路径与审计同事务」（F7）通路。
+// audit.KeyEvent 形参是 pgx.Tx（plan 签名逐字），故必须走 pgx 事务而非 SQLDB 的
+// database/sql Tx——与上方 Exec/Query/QueryRow 同为业务包的最小委托入口。
+func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.pool.Begin(ctx)
+}
+
 // Migrate 将嵌入迁移应用到 goose 版本位（幂等，可重复执行）。
 // 内部三步：SetDialect("postgres") → SetBaseFS(embedFS) → UpContext(ctx, db, MigrationsDir)。
 func Migrate(ctx context.Context, db *sql.DB) error {

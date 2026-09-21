@@ -11,8 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
+	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
@@ -35,7 +37,7 @@ func main() {
 	logger := slog.Default()
 
 	// 数据层装配（plan「路由装配」装配段）：DATABASE_URL → NewPool → Migrate → NewRouter。
-	// Signer/Limiter/keys/allowlist/audit 装配随各包落地追加（Task 3/5/6）。
+	// Signer/keys/audit 已落地；Limiter/allowlist 装配随 Task 6 追加。
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		// env 缺失 → 启动报错退出；compose 提供 dev 默认值兜底（GC2）
@@ -77,8 +79,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Limiter/keys/allowlist/audit 装配随各包落地追加（Task 5/6）。
-	mux, err := httpapi.NewRouter(httpapi.Config{Version: version, Pool: pool, Signer: signer})
+	// keys/audit 装配（Task 5）：AEROFOLD_KEY_PEPPER 为 Argon2id 服务端秘密，
+	// GC2 要求 ≥32 字节随机串——缺失或过短启动报错退出（compose dev 默认值兜底）
+	pepper := os.Getenv("AEROFOLD_KEY_PEPPER")
+	if len(pepper) < 32 {
+		logger.Error("AEROFOLD_KEY_PEPPER is required (at least 32 bytes)")
+		os.Exit(1)
+	}
+	keySvc := &keys.Service{DB: pool, Hasher: &keys.Hasher{Pepper: []byte(pepper)}}
+	auditor := &audit.Logger{DB: pool}
+
+	// Limiter/allowlist 装配随 Task 6 追加。
+	mux, err := httpapi.NewRouter(httpapi.Config{
+		Version: version, Pool: pool, Signer: signer, Keys: keySvc, Auditor: auditor,
+	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)
 		os.Exit(1)

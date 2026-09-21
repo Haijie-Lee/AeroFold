@@ -44,9 +44,9 @@ func scanMeRow(row pgx.Row) (meResponse, error) {
 	return resp, nil
 }
 
-// meDeviceID 取中间件注入的主体；缺值只可能源于装配疏漏（/me 恒在 auth.Middleware
+// authedDeviceID 取中间件注入的主体；缺值只可能源于装配疏漏（/me 恒在 auth.Middleware
 // 之下），按 401 兜底而非 500——不因内部错误向调用方暴露装配形态。
-func meDeviceID(w http.ResponseWriter, r *http.Request) (string, bool) {
+func authedDeviceID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	deviceID, ok := auth.DeviceIDFrom(r.Context())
 	if !ok {
 		writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "device authentication failed", nil)
@@ -58,7 +58,7 @@ func meDeviceID(w http.ResponseWriter, r *http.Request) (string, bool) {
 // revoked_at IS NULL 与中间件同谓词：两查之间被解绑的窗口请求按 401 拒绝。
 func meHandler(pool *store.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		deviceID, ok := meDeviceID(w, r)
+		deviceID, ok := authedDeviceID(w, r)
 		if !ok {
 			return
 		}
@@ -83,7 +83,7 @@ func meHandler(pool *store.Pool) http.HandlerFunc {
 // 出现且 null 视同未出现（plan 裁定：解码到指针保持 nil）；未出现 → 不动；全未出现 → 400。
 func patchMeHandler(pool *store.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		deviceID, ok := meDeviceID(w, r)
+		deviceID, ok := authedDeviceID(w, r)
 		if !ok {
 			return
 		}
@@ -159,7 +159,7 @@ func patchMeHandler(pool *store.Pool) http.HandlerFunc {
 // 两查窗口竞态下 0 行影响仍按 200 {} 返回（照实幂等语义）。
 func deleteMeHandler(pool *store.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		deviceID, ok := meDeviceID(w, r)
+		deviceID, ok := authedDeviceID(w, r)
 		if !ok {
 			return
 		}

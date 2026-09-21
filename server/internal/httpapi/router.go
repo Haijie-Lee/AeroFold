@@ -11,7 +11,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
@@ -25,9 +27,14 @@ type Config struct {
 	// 挂载位随 Task 4/5/6 各端点包落地逐一追加。
 	Pool *store.Pool
 	// Signer 设备 JWT 签名器（Task 3）。devices 组路由要求 Pool 与 Signer 双非 nil
-	// 才挂载（main.go 侧 env 缺失即退出，生产二者恒齐备）；Limiter/Keys/Allowlist/
-	// Auditor 字段随 Task 5/6 对应包落地再扩展，本任务不引用不存在的包。
+	// 才挂载（main.go 侧 env 缺失即退出，生产二者恒齐备）。
 	Signer *auth.Signer
+	// Keys 密钥生命周期服务（Task 5）。receive 组要求 Pool+Signer+Keys 三者非 nil
+	// 才挂载（nil 容忍沿用 devices 口径）。密钥审计由 Service 内部同事务完成（F7），
+	// Auditor 为 plan「路由装配」逐字预留字段，本任务端点层不直接消费。
+	Keys *keys.Service
+	// Auditor 密钥审计写入器（Task 5 装配位；消费点见 Keys 注释）。
+	Auditor *audit.Logger
 }
 
 func NewRouter(cfg Config) (http.Handler, error) {
@@ -50,6 +57,18 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		nonces := &auth.NonceStore{DB: cfg.Pool}
 		r.Route("/api/v1/devices", func(dr chi.Router) {
 			mountDevicesRoutes(dr, cfg.Pool, nonces, cfg.Signer)
+		})
+	}
+
+	// receive/keys 组（Task 5）：端点表 Bearer 列——全部挂同一 auth.Middleware 之下，
+	// 路径 /api/v1/receive/keys；nil 容忍与 devices 同口径（Pool+Signer+Keys 齐备才挂）
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Keys != nil {
+		r.Route("/api/v1/receive", func(rr chi.Router) {
+			rr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			rr.Post("/keys", createKeysHandler(cfg.Keys))
+			rr.Get("/keys", listKeysHandler(cfg.Keys))
+			rr.Post("/keys/{id}/rotate", rotateKeysHandler(cfg.Keys))
+			rr.Delete("/keys/{id}", deleteKeysHandler(cfg.Keys))
 		})
 	}
 
