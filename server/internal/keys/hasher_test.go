@@ -9,8 +9,8 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// 固定向量（brief 步骤③）：expectedEncoded 按 plan 规则 C「首跑生成回填」——
-// 占位空串使本用例在实现落地后保持红，取首跑输出回填后转绿。
+// 固定向量（brief 步骤③）：expectedEncoded 按 plan 规则 C 于首跑生成后回填，
+// 钉死一个具体的 (salt, tag) 组合供逐字节比对。
 const (
 	fixedVectorPlaintext = "AF7K-2M9Q"
 	fixedVectorPepper    = "0123456789abcdef0123456789abcdef"
@@ -60,13 +60,15 @@ func TestHasherVerify(t *testing.T) {
 		t.Errorf("Verify 反例 = (%v, %v), 期望 (false, nil)", ok, err)
 	}
 
-	// 篡改 tag 末字符（保持合法 b64）：口令不符语义, 应为 (false, nil)
-	last := enc[len(enc)-1]
+	// 篡改 tag 首字符（保持合法 b64）：口令不符语义, 应为 (false, nil)。
+	// 首字符 6 位全部有效，翻转必改变解码结果；末字符低 2 位是被解码器丢弃的
+	// 填充位，翻 'A'→'B' 有 1/16 概率空操作（有效编码末字符低 2 位恒零）
+	tagStart := len(enc) - base64.RawStdEncoding.EncodedLen(argon2KeyLen)
 	flipped := byte('A')
-	if last == 'A' {
+	if enc[tagStart] == 'A' {
 		flipped = 'B'
 	}
-	tampered := enc[:len(enc)-1] + string(flipped)
+	tampered := enc[:tagStart] + string(flipped) + enc[tagStart+1:]
 	ok, err := h.Verify(tampered, "AF7K2M9Q")
 	if err != nil || ok {
 		t.Errorf("Verify 篡改 tag = (%v, %v), 期望 (false, nil)", ok, err)
@@ -125,12 +127,6 @@ func TestFixedVector(t *testing.T) {
 	}
 	if canonical != "AF7K2M9Q" {
 		t.Fatalf("固定向量 canonical = %q, 期望 \"AF7K2M9Q\"", canonical)
-	}
-
-	if expectedEncoded == "" {
-		// 回填阶段：首跑输出真实串后人工回填 expectedEncoded, 此分支随之消失
-		got := mustHash(t, h, canonical)
-		t.Fatalf("expectedEncoded 尚未回填; 首跑结果: %s", got)
 	}
 
 	if !strings.HasPrefix(expectedEncoded, argon2Header) {
