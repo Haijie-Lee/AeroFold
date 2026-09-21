@@ -65,9 +65,9 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 
 // deviceKey 一台设备的 ed25519 密钥对（私钥仅存测试内——F8 服务端只见公钥）。
 type deviceKey struct {
-	pubB64    string
-	priv      ed25519.PrivateKey
-	pub       ed25519.PublicKey
+	pubB64 string
+	priv   ed25519.PrivateKey
+	pub    ed25519.PublicKey
 }
 
 func newDeviceKey(t *testing.T) deviceKey {
@@ -239,7 +239,7 @@ func TestChallengeUnknownDevice(t *testing.T) {
 }
 
 // TestRegisterIdempotent 步骤⑤：同公钥重注册 → device_id 不变 + 拿到新 nonce 可换新 token
-//（幂等语义：revoked_at 置空 + platform/name 覆盖 + 新 nonce，端点表逐字）。
+// （幂等语义：revoked_at 置空 + platform/name 覆盖 + 新 nonce，端点表逐字）。
 func TestRegisterIdempotent(t *testing.T) {
 	ts, pool := newIntegrationServer(t)
 	key := newDeviceKey(t)

@@ -259,9 +259,16 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 }
 
 // mountDevicesRoutes 在 Pool 与 Signer 齐备时挂载 devices 组（A3 nil 容忍：二者缺一不挂）。
-// /me 子路由留 Task 4：届时用 r.Group + r.Use(auth.Middleware(signer, pool)) 注册。
+// register/challenge/token 免鉴权；/me 子路由（Task 4）经 auth.Middleware 保护——
+// F6：中间件每请求实时校验 devices.revoked_at，DELETE me 后旧 token 即由它拦截为 401。
 func mountDevicesRoutes(r chi.Router, pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer) {
 	r.Post("/register", registerHandler(pool, nonces))
 	r.Post("/auth/challenge", challengeHandler(pool, nonces))
 	r.Post("/auth/token", tokenHandler(pool, nonces, signer))
+	r.Group(func(mr chi.Router) {
+		mr.Use(auth.Middleware(signer, pool))
+		mr.Get("/me", meHandler(pool))
+		mr.Patch("/me", patchMeHandler(pool))
+		mr.Delete("/me", deleteMeHandler(pool))
+	})
 }
