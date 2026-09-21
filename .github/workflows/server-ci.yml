@@ -49,3 +49,21 @@ jobs:
       - name: compose down
         if: always()
         run: docker compose -f server/compose.yaml down -v
+
+  # U-M1-02 Task 1：数据层集成冒烟（本地无 Docker，迁移正确性由此 job 验证）
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: server/go.sum
+      - name: compose up postgres（--wait 等健康检查通过）
+        run: docker compose -f server/compose.yaml up -d --wait postgres
+      - name: go test -tags=integration
+        working-directory: server
+        run: DATABASE_URL=postgres://aerofold:aerofold_dev@localhost:5432/aerofold?sslmode=disable go test -tags=integration ./... -count=1
+      - name: compose down
+        if: always()
+        run: docker compose -f server/compose.yaml down -v

@@ -12,12 +12,17 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
 // Config 携带路由装配所需注入项。
 type Config struct {
 	// Version 注入 /api/v1/health 响应（FR-1.4 服务端版本展示）。
 	Version string
+	// Pool 数据层连接池。nil 容忍（plan A3 裁定）：nil 时仅注册
+	// health/healthz/metrics（单测零值 Config 用法不变）；非 nil 时业务路由挂载——
+	// 挂载位随 Task 3/4/5/6 各端点包落地逐一追加。
+	Pool *store.Pool
 }
 
 func NewRouter(cfg Config) (http.Handler, error) {

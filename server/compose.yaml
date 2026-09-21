@@ -1,11 +1,22 @@
 # AeroFold 服务端单机部署拓扑（SRS §7.1 控制面主机；NFR-5.1 Docker Compose 一键起）
 # 环境变量全部带 :- 默认值：无 .env 也能起（CI 冒烟即无 .env 运行）。
-# 本单元仅起健康拓扑；server 与 PG/Redis 的连线自 U-M1-02 起。
+# server 与 PG/Redis 的连线自 U-M1-02 起：DATABASE_URL 必填（默认指向同拓扑 postgres）。
+# dev 默认 AEROFOLD_AUTH_PRIVKEY / AEROFOLD_KEY_PEPPER 仅限本地与 CI 冒烟，生产必须覆盖（挂起④）。
 services:
   server:
     build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       SERVER_ADDR: ":8080"
+      DATABASE_URL: ${DATABASE_URL:-postgres://aerofold:aerofold_dev@postgres:5432/aerofold?sslmode=disable}
+      # base64std(32B ed25519 seed)，运行时 ed25519.NewKeyFromSeed（GC2）
+      AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-LS8+/OhaqHvpoRSpUhRzTRDwappYF15RGibnSd1isqQ=}
+      # ≥32 字节随机串（GC2）
+      AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys=}
     ports:
       - "8080:8080" # 开发/冒烟直连端口；生产仅经 Caddy 对外
     healthcheck:
@@ -21,6 +32,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-aerofold}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aerofold_dev}
       POSTGRES_DB: ${POSTGRES_DB:-aerofold}
+    ports:
+      - "5432:5432" # CI integration job 直连；远端部署前 5432 空闲核对见部署附录
+    volumes:
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aerofold} -d ${POSTGRES_DB:-aerofold}"]
       interval: 5s
@@ -53,3 +68,4 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  pgdata:

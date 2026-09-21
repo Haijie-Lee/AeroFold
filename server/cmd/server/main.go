@@ -13,6 +13,7 @@ import (
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
 // version 由构建注入：go build -ldflags "-X main.version=<tag>"；默认 dev。
@@ -32,7 +33,37 @@ func main() {
 	obs.InitLogging()
 	logger := slog.Default()
 
-	mux, err := httpapi.NewRouter(httpapi.Config{Version: version})
+	// 数据层装配（plan「路由装配」装配段）：DATABASE_URL → NewPool → Migrate → NewRouter。
+	// Signer/Limiter/keys/allowlist/audit 装配随各包落地追加（Task 3/5/6）。
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		// env 缺失 → 启动报错退出；compose 提供 dev 默认值兜底（GC2）
+		logger.Error("DATABASE_URL is required")
+		os.Exit(1)
+	}
+	pool, err := store.NewPool(context.Background(), dsn)
+	if err != nil {
+		logger.Error("database pool init failed", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	// 迁移走 pgx stdlib 独立通路，用完即关（不占业务连接）
+	migDB, err := pool.SQLDB()
+	if err != nil {
+		logger.Error("database stdlib handle init failed", "err", err)
+		os.Exit(1)
+	}
+	// forward-only 迁移幂等：goose 逐版本应用嵌入 SQL，重启重复执行为空操作
+	if err := store.Migrate(context.Background(), migDB); err != nil {
+		logger.Error("database migrate failed", "err", err)
+		os.Exit(1)
+	}
+	if err := migDB.Close(); err != nil {
+		logger.Warn("migrate db close failed", "err", err)
+	}
+
+	mux, err := httpapi.NewRouter(httpapi.Config{Version: version, Pool: pool})
 	if err != nil {
 		logger.Error("router init failed", "err", err)
 		os.Exit(1)

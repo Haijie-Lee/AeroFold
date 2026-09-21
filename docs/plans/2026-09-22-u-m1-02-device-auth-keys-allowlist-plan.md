@@ -4,7 +4,7 @@
 > 引擎：caliber:coding-forge（代码主导 + git）。执行者按本 plan 逐字执行；歧义即停（NEEDS_CONTEXT）。
 > 过程日志：**启用**（`<ws>/process-log.md`；2026-09-22 用户全权委托通宵执行，黑匣子价值升高——声明启用）。
 > plan-stem = `2026-09-22-u-m1-02-device-auth-keys-allowlist-plan`。
-> 选材出处：SRS §6.1.1–6.1.3（:1673-1741）、§6.4（:1856-1892）、FR-2/FR-3（:213-237）、限流（:1727-1731）；API 契约 v1.0（§1/§2.2 全 16 码/§2.3/§3.2-3.4）；挑战者对照表（双轨收敛 + F1-F8）；实测版本（2026-09-22，go 1.27.1）：pgx/v5 v5.11.0、goose/v3 v3.28.0、chi/v5 v5.3.2；jwt/v5 与 x/crypto 版本 Task 1 `go get` 后回填本行。
+> 选材出处：SRS §6.1.1–6.1.3（:1673-1741）、§6.4（:1856-1892）、FR-2/FR-3（:213-237）、限流（:1727-1731）；API 契约 v1.0（§1/§2.2 全 16 码/§2.3/§3.2-3.4）；挑战者对照表（双轨收敛 + F1-F8）；实测版本（2026-09-22，go 1.27.1）：pgx/v5 v5.11.0、goose/v3 v3.28.0、chi/v5 v5.3.2；jwt/v5 v5.3.1 与 x/crypto v0.57.0（实测 2026-09-22 回填）。
 > learnings 命中：plan-dictated-text-propagation 规则 C/D/E/F/G/H 全应用。
 > **v2 修正留痕（2026-09-22 工序 4 彩排 27 发现，逐条裁定全部采纳）**：A1 端点请求体逐字钉死；A2 IP 取法裁定（XFF 首跳 else RemoteAddr，8080 仅 dev/CI 直连）；A3 Config 注入 + nil 容忍语义；A4 补类型声明 + 合法 Go 签名；A5 措辞改「代码零 Redis import」；T1-1..6（goose 注释头/embed 路径/迁移 DB 通路/CI PG 端口/seed=32B/DATABASE_URL 默认值）；T2-1..4（U 拒绝、canonical 规范形、base32 填充规则、死类型 Codec 删除）；T3-1 测试包位；T4-1..8（Consume 签名、fixed 哨兵 expires、State 优先级、时钟注入、审计 ActorMeta、state/err 语义、FR-3.13 降级为数量上限、rotate 响应形状）；T5-1..6（Check/Record 拆分、显式 created_at、删 last_delivered_at、receiver 维挂 U-M1-03、验证命令补包、raw DB fixture）；T6-1..4（80/443 端口核对、远端部署附录 rsync + .env 入 gitignore、限流实录时序、push 与 CI workflow_dispatch）；粒度：6→7 任务重拆。
 

@@ -1,0 +1,53 @@
+// Package store 提供数据层基线：pgx 连接池、pgx stdlib 通路与 goose 嵌入迁移。
+//
+// 连接 DSN 来自 DATABASE_URL env（compose 提供 dev 默认值，见 Global Constraints GC2）。
+package store
+
+import (
+	"context"
+	"database/sql"
+
+	// 副作用导入：init 注册 database/sql 驱动名 "pgx"（pgx v5.11.0 未导出常量，名字以 Register 调用为准）
+	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+)
+
+// MigrationsDir 为 embed FS 内的迁移目录（= internal/store/migrations/）。
+const MigrationsDir = "migrations"
+
+// Pool 包装 pgxpool.Pool，是全部业务包（auth/keys/allowlist/ratelimit/audit）的 DB 注入点。
+type Pool struct {
+	dsn  string
+	pool *pgxpool.Pool
+}
+
+// NewPool 解析 DSN 并建池，不拨号（惰性连接：首次 Acquire 才建立）。
+// DSN 非法在解析期即报错——本机无 PG 也可验证该路径。
+func NewPool(ctx context.Context, dsn string) (*Pool, error) {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &Pool{dsn: dsn, pool: pool}, nil
+}
+
+// Close 释放池内全部连接；对未建立过连接的池同样安全。
+func (p *Pool) Close() { p.pool.Close() }
+
+// SQLDB 返回 pgx stdlib 通路（迁移与集成测试 fixture 用）。
+// 独立于 pgxpool 的 database/sql 池，用后由调用方 Close。
+func (p *Pool) SQLDB() (*sql.DB, error) {
+	// pgx stdlib 的 OpenConnector 只存 DSN 不解析：坏 DSN 到首次连接才报错（CI 验证）
+	return sql.Open("pgx", p.dsn)
+}
+
+// Migrate 将嵌入迁移应用到 goose 版本位（幂等，可重复执行）。
+// 内部三步：SetDialect("postgres") → SetBaseFS(embedFS) → UpContext(ctx, db, MigrationsDir)。
+func Migrate(ctx context.Context, db *sql.DB) error {
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
+	goose.SetBaseFS(migrationsFS)
+	return goose.UpContext(ctx, db, MigrationsDir)
+}
