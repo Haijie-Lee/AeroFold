@@ -33,12 +33,15 @@ func (s *Service) Consume(ctx context.Context, deviceID, plaintext string, now t
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if err == nil {
-		// 谓词即 plan「<state 可消费>」的 SQL 化：used/revoked 空判 + 派生态时间窗
-		//（expired 判定 expires_at < now，故可消费 = expires_at >= now 或 grace 未滑出）
+		// 谓词即 plan「<state 可消费>」的 SQL 化，按 R-STATE-GRACE 与派生态严格对齐：
+		// used/revoked 空判 + 未过期（expires_at >= now）+ 宽限未滑出——裁定所列
+		// NOT (grace_expires_at IS NOT NULL AND grace_expires_at < $2) 的 De Morgan
+		// 等价形，堵「定态判 grace 后 SQL 侧仍放行」与「过期行借宽限放行」两个窗口
 		tag, uErr := tx.Exec(ctx,
 			`UPDATE receive_keys SET used_at = $2
 			   WHERE key_id = $1 AND used_at IS NULL AND revoked_at IS NULL
-			     AND (expires_at >= $2 OR (grace_expires_at IS NOT NULL AND grace_expires_at >= $2))`,
+			     AND (grace_expires_at IS NULL OR grace_expires_at >= $2)
+			     AND expires_at >= $2`,
 			keyID, now)
 		if uErr != nil {
 			return state, keyID, uErr

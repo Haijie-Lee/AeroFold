@@ -363,6 +363,23 @@ func TestKeysUnauthenticated(t *testing.T) {
 	}
 }
 
+// TestKeysListBadCursor400 损坏游标（无逗号 / 带逗号坏时间戳）→ 400 VALIDATION_FAILED：
+// 客户端可控输入（?cursor=…）不得触发 500（审查 Important-3）。
+func TestKeysListBadCursor400(t *testing.T) {
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+	deviceID, token := registerAndGetToken(t, ts, key, "keys-bad-cursor")
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
+
+	for _, cur := range []string{"garbage", "abc,def"} {
+		code, body := authedJSON(t, ts, http.MethodGet, "/api/v1/receive/keys?cursor="+cur, token, "")
+		expectCode(t, code, http.StatusBadRequest, body)
+		if body["error"] != "VALIDATION_FAILED" {
+			t.Errorf("cursor %q error = %v, want VALIDATION_FAILED", cur, body["error"])
+		}
+	}
+}
+
 // TestKeysAuditRowCountsOverWire 步骤③-6（线级 F7 证据）：create → 该 key 审计
 // 恰 1 行；revoke → 2 行（审计与写路径同事务由 Service 保证）。
 func TestKeysAuditRowCountsOverWire(t *testing.T) {

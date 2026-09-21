@@ -24,12 +24,16 @@ import (
 var NeverExpires = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 
 // 五哨兵（plan「内部包签名」逐字）：调用方与 HTTP 层以 errors.Is 区分拒绝原因。
+// ErrMalformedCursor 为契约映射所需的追加哨兵（判例同 store.Pool.Begin 的最小委托
+// 扩展）：损坏游标是客户端可控输入，必须映射 VALIDATION_FAILED/400 而非 500——
+// VALIDATION_FAILED 在契约码表内，无新造 HTTP 码（GC1）。
 var (
-	ErrSlotLimit = errors.New("keys: fixed key slot limit reached")
-	ErrNotFound  = errors.New("keys: not found")
-	ErrUsed      = errors.New("keys: already used")
-	ErrRevoked   = errors.New("keys: revoked")
-	ErrExpired   = errors.New("keys: expired")
+	ErrSlotLimit       = errors.New("keys: fixed key slot limit reached")
+	ErrNotFound        = errors.New("keys: not found")
+	ErrUsed            = errors.New("keys: already used")
+	ErrRevoked         = errors.New("keys: revoked")
+	ErrExpired         = errors.New("keys: expired")
+	ErrMalformedCursor = errors.New("keys: malformed cursor")
 )
 
 // 派生态字面值（State 注释五态）；不入库（F5），导出仅为 httpapi 渲染列表 state 字段。
@@ -55,6 +59,8 @@ type Record struct {
 
 // State 按固定优先级派生态：revoked > used > expired > grace > active。
 // 严格边界：expires_at < now 即过期（恰相等未过期）；now <= grace_expires_at 算宽限内。
+// R-STATE-GRACE（编排者裁定，压过 brief 直译）：rotated 行（grace_expires_at 非空）
+// 宽限滑出后派生 revoked，不回落 active——轮换是安全操作，旧明文不得复活。
 func State(r Record, now time.Time) string {
 	switch {
 	case r.RevokedAt != nil:
@@ -63,7 +69,10 @@ func State(r Record, now time.Time) string {
 		return StateUsed
 	case r.ExpiresAt.Before(now):
 		return StateExpired
-	case r.GraceExpiresAt != nil && !now.After(*r.GraceExpiresAt):
+	case r.GraceExpiresAt != nil:
+		if now.After(*r.GraceExpiresAt) {
+			return StateRevoked // 宽限滑出：轮换替代语义下的终态
+		}
 		return StateGrace
 	default:
 		return StateActive
@@ -135,12 +144,15 @@ func (s *Service) Create(ctx context.Context, deviceID, typ string, ttlSeconds i
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE device_id = $1 FOR UPDATE`, deviceID); err != nil {
 			return "", "", err
 		}
-		// 槽位占位口径（brief 逐字）：revoked_at IS NULL AND used_at IS NULL
+		// 槽位占位口径（brief 逐字 + R-STATE-GRACE 裁定）：revoked_at IS NULL AND
+		// used_at IS NULL 且宽限未滑出——滑出行派生 revoked 不占位，即 active +
+		// 窗口内 grace 计数
 		var used int
 		if err := tx.QueryRow(ctx,
 			`SELECT count(*) FROM receive_keys
-			   WHERE device_id = $1 AND type = 'fixed' AND revoked_at IS NULL AND used_at IS NULL`,
-			deviceID).Scan(&used); err != nil {
+			   WHERE device_id = $1 AND type = 'fixed' AND revoked_at IS NULL AND used_at IS NULL
+			     AND (grace_expires_at IS NULL OR grace_expires_at >= $2)`,
+			deviceID, now).Scan(&used); err != nil {
 			return "", "", err
 		}
 		if used >= FixedKeyMaxSlots {
@@ -168,8 +180,8 @@ const prefixChars = 4
 
 // List 按 keyset 游标返回本设备密钥（新→旧），投影不含 key_hash（F7）。
 // cursor 形态 `<created_at RFC3339Nano>,<key_id>`（与 Task 6 allowlist 同口径）；
-// limit 钳制（默认 50、上限 200）在此单一出处。游标损坏报可 errors.As 到
-// *time.ParseError 的包装错误，由 HTTP 层映射 400。
+// limit 钳制（默认 50、上限 200）在此单一出处。游标损坏报 ErrMalformedCursor
+// （errors.Is 可判，含缺逗号形态），由 HTTP 层映射 VALIDATION_FAILED/400。
 func (s *Service) List(ctx context.Context, deviceID, cursor string, limit int) ([]Record, string, error) {
 	if limit <= 0 {
 		limit = 50
@@ -292,16 +304,16 @@ func newKeyID() (string, error) {
 	return keyIDPrefix + base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// decodeCursor 解析 `<created_at RFC3339Nano>,<key_id>`；损坏报包装 *time.ParseError
-// （或缺逗号的裸错），HTTP 层 errors.As 后映射 VALIDATION_FAILED/400。
+// decodeCursor 解析 `<created_at RFC3339Nano>,<key_id>`；缺逗号与坏时间戳统一
+// errors.Is 到 ErrMalformedCursor，HTTP 层据以映射 VALIDATION_FAILED/400。
 func decodeCursor(cursor string) (time.Time, string, error) {
 	at, id, ok := strings.Cut(cursor, ",")
 	if !ok {
-		return time.Time{}, "", fmt.Errorf("keys: malformed cursor %q", cursor)
+		return time.Time{}, "", fmt.Errorf("%w: %q", ErrMalformedCursor, cursor)
 	}
 	t, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("keys: malformed cursor: %w", err)
+		return time.Time{}, "", fmt.Errorf("%w: %q (%v)", ErrMalformedCursor, cursor, err)
 	}
 	return t, id, nil
 }

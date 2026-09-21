@@ -9,6 +9,8 @@ import (
 //   - 过期判定 expires_at < now（恰好相等不算过期）
 //   - 宽限判定 now <= grace_expires_at（恰好相等算宽限内）
 //   - 优先级 revoked > used > expired > grace > active
+//   - R-STATE-GRACE（编排者裁定，压过 brief 直译）：rotated 行（grace_expires_at
+//     非空）宽限滑出后派生 revoked，不回落 active
 //
 // 全部注入 now 构造，零 sleep（GC5）。
 func TestStatePriorityAndBoundaries(t *testing.T) {
@@ -33,14 +35,14 @@ func TestStatePriorityAndBoundaries(t *testing.T) {
 		{"grace at now == grace_expires_at (inclusive)", Record{ExpiresAt: &notExpiredAt, GraceExpiresAt: &yes}, t0, "grace"},
 		{"expired beats still-open grace window (priority)", Record{ExpiresAt: &expiredAt, GraceExpiresAt: &notExpiredAt}, t0, "expired"},
 		{"rotated fixed within grace", Record{ExpiresAt: &NeverExpires, GraceExpiresAt: &notExpiredAt}, t0, "grace"},
-		{"rotated fixed after window with past expiry falls to expired", Record{ExpiresAt: &expiredAt, GraceExpiresAt: &yes}, t0.Add(time.Nanosecond), "expired"},
+		{"expired beats grace window even when grace slid", Record{ExpiresAt: &expiredAt, GraceExpiresAt: &yes}, t0.Add(time.Nanosecond), "expired"},
 		{"used beats expired and grace", Record{ExpiresAt: &expiredAt, GraceExpiresAt: &yes, UsedAt: &yes}, t0, "used"},
 		{"revoked beats used/expired/grace", Record{ExpiresAt: &expiredAt, GraceExpiresAt: &yes, UsedAt: &yes, RevokedAt: &yes}, t0, "revoked"},
 		{"fixed NeverExpires never expires", Record{ExpiresAt: &NeverExpires}, time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), "active"},
-		// plan State 定义的直译行为（同值钉死防漂移）：rotated fixed 旧行宽限窗口
-		// 滑出后，因 expires_at=NeverExpires 永不 expired、grace 判定不再命中，
-		// 回落 active——产品层语义 concern 已上报，此处按 plan 逐字钉住现状。
-		{"rotated fixed past grace returns to active (plan literal)", Record{ExpiresAt: &NeverExpires, GraceExpiresAt: &yes}, t0.Add(time.Nanosecond), "active"},
+		// R-STATE-GRACE：宽限滑出 → revoked（不回落 active）；used/revoked_at 仍按优先级压过
+		{"rotated fixed one ns past grace is revoked (R-STATE-GRACE)", Record{ExpiresAt: &NeverExpires, GraceExpiresAt: &yes}, t0.Add(time.Nanosecond), "revoked"},
+		{"rotated fixed well past grace is revoked", Record{ExpiresAt: &NeverExpires, GraceExpiresAt: &notExpiredAt}, t0.Add(601 * time.Second), "revoked"},
+		{"used beats slid grace", Record{ExpiresAt: &NeverExpires, GraceExpiresAt: &yes, UsedAt: &yes}, t0.Add(time.Nanosecond), "used"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

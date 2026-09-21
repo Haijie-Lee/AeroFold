@@ -136,8 +136,8 @@ func listKeysHandler(svc *keys.Service) http.HandlerFunc {
 		}
 		records, cursor, err := svc.List(r.Context(), deviceID, r.URL.Query().Get("cursor"), limit)
 		if err != nil {
-			var perr *time.ParseError
-			if errors.As(err, &perr) {
+			// 损坏游标是客户端可控输入 → 400 VALIDATION_FAILED（不落 500）
+			if errors.Is(err, keys.ErrMalformedCursor) {
 				writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "malformed cursor", nil)
 				return
 			}

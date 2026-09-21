@@ -190,7 +190,17 @@ func TestVerifyPlaintextBoundaries(t *testing.T) {
 		t.Errorf("in grace at boundary: state=%q keyID=%q err=%v, want (grace, %q, nil)", state, keyID, err, oldID)
 	}
 
-	// 宽限内旧明文可消费（轮换交接语义：接收端用旧钥收尾）
+	// R-STATE-GRACE：宽限滑出 1s → 派生 revoked（不回落 active），Verify/Consume 双拒
+	slidAt := itNow.Add(keys.GracePeriod).Add(time.Second)
+	state, _, err = svc.VerifyPlaintext(context.Background(), deviceID, oldPlain, slidAt)
+	if !errors.Is(err, keys.ErrRevoked) || state != keys.StateRevoked {
+		t.Errorf("past grace: state=%q err=%v, want (revoked, ErrRevoked)", state, err)
+	}
+	if _, _, err := svc.Consume(context.Background(), deviceID, oldPlain, slidAt, keys.ActorMeta{}); !errors.Is(err, keys.ErrRevoked) {
+		t.Errorf("consume past grace err = %v, want ErrRevoked", err)
+	}
+
+	// 宽限内旧明文可消费（轮换交接语义：接收端用旧钥收尾；注入时钟早于滑出点）
 	state, keyID, err = svc.Consume(context.Background(), deviceID, oldPlain, itNow.Add(60*time.Second), keys.ActorMeta{})
 	if err != nil || state != keys.StateGrace || keyID != oldID {
 		t.Errorf("consume in grace: state=%q keyID=%q err=%v, want (grace, %q, nil)", state, keyID, err, oldID)
@@ -348,8 +358,9 @@ func TestRotateAndRevokeAudit(t *testing.T) {
 	}
 }
 
-// TestSlotLimitOccupancy 槽位口径（brief 逐字）：used/revoked 不占位、grace 占位、
-// 第 6 把占位 fixed → ErrSlotLimit。
+// TestSlotLimitOccupancy 槽位口径（brief 逐字 + R-STATE-GRACE/R-ROTATE-SLOT-EXEMPT
+// 裁定）：active + 窗口内 grace 占位；used/revoked/宽限滑出 不占位；第 6 把占位
+// fixed → ErrSlotLimit；Rotate 不做槽位校验（替换语义）。
 func TestSlotLimitOccupancy(t *testing.T) {
 	svc, _ := newService(t)
 	deviceID := itDevice(t, svc.DB)
@@ -378,17 +389,29 @@ func TestSlotLimitOccupancy(t *testing.T) {
 		t.Fatalf("should be at limit again, err = %v", err)
 	}
 
-	// 宽限轮换一把 → grace 占位（旧行 revoked_at/used_at 皆 NULL）→ 仍拒绝
-	if _, _, err := svc.Rotate(context.Background(), deviceID, ids[1], false, itNow, keys.ActorMeta{}); err != nil {
+	// 宽限轮换一把（R-ROTATE-SLOT-EXEMPT：Rotate 不做槽位校验，替换语义）→
+	// 占位 6 = 5 active（ids[2..4] + A + 新行 B）+ ids[1] 窗口内 grace 短暂 +1 → 仍拒绝
+	_, bID, err := svc.Rotate(context.Background(), deviceID, ids[1], false, itNow, keys.ActorMeta{})
+	if err != nil {
 		t.Fatalf("Rotate grace: %v", err)
 	}
 	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); !errors.Is(err, keys.ErrSlotLimit) {
-		t.Errorf("grace must occupy a slot, err = %v", err)
+		t.Errorf("grace must occupy a slot (6 occupied), err = %v", err)
 	}
 
-	// 立即轮换腾位：旧 ids[1] 变 revoked（不占位）→ 可再签发
-	if _, _, err := svc.Rotate(context.Background(), deviceID, ids[1], true, itNow, keys.ActorMeta{}); err != nil {
-		t.Fatalf("Rotate immediate: %v", err)
+	// R-STATE-GRACE 腾位：注入时钟滑过宽限窗 → ids[1] 派生 revoked 不占位
+	//（占位 6→5）→ 可再签发；旧明文 Verify 同刻拒绝
+	slidAt := itNow.Add(keys.GracePeriod).Add(time.Second)
+	if state, _, err := svc.VerifyPlaintext(context.Background(), deviceID, plains[1], slidAt); !errors.Is(err, keys.ErrRevoked) || state != keys.StateRevoked {
+		t.Errorf("slid grace verify: state=%q err=%v, want (revoked, ErrRevoked)", state, err)
+	}
+	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, slidAt, keys.ActorMeta{}); err != nil {
+		t.Errorf("slid grace must free a slot, err = %v", err)
+	}
+
+	// 已死密钥腾位（直接路径）：显式 revoke B（占位 5→4）→ 可再签发
+	if err := svc.Revoke(context.Background(), deviceID, bID, itNow, keys.ActorMeta{}); err != nil {
+		t.Fatalf("Revoke: %v", err)
 	}
 	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); err != nil {
 		t.Errorf("revoked must free a slot, err = %v", err)
@@ -425,10 +448,10 @@ func TestListKeysetPagination(t *testing.T) {
 		t.Errorf("page2 = %d rows (id %s) cursor %q, want 1 row %s empty cursor", len(page2), page2[0].ID, cursor2, ids[0])
 	}
 
-	// 损坏游标：报可 errors.As 到 *time.ParseError 的错（HTTP 层映射 400）
-	_, _, err = svc.List(context.Background(), deviceID, "not-a-time,whatever", 2)
-	var perr *time.ParseError
-	if err == nil || !errors.As(err, &perr) {
-		t.Errorf("malformed cursor err = %v, want wrapped *time.ParseError", err)
+	// 损坏游标（无逗号 / 带逗号坏时间戳）：统一 ErrMalformedCursor（HTTP 层映射 400）
+	for _, cur := range []string{"garbage", "not-a-time,whatever"} {
+		if _, _, err := svc.List(context.Background(), deviceID, cur, 2); !errors.Is(err, keys.ErrMalformedCursor) {
+			t.Errorf("cursor %q err = %v, want ErrMalformedCursor", cur, err)
+		}
 	}
 }
