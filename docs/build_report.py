@@ -2,7 +2,7 @@
 """把 AeroFold 方案 Markdown 渲染为带样式与矢量图的单文件 HTML 报告。"""
 import re, io, os
 
-BASE = r"C:\Users\Administrator\WorkBuddy\2026-09-20-19-14-14"
+BASE = os.path.dirname(os.path.abspath(__file__))
 MD = os.path.join(BASE, "AeroFold-需求规格与技术架构方案.md")
 OUT = os.path.join(BASE, "AeroFold-需求规格与技术架构报告.html")
 
@@ -816,7 +816,7 @@ TPL = u"""<!DOCTYPE html>
   <div style="font-size:33px;font-weight:800;letter-spacing:-.8px">AeroFold</div>
   <div style="color:var(--muted);font-size:15px;margin:8px 0 20px">跨局域网远程文件传递软件 · 需求规格与技术架构方案</div>
   <div style="display:flex;flex-wrap:wrap;gap:9px">
-    <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">版本 v0.5（回退路径速率验收 + RTC 同业对照）</span>
+    <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">版本 v0.9（注册表扩容与延迟口径统一）</span>
     <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">2026-09-20</span>
     <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">客户端 macOS / Windows 10</span>
     <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">服务端 统一云端（不在数据路径上）</span>

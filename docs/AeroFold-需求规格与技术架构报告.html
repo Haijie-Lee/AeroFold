@@ -89,7 +89,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <a href="#h1" class="toc-a lv2">0.1 目标读者</a>
 <a href="#h2" class="toc-a lv2">0.2 术语表</a>
 <a href="#h3" class="toc-a lv2">0.3 需求确认（本文对原始需求的复述，如有偏差请指正）</a>
-<a href="#h4" class="toc-a lv2">0.4 已确认的需求决策（2026-09-20 评审）</a>
+<a href="#h4" class="toc-a lv2">0.4 已确认的需求决策（2026-09-20 评审；2026-09-21 增补 C12–C16；2026-09-22 增补 C17–C23）</a>
 <a href="#h5" class="toc-a">1. 项目概述</a>
 <a href="#h6" class="toc-a lv2">1.1 产品定位</a>
 <a href="#h7" class="toc-a lv2">1.2 核心价值主张</a>
@@ -142,7 +142,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
   <div style="font-size:33px;font-weight:800;letter-spacing:-.8px">AeroFold</div>
   <div style="color:var(--muted);font-size:15px;margin:8px 0 20px">跨局域网远程文件传递软件 · 需求规格与技术架构方案</div>
   <div style="display:flex;flex-wrap:wrap;gap:9px">
-    <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">版本 v0.5（回退路径速率验收 + RTC 同业对照）</span>
+    <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">版本 v0.9（注册表扩容与延迟口径统一）</span>
     <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">2026-09-20</span>
     <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">客户端 macOS / Windows 10</span>
     <span style="font-size:12.5px;color:var(--muted);background:var(--page);border:1px solid var(--border-soft);border-radius:20px;padding:3px 12px">服务端 统一云端（不在数据路径上）</span>
@@ -151,9 +151,12 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
   </div>
 </div>
 <blockquote>
-<p>版本：v0.5（回退路径速率验收 + RTC 同业打洞策略对照）
+<p>版本：v0.9（注册表扩容至 C1–C23 / 在线状态判定延迟口径统一 45 s / §3.4 待定项清零 / D2 关闭与 D10 部分关闭 / §4 七项决策预登记 ADR-0002–0008）
 日期：2026-09-20
+v0.8 修订日期：2026-09-21
+v0.9 修订日期：2026-09-22
 文档性质：需求规格说明（SRS）+ 技术选型调研 + 可落地架构设计
+<strong>v0.9 修订</strong>：① <strong>决策注册表扩容 C1–C23</strong> —— §3.4 原有 6 项待定项经需求方确认落入 C17–C22（Q3 九文件上限为产品约束 / Q4 MVP 不支持文件夹 / Q5 需「已接收」反馈 / Q6 浏览器模式定位为体验受限兜底通道 / Q9 离线会话默认保留 7 天 / Q12 STUN 与中继必须自建），在线状态判定延迟口径统一落入 C23；② <strong>口径统一</strong> —— 该指标在文中有 15 s 与 45 s 两种口径，统一为 <strong>45 s</strong>（15 s 心跳 × 连续 3 次丢失），§8.3 验收项 4 按端到端 <strong>48 s</strong> 写（45 s 判定 + ≤3 s UI 呈现）；③ <strong>三项登记表卫生裁定</strong>（依 2026-09-21 Q16/Q17 改号先例，不占 C 号）—— §3.4 的 Q6↔§10 D4、Q9↔§10 D8 互加交叉指针且裁定权威归 D 表；§10 的 D2 关闭（随 C4）、D10 标记部分关闭（决策门②挂起）；§4 七项决策预登记 ADR-0002–ADR-0008（仅登记编号，物理拆分另案）
 <strong>v0.2 修订</strong>：落定 C1–C4 四项决策 —— 临时密钥由接收端生成并支持自动/手动轮换；固定密钥强制叠加发送端白名单；删除离线缓存与存储式中继（服务端零存储）；桌面端技术栈维持 Rust + Tauri 2
 <strong>v0.3 修订</strong>：数据面由「流式中继优先」改为 <strong>「P2P 直连优先、中继兜底」</strong>。推翻 v0.2 §4.1 的核心结论并给出推翻理由；新增<strong>连接建立阶梯</strong>（局域网 → IPv6 → UDP/TCP 打洞 → 中继）、<strong>P2P 传输引擎选型</strong>、<strong>接收端驱动的续传对账协议</strong>、<strong>端到端加密升为 MVP 内置</strong>；新增<strong>中国运营商对 P2P UDP 的 QoS 限速</strong>这一高风险项（§4.1.4）
 <strong>v0.3.1 修订</strong>：① <strong>IPv6 数据勘误</strong> —— 原「家庭宽带 IPv6 覆盖率超 95%」表述不准确，按《中国 IPv6 发展报告（2026）》校准为「家庭网关开启率 98.41%，但固定网络 IPv6 流量占比仅 32.38%」，并明确「地址可得性 ≠ 实际走 IPv6」对 L1 路径设计的约束（§4.1.2）；② 新增 <strong>§4.1.8 IPv6 支持的工作量增量评估</strong>（设计期纳入 +22～40 人日 / 全项目 +4%～8%；事后补齐成本为 3～5 倍）；③ 新增 D13 / D14 两项待决策；④ M0 PoC 增加「Windows 双栈 socket + Teredo/6to4 过滤」验证项
@@ -293,8 +296,8 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <li>接收端提供两种接收权限：<strong>固定密钥</strong>（免确认接收）与<strong>临时密钥</strong>（需接收端确认后传输）。</li>
 <li>发送端通过<strong>拖拽</strong>把文件放入 Web UI，<strong>单次最多 9 个文件</strong>，点「发送」开始流程。</li>
 </ol>
-<h3 id="h4">0.4 已确认的需求决策（2026-09-20 评审）</h3>
-<p>以下四项由需求方确认，已直接落入本方案后续章节，不再作为待定项：</p>
+<h3 id="h4">0.4 已确认的需求决策（2026-09-20 评审；2026-09-21 增补 C12–C16；2026-09-22 增补 C17–C23）</h3>
+<p>以下决策由需求方逐项确认（C1–C23），已直接落入本方案后续章节，不再作为待定项：</p>
 <table>
 <thead>
 <tr>
@@ -352,6 +355,96 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td><strong>回退路径（中继）同样必须通过速率验收</strong>（本节新增）</td>
 <td>「降级成功」的定义由「连上了」改为「<strong>连上了且实测速率 ≥ 保底阈值</strong>」。中继候选由单条扩展为<strong>多节点候选池</strong>并实测择优；不达标时按「换节点 → 端口轮换重试 → 明确告知用户并让其决定」逐级处理；中继运行期间以低占空比周期重探直连并支持<strong>无损回切</strong></td>
 <td>FR-10、§4.1.10、§6.2.4、NFR-2.12～2.14</td>
+</tr>
+<tr>
+<td>C9</td>
+<td><strong>M5 交付物目标量化验收判据补入</strong>（v0.6 新增）</td>
+<td>§8.1 M5 行交付物列「吞吐、直连率与成本优化」原为方向词、无量化判据；补为指针：直连吞吐 → NFR-2.1、P2P 直连成功率 → NFR-2.5、服务端带宽占比 → NFR-2.6（NFR-2.6 服务端带宽是主要成本驱动，作为「成本优化」的量化代理判据），阈值以 §3.3 所载为准【证据：§3.3 NFR 表】</td>
+<td>§8.1 M5、NFR-2.1/2.5/2.6、Q20</td>
+</tr>
+<tr>
+<td>C10</td>
+<td><strong>体检允许消耗中继（服务端）流量，但须计量与告知</strong>（v0.7 新增，Q18 冻结）</td>
+<td>探针流量单列计量、计入服务端带宽看板；蜂窝网络下深度档需二次确认；用户可选择「仅测直连路径」（此时不给中继对照基线）</td>
+<td>FR-9、§6.5、§6.6、Q18、D17</td>
+</tr>
+<tr>
+<td>C11</td>
+<td><strong>体检探针须有自我限速防护</strong>（v0.7 新增，Q19 冻结）</td>
+<td>探针的「短期突发大流」命中运营商限速触发条件之一；对策 = 探针后轮换本地 UDP 端口 + 5 s 冷却期，并在文档中明示「体检结果可能因探针自身行为而偏保守」</td>
+<td>FR-9.12、Q19、R21</td>
+</tr>
+<tr>
+<td>C12</td>
+<td><strong>镜像备份缓存</strong>（v0.8 新增）：发送端在会话期间缓存已传分片的镜像副本</td>
+<td>原文件被移动/改名/修改后，断点续传仍可从缓存补发缺失分片；会话进入任一终态（completed/rejected/failed/expired/abandoned）后自动清理，仅留位图元数据；缓存路径不得与接收文件路径共用；空间不足时暂停新会话并提示，<strong>不自动降级为无缓存续传</strong></td>
+<td>FR-6.17、用户裁定 2026-09-21</td>
+</tr>
+<tr>
+<td>C13</td>
+<td><strong>亮/暗双主题 + 高对比</strong>（v0.8 新增）：提供 <code>NHS Blue (light)</code> / <code>Dark Clinical</code> / <code>High Contrast</code> 三套外观</td>
+<td>暗色 UI 是现代 UI 设计基础，必须保留，不得为降级实现</td>
+<td>NFR-6.1、<code>design-tokens.json</code> <code>appearancePresets</code></td>
+</tr>
+<tr>
+<td>C14</td>
+<td><strong>固定密钥 5 槽位管理</strong>（v0.8 新增）：槽位可启用/禁用、可更换、含暂存区</td>
+<td>原 FR-3.1 未限量</td>
+<td>FR-3.13、用户裁定 2026-09-21</td>
+</tr>
+<tr>
+<td>C15</td>
+<td><strong>临时密钥自动刷新默认开启</strong>（v0.8 新增）（Q10 冻结）</td>
+<td>TTL 600 s / 提前 120 s 轮换 / 宽限 120 s；用户可在设置中关闭改为纯手动</td>
+<td>§3.4 Q10、用户裁定 2026-09-21</td>
+</tr>
+<tr>
+<td>C16</td>
+<td><strong>无障碍要求补入</strong>（v0.8 新增）：状态双通道（颜色+形状）、焦点环 3 px、弹窗焦点陷阱、<code>prefers-reduced-motion</code>、WCAG AA 对比度、触屏目标 ≥ 44 px、图表 <code>role="img"</code></td>
+<td>SRS 原无无障碍需求</td>
+<td>NFR-6.2、<code>frontend-handoff.md</code> §4 设计规格（视觉车道内登记接受；<strong>用户未逐字确认无障碍</strong>，撤销条件见 <code>docs/adr/ADR-0001-ui-contract-alignment.md</code> D4）</td>
+</tr>
+<tr>
+<td>C17</td>
+<td><strong>单次 9 文件上限为产品约束</strong>（v0.9 新增，Q3 冻结）</td>
+<td>实现为可配置常量 <code>MAX_BATCH_FILES=9</code>，非技术限制</td>
+<td>§3.4 Q3、附录 A <code>max_batch_files</code></td>
+</tr>
+<tr>
+<td>C18</td>
+<td><strong>MVP 不支持文件夹投递</strong>（v0.9 新增，Q4 冻结）</td>
+<td>按文件展开处理；目录树列为阶段 2 候选</td>
+<td>§3.4 Q4、R11</td>
+</tr>
+<tr>
+<td>C19</td>
+<td><strong>发送端必须看到「接收端已接受」的确认反馈</strong>（v0.9 新增，Q5 冻结）</td>
+<td>经 WebSocket 实时推送</td>
+<td>§3.4 Q5、§6.6</td>
+</tr>
+<tr>
+<td>C20</td>
+<td><strong>浏览器模式定位为「体验受限的兜底通道」</strong>（v0.9 新增，Q6 冻结）</td>
+<td>浏览器内无法做 UDP 打洞与自定义传输语义，只能退化 WebRTC/TURN 或 HTTP 中继，不占直连红利；<strong>该通道是否提供，裁定权威在 §10 D4</strong></td>
+<td>§3.4 Q6、§10 D4</td>
+</tr>
+<tr>
+<td>C21</td>
+<td><strong>离线未完成会话默认保留 7 天</strong>（v0.9 新增，Q9 冻结）</td>
+<td>超期标记 <code>abandoned</code> 并清理 <code>.part</code> 残留；<strong>保留期的裁定权威在 §10 D8</strong></td>
+<td>§3.4 Q9、§10 D8、R8、附录 A <code>abandoned_retention_days</code></td>
+</tr>
+<tr>
+<td>C22</td>
+<td><strong>可复用开源 P2P 库，但 STUN 与中继必须自建</strong>（v0.9 新增，Q12 冻结）</td>
+<td>数据面不出自有基础设施</td>
+<td>§3.4 Q12、R15、附录 A <code>stun_servers</code> / <code>relay_urls</code></td>
+</tr>
+<tr>
+<td>C23</td>
+<td><strong>在线状态判定延迟口径统一为 ≤ 45 s</strong>（v0.9 新增）</td>
+<td>15 s 心跳 × 连续 3 次丢失 = 45 s 上限；NFR-3.4 / §6.7 / §8.3 条目 4 与 §6.6 / 附录 A 对齐；FR-8.10 残留的「30 s 心跳」回改为双阈值表述</td>
+<td>§3.3 NFR-3.4、§6.7、§8.3、§6.6、附录 A</td>
 </tr>
 </tbody>
 </table>
@@ -642,7 +735,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <tbody>
 <tr>
 <td>FR-3.1</td>
-<td>接收端可<strong>配置固定密钥</strong>：生成、复制、轮换、吊销、查看最近使用记录</td>
+<td>接收端可<strong>配置固定密钥</strong>：生成、复制、轮换、吊销、查看最近使用记录（槽位管理见 FR-3.13）</td>
 <td><span class="tag t-p0">P0</span></td>
 </tr>
 <tr>
@@ -719,6 +812,11 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td>FR-3.12</td>
 <td>白名单变更即时生效：移除后该设备后续投递一律要求人工确认，且不影响进行中的会话</td>
 <td><span class="tag t-p0">P0</span></td>
+</tr>
+<tr>
+<td>FR-3.13</td>
+<td>接收端固定密钥提供 <strong>5 个槽位</strong>：每槽位可启用/禁用、可更换密钥、显示最近使用；未放入槽位的密钥进暂存区且不生效（C14）</td>
+<td><span class="tag t-p1">P1</span></td>
 </tr>
 </tbody>
 </table>
@@ -961,6 +1059,11 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td>长时间离线（可配置，默认 7 天）后，接收端可清理 <code>.part</code> 残留并将会话标记为 <code>abandoned</code></td>
 <td><span class="tag t-p2">P2</span></td>
 </tr>
+<tr>
+<td>FR-6.17</td>
+<td>发送端在会话期间<strong>缓存已传分片的镜像副本</strong>：原文件被移动、改名或修改后，断点续传/重试仍可从缓存补发缺失分片；会话进入任一终态（completed/rejected/failed/expired/abandoned）后自动清理（仅保留位图等元数据）；缓存路径不得与接收文件路径共用；空间不足时暂停新会话并提示，<strong>不自动降级为无缓存续传</strong>（C12）</td>
+<td><span class="tag t-p1">P1</span></td>
+</tr>
 </tbody>
 </table>
 <h4>FR-7 会话与统计</h4>
@@ -1047,7 +1150,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 </tr>
 <tr>
 <td>FR-8.10</td>
-<td>周期性<strong>保活</strong>以维持 NAT 映射（默认 30 s 心跳），映射失效时自动重建连接或切换路径</td>
+<td>周期性<strong>保活</strong>以维持 NAT 映射（<strong>15 s 探测 / 30 s 判死双阈值</strong>，详见 FR-8.17），映射失效时自动重建连接或切换路径</td>
 <td><span class="tag t-p0">P0</span></td>
 </tr>
 <tr>
@@ -1370,7 +1473,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <tr>
 <td>可靠性</td>
 <td>NFR-3.4</td>
-<td>在线状态判定延迟 ≤ 15 s（心跳 15 s，连续 3 次丢失判离线）；状态变更到 UI 呈现 ≤ 3 s</td>
+<td>在线状态判定延迟 ≤ 45 s（心跳 15 s，连续 3 次丢失判离线）；状态变更到 UI 呈现 ≤ 3 s</td>
 </tr>
 <tr>
 <td>可靠性</td>
@@ -1432,10 +1535,20 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td>NFR-5.3</td>
 <td>支持灰度发布与客户端强制升级策略</td>
 </tr>
+<tr>
+<td>体验</td>
+<td>NFR-6.1</td>
+<td><strong>外观主题</strong>：提供亮色（默认）与<strong>暗色</strong>两套完整主题，暗色不得为降级实现；另提供高对比主题。三套主题由语义 token 驱动，组件禁止写死色值（C13）</td>
+</tr>
+<tr>
+<td>体验</td>
+<td>NFR-6.2</td>
+<td><strong>无障碍</strong>：状态指示用颜色+形状双通道（不得只靠颜色）；全局 <code>:focus-visible</code> 焦点环 <strong>3 px</strong>；弹窗焦点陷阱 + Esc 关闭 + 破坏性操作二次确认；<code>prefers-reduced-motion</code> 下禁用过渡；文本对比度满足 <strong>WCAG AA</strong>；触屏目标 ≥ <strong>44 px</strong>；图表带 <code>role="img"</code> 与 <code>aria-label</code> 数值摘要（C16）</td>
+</tr>
 </tbody>
 </table>
 <h3 id="h17">3.4 需求澄清与假设</h3>
-<p>以下为原始需求中<strong>存在歧义或未覆盖</strong>的点。经 2026-09-20 评审，Q1 / Q2 / Q7 已确认；v0.3 评审新增 Q8 / Q11（随 C5 确认）：</p>
+<p>以下为原始需求中<strong>存在歧义或未覆盖</strong>的点。经 2026-09-20 评审，Q1 / Q2 / Q7 已确认；v0.3 评审新增 Q8 / Q11（随 C5 确认）。2026-09-21 注册表卫生修复：Q16 / Q17 曾各出现双行占用（C8 已确认行与待定行同号），两条待定行改号为 <strong>Q18 / Q19</strong>（行内容、D17 / R21 指针不变，语义零改动）。2026-09-22 需求方裁定：本节原有 6 项待定项（Q3 / Q4 / Q5 / Q6 / Q9 / Q12）全部确认，落入 C17–C22；Q15 确认落入既有 C7。<strong>本节待定项清零</strong>：</p>
 <table>
 <thead>
 <tr>
@@ -1462,25 +1575,25 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td>Q3</td>
 <td>9 个文件的限制是产品约束还是技术约束？</td>
 <td>视为<strong>产品约束</strong>，实现为可配置常量 <code>MAX_BATCH_FILES=9</code></td>
-<td>待定</td>
+<td>✅ 已确认（C17）</td>
 </tr>
 <tr>
 <td>Q4</td>
 <td>是否支持<strong>文件夹</strong>投递？</td>
 <td>MVP 不支持，按文件展开处理；阶段 2 支持目录树</td>
-<td>待定</td>
+<td>✅ 已确认（C18）</td>
 </tr>
 <tr>
 <td>Q5</td>
 <td>发送端是否需要看到「接收端已接受」的确认反馈？</td>
 <td>需要，通过 WebSocket 实时推送</td>
-<td>待定</td>
+<td>✅ 已确认（C19）</td>
 </tr>
 <tr>
 <td>Q6</td>
 <td>是否需要浏览器直连模式（接收方不装软件）？</td>
-<td>保留为可选的体验降级通道。<strong>但必须明确：浏览器模式无法走 P2P</strong>（浏览器内无法做 UDP 打洞与自定义传输语义，只能退化为 WebRTC/TURN 或 HTTP 中继）。因此其定位从「降级通道」修正为「<strong>体验受限的兜底通道</strong>」，不占用直连红利</td>
-<td>待定</td>
+<td>保留为可选的体验降级通道。<strong>但必须明确：浏览器模式无法走 P2P</strong>（浏览器内无法做 UDP 打洞与自定义传输语义，只能退化为 WebRTC/TURN 或 HTTP 中继）。因此其定位从「降级通道」修正为「<strong>体验受限的兜底通道</strong>」，不占用直连红利（该通道是否提供，<strong>裁定权威在 §10 D4</strong>）</td>
+<td>✅ 已确认（C20，定位结论）</td>
 </tr>
 <tr>
 <td>Q7</td>
@@ -1497,14 +1610,14 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <tr>
 <td>Q9</td>
 <td>接收端长时间离线后，未完成会话如何处理？</td>
-<td>默认保留 7 天，超期标记 <code>abandoned</code> 并清理 <code>.part</code> 残留</td>
-<td>待定</td>
+<td>默认保留 7 天，超期标记 <code>abandoned</code> 并清理 <code>.part</code> 残留（保留期最终值，<strong>裁定权威在 §10 D8</strong>）</td>
+<td>✅ 已确认（C21，默认值）</td>
 </tr>
 <tr>
 <td>Q10</td>
 <td>接收端临时密钥的<strong>自动刷新是否默认开启</strong>？</td>
 <td>默认开启（TTL 600 s / 提前 120 s 轮换 / 宽限 120 s），用户可在设置中关闭改为纯手动</td>
-<td>待定</td>
+<td>✅ 已确认（C15）</td>
 </tr>
 <tr>
 <td>Q11</td>
@@ -1516,7 +1629,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td>Q12</td>
 <td>是否可使用第三方公共 P2P 基础设施（公共 STUN / 公共中继）？</td>
 <td>建议「<strong>可以复用开源 P2P 库，但中继与 STUN 必须自建</strong>」。数据面不出自有基础设施是自托管定位的基础</td>
-<td>待定</td>
+<td>✅ 已确认（C22）</td>
 </tr>
 <tr>
 <td><strong>Q13</strong></td>
@@ -1534,7 +1647,7 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td><strong>Q15</strong></td>
 <td>速率瓶颈应如何向用户表达？</td>
 <td>家宽上行（典型 20～50 Mbps）通常是真正瓶颈，<strong>因此探针必须分方向测量</strong>，并在 UI 上标注瓶颈侧（「当前受发送端上行带宽限制」），而非只给一个速率数字（FR-9.6 / FR-8.15）</td>
-<td>待定</td>
+<td>✅ 已确认（C7）</td>
 </tr>
 <tr>
 <td><strong>Q16</strong></td>
@@ -1549,22 +1662,29 @@ figcaption{font-size:12.5px;color:var(--muted);margin-top:9px;text-align:left}
 <td>✅ 已确认（C8）</td>
 </tr>
 <tr>
-<td><strong>Q16</strong></td>
+<td><strong>Q18</strong></td>
 <td>体检允许消耗中继（服务端）流量吗？</td>
 <td><strong>允许但需计量与告知</strong>：探针流量单列计量、计入服务端带宽看板；蜂窝网络下深度档需二次确认；用户可选择「仅测直连路径」（此时不给中继对照基线）</td>
-<td>待定（D17）</td>
+<td>✅ 已确认（C10）</td>
 </tr>
 <tr>
-<td><strong>Q17</strong></td>
+<td><strong>Q19</strong></td>
 <td>体检探针本身会触发运营商限速吗？</td>
 <td><strong>有此风险，须做防护</strong>：探针的「短期突发大流」恰好命中已知触发条件之一。对策是探针后轮换本地 UDP 端口 + 5 s 冷却期（FR-9.12），并在文档中明确「体检结果可能因探针自身行为而偏保守」</td>
-<td>待定（R21）</td>
+<td>✅ 已确认（C11）</td>
+</tr>
+<tr>
+<td><strong>Q20</strong></td>
+<td>M5「传输与路径优化」的交付物目标（吞吐、直连率与成本优化）是否需要量化验收判据？</td>
+<td><strong>需要（C9）</strong>。原交付物列仅方向词；量化判据以 §3.3 所载阈值为准：直连吞吐 = NFR-2.1（≥ min(发送端上行, 接收端下行) 的 85%，限运营商未对该流量施加 QoS 限制的网络环境——§3.3 NFR-2.1 原注）、P2P 直连成功率 = NFR-2.5（公网随机环境 ≥ 85%；双 IPv6 或同局域网 ≥ 99%）、服务端带宽占比 = NFR-2.6（≤ 15%；NFR-2.6 为「成本优化」的量化代理判据）【证据：§3.3 NFR-2.1/2.5/2.6/2.11/2.12～2.14 行】；IPv6 路径保留裁决沿用 NFR-2.11，回退路径速率验收沿用 NFR-2.12～2.14</td>
+<td>✅ 已确认（C9）</td>
 </tr>
 </tbody>
 </table>
 <hr>
 <h2 id="h18">4. 技术调研结论（关键选型）</h2>
-<p>本节是本次调研的核心产出，对每个关键决策给出<strong>备选方案、实测/公开数据、结论与代价</strong>。</p>
+<p>本节是本次调研的核心产出，对每个关键决策给出<strong>备选方案、实测/公开数据、结论与代价</strong>。
+本节七项决策预登记 ADR 编号（<code>docs/adr/ADR-0001-ui-contract-alignment.md</code> 已占用 0001）：<strong>决策一 → ADR-0002、决策二 → ADR-0003、决策三 → ADR-0004、决策四 → ADR-0005、决策五 → ADR-0006、决策六 → ADR-0007、决策七 → ADR-0008</strong>。本次仅登记编号，物理拆分另案执行。</p>
 <h3 id="h19">4.1 决策一：传输模式 —— P2P 直连优先，中继兜底</h3>
 <blockquote>
 <p><strong>本节推翻了 v0.2 的结论。</strong> v0.2 判定「中继优先」有两条核心论据，其中<strong>第一条归因错误</strong>，第二条的<strong>前提数据已被推翻</strong>。以下先交代推翻理由，再给出新结论与完整的连接建立设计。</p>
@@ -5619,7 +5739,7 @@ Upload-Expires: 2026-09-21T19:14:25Z
 <tr>
 <td>在线状态</td>
 <td>Redis 7 + 15 s 心跳</td>
-<td>判定延迟 ≤ 15 s，满足 NFR-3.4</td>
+<td>判定延迟 ≤ 45 s（15 s × 连续 3 次丢失），满足 NFR-3.4</td>
 </tr>
 <tr>
 <td>服务端语言</td>
@@ -5859,7 +5979,7 @@ PostgreSQL (主从) + Redis (集群)
 <tr>
 <td><strong>M5 传输与路径优化</strong></td>
 <td><strong>链路体检 Layer C（双向带宽实测、分桶衰减曲线）与体检报告 UI（C7）</strong>、<strong>IPv6 机会性路径调优与可达率裁决（C6，含 NFR-2.11 阈值判定）</strong>、<strong>抗运营商 QoS 限速（UDP 端口轮换 30～45 s / Pacer 流量整形 / 中继回退）</strong>、<strong>中继多地域部署与就近择优（C8：多节点候选池 + 短探排序）</strong>、<strong>回退路径速率验收与完整降级链（C8：验收闸门 / 保底门槛 / 前置确认 / 端口轮换重试）与低占空比回切（C8）</strong>、<strong>保活双阈值与劣化快速判定调参（C8）</strong>、路径切换平滑性、多文件并行调优、分片大小自适应、<strong>服务端双栈与 DNS AAAA（由 M1 下移，C6）</strong></td>
-<td>吞吐、直连率与成本优化</td>
+<td>吞吐、直连率与成本优化（验收判据 = NFR-2.1 直连吞吐、NFR-2.5 直连成功率、NFR-2.6 服务端带宽占比的所载阈值）【证据：§3.3 NFR 表】</td>
 <td>4 周</td>
 </tr>
 <tr>
@@ -5937,7 +6057,7 @@ M2 发送端（含连接管理器）──► M3 接收端（含接收打洞）�
 <li>两端分别位于不同运营商网络（如电信 ↔ 移动），可完成端到端投递。</li>
 <li>投递 5 GB 单文件，中途手动断网 60 s，恢复后从断点续传，最终 BLAKE3 校验一致。</li>
 <li><strong>服务端零存储验证</strong>：传输进行中对服务端做磁盘与内存快照，确认无任何文件字节被持久化；随后重启服务端进程，已暂停的会话仍可续传。</li>
-<li><strong>接收端离线门控</strong>：接收端退出后，发送端「发送」按钮在 15 s 内变为置灰；此时绕过 UI 直接调用 <code>POST /pair</code> 必须返回 <code>409 RECEIVER_OFFLINE</code>。</li>
+<li><strong>接收端离线门控</strong>：接收端退出后，发送端「发送」按钮在 48 s 内变为置灰（45 s 判定 + ≤3 s UI 呈现，NFR-3.4 口径）；此时绕过 UI 直接调用 <code>POST /pair</code> 必须返回 <code>409 RECEIVER_OFFLINE</code>。</li>
 <li><strong>接收端离线后续传</strong>：传输中关闭接收端 3 分钟后重新上线，会话自动续传，最终哈希一致，且已确认分片不重传。</li>
 <li><strong>宕机一致性</strong>：接收端在传输中强制断电（非正常退出），重启后按分片短哈希校验本地 <code>.part</code>，损坏区段被正确识别并重传。</li>
 <li>投递 9 个文件（含 1 个 1 GB + 8 个小文件），UI 无卡顿，全部校验通过。</li>
@@ -6169,9 +6289,9 @@ M2 发送端（含连接管理器）──► M3 接收端（含接收打洞）�
 </tr>
 <tr>
 <td>D2</td>
-<td><strong>桌面端技术栈最终选型</strong></td>
-<td>Rust + Tauri 2（推荐） / Go + Wails / Python + pywebview / Electron —— 建议由 M0 的 2 周 PoC 实测数据定案</td>
-<td>团队技能、安装包体积、误报治理成本</td>
+<td>~~桌面端技术栈最终选型~~ <strong>已关闭（C4）</strong></td>
+<td>Rust + Tauri 2 已经 M0 的 2 周 PoC 实测定案（BLAKE3 吞吐 2043 vs 1372 MB/s、峰值内存 13 vs 33 MB；证据 U-M0-04）</td>
+<td>该决策项关闭</td>
 </tr>
 <tr>
 <td>D3</td>
@@ -6181,7 +6301,7 @@ M2 发送端（含连接管理器）──► M3 接收端（含接收打洞）�
 </tr>
 <tr>
 <td>D4</td>
-<td>是否提供纯浏览器接收模式？</td>
+<td>是否提供纯浏览器接收模式？（对应 §3.4 Q6，<strong>本表为最终裁定权威</strong>）</td>
 <td>提供（降低接收方门槛） / 不提供</td>
 <td><strong>注意：浏览器模式无法走 P2P</strong>（不能打洞、不能自定义传输语义），只能走 HTTP 中继。因此它天然是「消耗服务端带宽」的通道，与 C5 目标相抵，定位需重新评估</td>
 </tr>
@@ -6205,7 +6325,7 @@ M2 发送端（含连接管理器）──► M3 接收端（含接收打洞）�
 </tr>
 <tr>
 <td>D8</td>
-<td>接收端 <code>.part</code> 残留保留期</td>
+<td>接收端 <code>.part</code> 残留保留期（对应 §3.4 Q9，<strong>本表为最终裁定权威</strong>）</td>
 <td>默认 7 天 / 更短（省磁盘） / 更长（跨假期）</td>
 <td>磁盘占用 vs 恢复窗口</td>
 </tr>
@@ -6217,8 +6337,8 @@ M2 发送端（含连接管理器）──► M3 接收端（含接收打洞）�
 </tr>
 <tr>
 <td><strong>D10</strong></td>
-<td><strong>P2P 引擎最终选型</strong></td>
-<td><code>iroh</code>（推荐，内置打洞 + 中继 + E2E） / <code>quinn</code> + 自研或 <code>qtraversal</code> 打洞层（工作量 +4~6 周，可控性最强） —— 由 M0 的 2 周 PoC 实测数据定案</td>
+<td><strong>P2P 引擎最终选型</strong>（<strong>部分关闭</strong>）</td>
+<td><strong>iroh 1.2.0 已经 M0 PoC 选定</strong>（U-M0-05 五项实证）；<strong>决策门②（国内多网络环境打洞成功率实测）仍挂起</strong>，重访触发器 = M1 中继部署完成后</td>
 <td>直连成功率、工期、依赖治理</td>
 </tr>
 <tr>
