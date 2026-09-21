@@ -4,3 +4,4 @@
 
 | 日期 | 文件 | 何时需要 |
 |---|---|---|
+| 2026-09-21 | [2026-09-21-ui-handoff-ingestion-postmortem.md](2026-09-21-ui-handoff-ingestion-postmortem.md) | 收编外部交付物到 docs 体系时；再走 caliber L 级流水线前；写含 `grep` 断言的 plan 时 |
