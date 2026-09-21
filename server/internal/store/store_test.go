@@ -39,5 +39,6 @@ func TestSQLDBReturnsUsableHandle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SQLDB: %v", err)
 	}
-	defer db.Close()
+	// 测试内 Close 失败无处置意义；显式 _ = 满足 errcheck（golangci-lint v2.13.2）
+	defer func() { _ = db.Close() }()
 }

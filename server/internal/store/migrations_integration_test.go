@@ -31,7 +31,8 @@ func TestMigrateCreatesDevicesTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SQLDB: %v", err)
 	}
-	defer db.Close()
+	// 测试内 Close 失败无处置意义；显式 _ = 满足 errcheck（与 store_test.go 同类修复）
+	defer func() { _ = db.Close() }()
 
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate: %v", err)
