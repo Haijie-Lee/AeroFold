@@ -118,7 +118,7 @@ type keyListResponse struct {
 
 // listKeysHandler GET /api/v1/receive/keys：keyset 分页（cursor/limit 查询参数）。
 // limit 缺省 50、上限 200 超出钳制——与 Task 6 allowlist 同一口径，钳制在
-// keys.List 内单一出处；游标损坏（包装 *time.ParseError）→ 400。
+// keys.List 内单一出处；游标损坏（ErrMalformedCursor，errors.Is 可判）→ 400。
 func listKeysHandler(svc *keys.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		deviceID, ok := authedDeviceID(w, r)

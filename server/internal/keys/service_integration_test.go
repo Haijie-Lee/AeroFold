@@ -361,60 +361,73 @@ func TestRotateAndRevokeAudit(t *testing.T) {
 // TestSlotLimitOccupancy 槽位口径（brief 逐字 + R-STATE-GRACE/R-ROTATE-SLOT-EXEMPT
 // 裁定）：active + 窗口内 grace 占位；used/revoked/宽限滑出 不占位；第 6 把占位
 // fixed → ErrSlotLimit；Rotate 不做槽位校验（替换语义）。
+// 本测试为共享状态序列：每步内联台账标注「占位键 → 计数 → 期望断言」，改动任何
+// 一步必须端到端重推后续计数（闸门：count(revoked_at IS NULL AND used_at IS NULL
+// AND (grace_expires_at IS NULL OR grace_expires_at >= $now)) >= 5 → 拒）。
 func TestSlotLimitOccupancy(t *testing.T) {
 	svc, _ := newService(t)
 	deviceID := itDevice(t, svc.DB)
 
-	// 签发 5 把并自持明文（哈希单向，明文只能签发时留存）
+	// 台账[1]：签发 F0..F4 @itNow → 占位 F0-F4 = 5（明文自持，哈希单向不可回读）
 	ids := make([]string, 0, keys.FixedKeyMaxSlots)
 	plains := make([]string, 0, keys.FixedKeyMaxSlots)
 	for i := 0; i < keys.FixedKeyMaxSlots; i++ {
 		plain, id := mustCreate(t, svc, deviceID, "fixed", 0, itNow)
 		ids, plains = append(ids, id), append(plains, plain)
 	}
-	// 第 6 把 → ErrSlotLimit（5 个 active 全占位）
+	// 台账[2]：Create @itNow，占位仍 F0-F4 = 5 → 拒
 	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); !errors.Is(err, keys.ErrSlotLimit) {
 		t.Fatalf("6th fixed err = %v, want ErrSlotLimit", err)
 	}
 
-	// 消耗一把 → used 不占位 → 腾出槽位可再签发
+	// 台账[3]：Consume P0 @itNow → F0 used 不占位，占位 F1-F4 = 4
 	if _, _, err := svc.Consume(context.Background(), deviceID, plains[0], itNow, keys.ActorMeta{}); err != nil {
 		t.Fatalf("Consume: %v", err)
 	}
-	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); err != nil {
+	// 台账[4]：Create A @itNow，占位 4 < 5 → 成功 → 占位 F1-F4+A = 5
+	_, aID, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{})
+	if err != nil {
 		t.Fatalf("create after consume should succeed: %v", err)
 	}
-	// 当前占位恰 5：ids[1..4] active + 新签 1 把（ids[0] used 不占）→ 仍满
+	// 台账[5]：Create @itNow，占位仍 5 → 拒
 	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); !errors.Is(err, keys.ErrSlotLimit) {
 		t.Fatalf("should be at limit again, err = %v", err)
 	}
 
-	// 宽限轮换一把（R-ROTATE-SLOT-EXEMPT：Rotate 不做槽位校验，替换语义）→
-	// 占位 6 = 5 active（ids[2..4] + A + 新行 B）+ ids[1] 窗口内 grace 短暂 +1 → 仍拒绝
+	// 台账[6]：宽限轮换 F1（R-ROTATE-SLOT-EXEMPT：Rotate 不校验槽位）@itNow →
+	// 占位 F1(窗口内 grace)+F2-F4+A+B = 6
 	_, bID, err := svc.Rotate(context.Background(), deviceID, ids[1], false, itNow, keys.ActorMeta{})
 	if err != nil {
 		t.Fatalf("Rotate grace: %v", err)
 	}
+	// 台账[7]：Revoke A @itNow → A 退出占位，占位 F1(grace)+F2-F4+B = 5
+	if err := svc.Revoke(context.Background(), deviceID, aID, itNow, keys.ActorMeta{}); err != nil {
+		t.Fatalf("Revoke A: %v", err)
+	}
+	// 台账[8]：Create @itNow，含窗口内 grace 恰 5 → 拒（grace 占位实证）
 	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); !errors.Is(err, keys.ErrSlotLimit) {
-		t.Errorf("grace must occupy a slot (6 occupied), err = %v", err)
+		t.Errorf("in-window grace must occupy a slot (5 occupied incl grace), err = %v", err)
 	}
 
-	// R-STATE-GRACE 腾位：注入时钟滑过宽限窗 → ids[1] 派生 revoked 不占位
-	//（占位 6→5）→ 可再签发；旧明文 Verify 同刻拒绝
+	// 台账[9]：VerifyPlaintext @slidAt（滑出 1s）→ F1 派生 revoked → (revoked, ErrRevoked)
 	slidAt := itNow.Add(keys.GracePeriod).Add(time.Second)
 	if state, _, err := svc.VerifyPlaintext(context.Background(), deviceID, plains[1], slidAt); !errors.Is(err, keys.ErrRevoked) || state != keys.StateRevoked {
 		t.Errorf("slid grace verify: state=%q err=%v, want (revoked, ErrRevoked)", state, err)
 	}
+	// 台账[10]：Create @slidAt，F1 滑出 + A revoked 退出 → 占位 F2-F4+B = 4 →
+	// 成功（滑出腾位实证）
 	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, slidAt, keys.ActorMeta{}); err != nil {
-		t.Errorf("slid grace must free a slot, err = %v", err)
+		t.Errorf("slid grace must free a slot (4 occupied), err = %v", err)
 	}
 
-	// 已死密钥腾位（直接路径）：显式 revoke B（占位 5→4）→ 可再签发
-	if err := svc.Revoke(context.Background(), deviceID, bID, itNow, keys.ActorMeta{}); err != nil {
-		t.Fatalf("Revoke: %v", err)
+	// 台账[11]：Revoke B @slidAt → 占位 F2-F4+C = 4（@slidAt：F1 滑出、F0 used、
+	// A/B revoked 均排除；C 为台账[10] 新行）
+	if err := svc.Revoke(context.Background(), deviceID, bID, slidAt, keys.ActorMeta{}); err != nil {
+		t.Fatalf("Revoke B: %v", err)
 	}
-	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, itNow, keys.ActorMeta{}); err != nil {
-		t.Errorf("revoked must free a slot, err = %v", err)
+	// 台账[12]：Create @slidAt，占位 4 < 5 → 成功（revoked 腾位实证，直接路径）
+	if _, _, err := svc.Create(context.Background(), deviceID, "fixed", 0, slidAt, keys.ActorMeta{}); err != nil {
+		t.Errorf("revoked must free a slot (4 occupied), err = %v", err)
 	}
 }
 
