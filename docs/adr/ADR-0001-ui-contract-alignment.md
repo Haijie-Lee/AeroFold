@@ -17,7 +17,7 @@
 | `aerofold-ui-handoff/handoff/frontend-handoff.md` | `docs/designs/web-ui/frontend-handoff.md` |
 | `aerofold-ui-handoff/handoff/state-data-contract.md` | `docs/designs/web-ui/state-data-contract.md` |
 
-设计交付物与工程既有权威文档之间存在 9 处冲突或需用户拍板的点位。**权威基线**：API 契约 v1.0（`.campaign/evidence/m0/u02-api-contract.md`，裁决 `R-CONTRACT-1` 定其为接口规范源，SRS §6.5/§6.6 降级为摘要）；SRS v0.7（`docs/AeroFold-需求规格与技术架构方案.md`）为需求基线。设计交付物是**派生视图**，冲突时以上述两者为准；但设计新引入的规格（SRS 未覆盖者）经用户 2026-09-21 裁定后**补入 SRS**（见 T5）。
+设计交付物与工程既有权威文档之间存在 9 处冲突或需用户拍板的点位。**权威基线**：API 契约 v1.0（`.campaign/evidence/m0/u02-api-contract.md`，裁决 `R-CONTRACT-1` 定其为接口规范源，SRS §6.5/§6.6 降级为摘要）；SRS v0.7（`docs/AeroFold-需求规格与技术架构方案.md`；本次收编已同步升至 **v0.8**）为需求基线。设计交付物是**派生视图**，冲突时以上述两者为准；但设计新引入的规格（SRS 未覆盖者）经用户 2026-09-21 裁定后**已补入 SRS §0.4 的 C12–C16**。
 
 裁定原则：**机械冲突 = 设计让位权威文档；新增规格 = 采纳设计并回写 SRS；用户已预裁项 = 解冻确认。**
 
@@ -28,7 +28,7 @@
 | D1 | `state-data-contract.md` §2「传输完成」行引用 `POST /sessions/{id}/complete` | 机械 | **设计让位**（该端点契约中不存在） | `u02-api-contract.md` §3.6 全量端点表无此项；完成由 `transfer.completed`（同文件收编前基线 :209，§4.2 事件表）承载 |
 | D2 | `state-data-contract.md` 头部「接口：§6.5 REST；事件：§6.6 WebSocket」 | 机械 | **改锚点为 API 契约 v1.0** | `u02-api-contract.md` 收编前基线 :4 + :218（§5 定版裁决记录）`R-CONTRACT-1`：§6.5/§6.6 已降级为摘要 |
 | D3 | `frontend-handoff.md` §1 建议 `state/`（xstate 或 reducer） | 机械 | **以 SRS 为准 = Zustand** | SRS §6.7 技术栈清单（收编前基线 :2126）；SRS 侧无修订动作（本就是权威） |
-| D4 | `frontend-handoff.md` §4「无障碍（需求 §5.3）」 | 机械 + 用户 | 锚点错误（SRS §5.3 实为「关键流程」）；SRS 全文无无障碍需求 → 锚点改为新 **NFR-6.2** | SRS §5.3（收编前基线 :1490）；`grep -cE "无障碍\|WCAG\|对比度"` = 0 |
+| D4 | `frontend-handoff.md` §4「无障碍（需求 §5.3）」 | 机械 + 用户 | 锚点错误（SRS §5.3 实为「关键流程」）；SRS 全文无无障碍需求 → 锚点改为新 **NFR-6.2**。**注意：无障碍规格系设计侧补入，用户未逐字确认**——若用户否认，则 C16 / NFR-6.2 一并撤销 | SRS §5.3（收编前基线 :1490）；`grep -cE "无障碍\|WCAG\|对比度"` = 0（**收编前基线**；T5 补入 C16/NFR-6.2 后该计数已非 0，此为历史取证） |
 | D5 | `MirrorCacheSetting` 镜像备份缓存 | 用户 | **采纳设计原样**（非可选开关；含清理策略与「空间不足暂停新会话、不自动降级为无缓存续传」） | 用户 2026-09-21 裁定；设计原文 `index.html` §镜像备份缓存（收编前基线 :764-783） |
 | D6 | 主题预设 `["NHS Blue (light)","Dark Clinical","High Contrast"]` | 用户 | **全部采纳**（暗色必须保留） | 用户 2026-09-21 裁定；`design-tokens.json` 收编前基线 :49 |
 | D7 | `FixedKeySlotTable`「5 槽位」 | 用户 | **采纳 5 槽位** | 用户 2026-09-21 裁定；`frontend-handoff.md` §2 接收端组件表（收编前基线 :71）、`index.html` §固定密钥槽位管理（收编前基线 :896-925） |
