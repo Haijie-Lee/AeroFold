@@ -24,7 +24,8 @@ func NewRouter(cfg Config) (http.Handler, error) {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID) // 契约 §2.1 request_id 来源
-	r.Use(middleware.RealIP)
+	// 不用 chi middleware.RealIP：v5.3.2 已弃用（IP 欺骗漏洞，staticcheck SA1019）；
+	// 真实客户端 IP 提取属后续单元，且须仅信任 Caddy 反代注入的头。
 
 	// 契约 §3.1：GET /api/v1/health 免鉴权（契约 :23 豁免表）。
 	r.Get("/api/v1/health", healthHandler(cfg.Version))
