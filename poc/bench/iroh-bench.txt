@@ -1,0 +1,6 @@
+connected: remote_id(=对端公钥验证)=a06e2087e8f1cde78845a5d5b2e428203e5c447430d6136e123324344e51713d
+RESULT bytes=268435456 client_write_s=1.226 server_read_s=1.227 throughput_MBps=218.7
+connected: remote_id(=对端公钥验证)=3fb0801e88d77246e281e8364bea04be765c1e8bc850786213977512c01ec576
+RESULT bytes=268435456 client_write_s=1.187 server_read_s=1.190 throughput_MBps=225.6
+connected: remote_id(=对端公钥验证)=31a9742a629cea97b156a586585a3623a2d68bb594460417c3d4258855038536
+RESULT bytes=268435456 client_write_s=1.188 server_read_s=1.191 throughput_MBps=225.4

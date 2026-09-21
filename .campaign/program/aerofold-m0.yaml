@@ -1,0 +1,69 @@
+program: aerofold-m0
+context: docs/AeroFold-需求规格与技术架构方案.md
+created: 2026-09-21
+reconcile_every: 5
+last_reconciled: 5
+units:
+  - id: U-M0-01
+    title: 需求冻结：§3.4 剩余待定项（Q18/Q19）对齐清零
+    status: complete
+    depends: []
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u01-q-resolution.md]
+    brief: .campaign/program/U-M0-01-brief.md
+    result: .campaign/program/U-M0-01-result.md
+    budget_s: 3600
+  - id: U-M0-02
+    title: API 契约定版（接口文档）
+    status: complete
+    depends: [U-M0-01]
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u02-api-contract.md, .campaign/evidence/m0/u02-lint.txt]
+    brief: .campaign/program/U-M0-02-brief.md
+    result: .campaign/program/U-M0-02-result.md
+    budget_s: 14400
+  - id: U-M0-03
+    title: UI 原型（C7 体检入口/报告卡片 + C8 降级因果链/前置确认弹窗）
+    status: complete
+    depends: [U-M0-01]
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u03-ui-prototype.md]
+    brief: .campaign/program/U-M0-03-brief.md
+    result: .campaign/program/U-M0-03-result.md
+    budget_s: 14400
+  - id: U-M0-04
+    title: 技术栈 PoC（Rust/Go/Python）与决策记录
+    status: complete
+    depends: [U-M0-01]
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u04-techstack-decision.md]
+    brief: .campaign/program/U-M0-04-brief.md
+    result: .campaign/program/U-M0-04-result.md
+    budget_s: 201600
+  - id: U-M0-05
+    title: P2P 引擎 PoC（iroh 国内实测 + 双栈 socket + Teredo/6to4 过滤）
+    status: complete
+    depends: [U-M0-01]
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u05-poc-report.md, .campaign/evidence/m0/u05-engine-decision.md]
+    brief: .campaign/program/U-M0-05-brief.md
+    result: .campaign/program/U-M0-05-result.md
+    budget_s: 201600
+  - id: U-M0-06
+    title: 链路体检探针参数标定（C7 时间窗假设）
+    status: complete
+    depends: [U-M0-05]
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u06-probe-calibration.md]
+    brief: .campaign/program/U-M0-06-brief.md
+    result: .campaign/program/U-M0-06-result.md
+    budget_s: 100800
+  - id: U-M0-07
+    title: 中继限速裁决（C8/R22/D20：5/15/30/60s 吞吐曲线 + 节点择优收益）
+    status: blocked
+    depends: [U-M0-05]
+    parallel: "-"
+    gate: [.campaign/evidence/m0/u07-relay-decision.md]
+    brief: .campaign/program/U-M0-07-brief.md
+    result: .campaign/program/U-M0-07-result.md
+    budget_s: 100800

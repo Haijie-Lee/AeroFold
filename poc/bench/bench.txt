@@ -1,0 +1,8 @@
+== Rust ×3 ==
+bytes=536870912 elapsed_s=0.263 throughput_MBps=2043.3 peak_mem_MB=13.5 hash=b1cb96984713375a
+bytes=536870912 elapsed_s=0.260 throughput_MBps=2065.6 peak_mem_MB=13.1 hash=b1cb96984713375a
+bytes=536870912 elapsed_s=0.299 throughput_MBps=1796.2 peak_mem_MB=13.1 hash=b1cb96984713375a
+== Python ×3 ==
+bytes=536870912 elapsed_s=0.391 throughput_MBps=1372.0 peak_mem_MB=32.3 hash=b1cb96984713375a
+bytes=536870912 elapsed_s=0.359 throughput_MBps=1493.6 peak_mem_MB=32.7 hash=b1cb96984713375a
+bytes=536870912 elapsed_s=0.528 throughput_MBps=1017.6 peak_mem_MB=32.5 hash=b1cb96984713375a

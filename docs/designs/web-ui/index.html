@@ -1,0 +1,1399 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AeroFold 三端 UI 线框图</title>
+<style>
+  /* ============ Seed tokens（线框灰阶 + 单一操作蓝） ============ */
+  :root{
+    --seed-bg:#F2F3F3; --seed-fg:#16191F; --seed-primary:#0972D3; --seed-accent:#414D5C;
+    --seed-surface:#FFFFFF; --seed-radius:6px;
+
+    --color-bg:var(--seed-bg);
+    --color-surface:var(--seed-surface);
+    --color-muted:color-mix(in srgb, var(--seed-surface) 60%, var(--seed-bg));
+    --color-text:var(--seed-fg);
+    --color-text-2:color-mix(in srgb, var(--seed-fg) 62%, var(--seed-surface));
+    --color-text-3:color-mix(in srgb, var(--seed-fg) 42%, var(--seed-surface));
+    --color-border:color-mix(in srgb, var(--seed-fg) 16%, var(--seed-surface));
+    --color-border-strong:color-mix(in srgb, var(--seed-fg) 34%, var(--seed-surface));
+    --color-primary:var(--seed-primary);
+    --color-primary-hover:color-mix(in srgb, var(--seed-primary) 78%, var(--seed-fg));
+    --color-accent:var(--seed-accent);
+    --color-on-primary:var(--seed-surface);
+    --color-fill:color-mix(in srgb, var(--seed-fg) 8%, var(--seed-surface));
+    --color-fill-2:color-mix(in srgb, var(--seed-fg) 14%, var(--seed-surface));
+    --radius:var(--seed-radius);
+    --font-mono:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    /* Nudge 直控变量 */
+    --fr-display:inline-block;
+    --fs-base:14px;
+    --space:16px;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  body{background:var(--color-bg); color:var(--color-text);
+    font-family:"Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size:var(--fs-base); line-height:1.55;}
+  ::selection{background:color-mix(in srgb, var(--color-primary) 25%, transparent);}
+
+  /* ============ 顶部：端切换 ============ */
+  .app-header{background:var(--color-surface); border-bottom:1px solid var(--color-border);
+    position:sticky; top:0; z-index:50; display:flex; align-items:center; gap:20px; padding:0 24px; height:56px;}
+  .brand{display:flex; align-items:baseline; gap:10px; font-weight:700; font-size:16px;}
+  .brand .sub{font-weight:400; font-size:12px; color:var(--color-text-3);}
+  .end-tabs{display:flex; gap:4px; margin-left:12px;}
+  .end-tab{border:1px solid transparent; background:transparent; color:var(--color-text-2);
+    padding:7px 16px; border-radius:var(--radius); cursor:pointer; font-size:14px;}
+  .end-tab:hover{background:var(--color-fill);}
+  .end-tab.on{background:var(--color-fill-2); color:var(--color-text); border-color:var(--color-border-strong); font-weight:600;}
+  .wf-note{margin-left:auto; font-size:12px; color:var(--color-text-3);}
+  .wf-note b{color:var(--color-text-2);}
+
+  /* ============ 通用组件 ============ */
+  .page{display:none; padding:24px; max-width:1440px; margin:0 auto;}
+  .page.on{display:block;}
+  .card{background:var(--color-surface); border:1px solid var(--color-border); border-radius:var(--radius); margin-bottom:20px;}
+  .card-h{display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--color-border); flex-wrap:wrap;}
+  .card-h .t{font-weight:600; font-size:14px;}
+  .card-h .d{font-size:12px; color:var(--color-text-3);}
+  .card-h .right{margin-left:auto; display:flex; gap:8px; align-items:center;}
+  .card-b{padding:var(--space);}
+  .grid{display:grid; gap:20px;}
+  .g2{grid-template-columns:1fr 1fr;}
+  .g3{grid-template-columns:repeat(3,1fr);}
+  .g4{grid-template-columns:repeat(4,1fr);}
+  .g-13{grid-template-columns:1fr 320px;}
+
+  .btn{display:inline-flex; align-items:center; gap:6px; border:1px solid var(--color-border-strong);
+    background:var(--color-surface); color:var(--color-text); padding:7px 16px; border-radius:var(--radius);
+    font-size:13px; cursor:pointer; white-space:nowrap;}
+  .btn:hover{background:var(--color-fill);}
+  .btn.primary{background:var(--color-primary); border-color:var(--color-primary); color:var(--color-on-primary); font-weight:600;}
+  .btn.primary:hover{background:var(--color-primary-hover);}
+  .btn.disabled{opacity:.45; cursor:not-allowed; pointer-events:none;}
+  .btn.sm{padding:4px 10px; font-size:12px;}
+  .btn.ghost{border-color:transparent; background:transparent; color:var(--color-text-2);}
+
+  .fr{display:var(--fr-display); font-family:var(--font-mono); font-size:10px; color:var(--color-text-3);
+    border:1px solid var(--color-border); border-radius:3px; padding:0 5px; line-height:16px; vertical-align:1px; background:var(--color-muted);}
+  .tag{display:inline-block; font-size:11px; color:color-mix(in srgb, var(--color-accent) 85%, var(--seed-surface)); border:1px solid var(--color-border);
+    border-radius:3px; padding:1px 7px; background:var(--color-muted);}
+
+  .tbl{width:100%; border-collapse:collapse; font-size:13px;}
+  .tbl th{text-align:left; font-weight:600; color:var(--color-text-2); border-bottom:1px solid var(--color-border-strong);
+    padding:8px 10px; font-size:12px; white-space:nowrap;}
+  .tbl td{border-bottom:1px solid var(--color-border); padding:8px 10px; vertical-align:middle;}
+  .tbl tr:last-child td{border-bottom:none;}
+  .tbl .num{font-family:var(--font-mono); font-size:12px;}
+  .mono{font-family:var(--font-mono);}
+
+  .dot{display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--color-fill-2); margin-right:6px; vertical-align:0;}
+  .dot.ok{background:var(--color-text); outline:1px solid var(--color-border-strong);}
+  .dot.off{background:transparent; border:1.5px solid var(--color-border-strong); vertical-align:-1px;}
+  .dot.half{background:linear-gradient(90deg, var(--seed-fg) 50%, var(--color-fill-2) 50%);}
+
+  .bar{height:10px; border:1px solid var(--color-border-strong); border-radius:3px; background:var(--color-surface); overflow:hidden;}
+  .bar i{display:block; height:100%; background:var(--color-fill-2);}
+  .bar.filled i{background:var(--color-text);}
+  .bar i.blue{background:var(--color-primary);}
+  .mini-bar{height:6px; border:1px solid var(--color-border); border-radius:2px; background:var(--color-surface);}
+  .mini-bar i{display:block; height:100%; background:var(--color-fill-2);}
+
+  .hatch{border:1px dashed var(--color-border-strong); border-radius:var(--radius);
+    background:repeating-linear-gradient(45deg, transparent 0 10px, color-mix(in srgb, var(--seed-fg) 5%, transparent) 10px 20px);
+    display:flex; align-items:center; justify-content:center; color:var(--color-text-3); font-size:12px; text-align:center;}
+
+  .badge{display:inline-flex; align-items:center; gap:6px; border:1px solid var(--color-border-strong);
+    border-radius:4px; padding:2px 9px; font-size:12px; background:var(--color-surface);}
+  .badge.solid{background:var(--color-fill-2); font-weight:600;}
+  .badge .sq{width:9px; height:9px; border:1px solid var(--color-text); background:transparent;}
+  .badge.solid .sq{background:var(--color-text);}
+
+  /* 线框拨动开关 */
+  .switch{display:inline-flex; width:38px; height:20px; border:1.5px solid var(--color-border-strong); border-radius:10px; position:relative; flex:none; background:var(--color-surface); vertical-align:middle;}
+  .switch i{position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:var(--color-fill-2); border:1px solid var(--color-border-strong); transition:left .15s;}
+  .switch.on{background:var(--color-fill-2); border-color:var(--color-text);}
+  .switch.on i{left:20px; background:var(--color-text); border-color:var(--color-text);}
+
+  /* ============ 首次启动引导（角色选择） ============ */
+  .onboarding-mask{position:fixed; inset:0; z-index:100; background:color-mix(in srgb, var(--seed-fg) 28%, var(--seed-bg));
+    display:none; align-items:center; justify-content:center; padding:24px;}
+  .onboarding-mask.on{display:flex;}
+  .onboarding{background:var(--color-surface); border:1.5px solid var(--color-text); border-radius:8px;
+    box-shadow:6px 6px 0 0 color-mix(in srgb, var(--seed-fg) 18%, transparent); max-width:760px; width:100%;}
+  .ob-head{padding:22px 28px 16px; border-bottom:1px solid var(--color-border);}
+  .ob-head .h1{font-size:20px; font-weight:700;}
+  .ob-head .h2{font-size:12px; color:var(--color-text-3); margin-top:4px;}
+  .ob-steps{display:flex; gap:8px; padding:14px 28px 0; font-size:11px; color:var(--color-text-3);}
+  .ob-steps .s{display:flex; align-items:center; gap:6px;}
+  .ob-steps .s b{font-family:var(--font-mono); border:1px solid var(--color-border-strong); border-radius:50%; width:18px; height:18px; display:inline-flex; align-items:center; justify-content:center; font-size:10px;}
+  .ob-steps .s.cur{color:var(--color-text); font-weight:600;}
+  .ob-steps .s.cur b{background:var(--color-text); color:var(--color-surface); border-color:var(--color-text);}
+  .ob-body{padding:18px 28px 8px;}
+  .ob-foot{padding:14px 28px 20px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;}
+  .role-cards{display:grid; grid-template-columns:1fr 1fr; gap:14px;}
+  .role-card{border:1.5px solid var(--color-border-strong); border-radius:var(--radius); padding:16px; cursor:pointer; position:relative; background:var(--color-surface);}
+  .role-card:hover{background:var(--color-fill);}
+  .role-card.picked{border-color:var(--color-text); outline:2px solid var(--color-text); outline-offset:2px; background:var(--color-muted);}
+  .role-card .rc-t{font-size:15px; font-weight:700; display:flex; align-items:center; gap:8px;}
+  .role-card .rc-d{font-size:12px; color:var(--color-text-2); margin-top:6px; line-height:1.6;}
+  .role-card .rc-list{margin-top:8px; font-size:11px; color:var(--color-text-3); line-height:1.7;}
+  .role-card .rc-list b{color:var(--color-text-2); font-weight:600;}
+  .rc-icon{width:34px; height:34px; border:1.5px solid var(--color-border-strong); border-radius:6px; flex:none; display:flex; align-items:center; justify-content:center; font-size:16px; color:var(--color-text-2);}
+  .role-card.picked .rc-icon{border-color:var(--color-text);}
+  @media (max-width:640px){ .role-cards{grid-template-columns:1fr;} }
+
+  .alert{border:1px solid var(--color-border-strong); border-left:4px solid var(--color-text);
+    background:var(--color-surface); border-radius:var(--radius); padding:12px 16px; margin-bottom:16px; font-size:13px;}
+  .alert .at{font-weight:600; margin-bottom:2px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;}
+  .alert .ab{color:var(--color-text-2);}
+  .alert.warn{border-left-color:var(--color-fill-2); background:var(--color-muted);}
+
+  /* ============ 桌面壳（发送端 / 接收端共用形态） ============ */
+  .shell{display:grid; grid-template-columns:210px 1fr; gap:0; background:var(--color-surface);
+    border:1px solid var(--color-border); border-radius:var(--radius); overflow:hidden;}
+  .shell-side{border-right:1px solid var(--color-border); padding:14px 10px; background:color-mix(in srgb, var(--color-surface) 55%, var(--color-bg));}
+  .side-title{font-size:11px; color:var(--color-text-3); padding:6px 10px 4px; letter-spacing:.04em;}
+  .side-item{display:block; width:100%; text-align:left; border:1px solid transparent; background:transparent;
+    padding:8px 10px; border-radius:var(--radius); font-size:13px; color:var(--color-text-2); cursor:pointer;}
+  .side-item:hover{background:var(--color-fill);}
+  .side-item.on{background:var(--color-fill-2); color:var(--color-text); font-weight:600; border-color:var(--color-border-strong);}
+  .side-item .cap{display:block; font-size:10px; color:var(--color-text-3); font-weight:400;}
+  .shell-main{padding:20px 24px; min-height:560px;}
+  .subpage{display:none;}
+  .subpage.on{display:block;}
+
+  .winbar{display:flex; gap:6px; padding:10px 14px 0; background:color-mix(in srgb, var(--color-surface) 55%, var(--color-bg));}
+  .winbar i{width:10px; height:10px; border-radius:50%; border:1px solid var(--color-border-strong); background:var(--color-fill);}
+  .page-title{font-size:18px; font-weight:700; margin-bottom:4px;}
+  .page-desc{font-size:12px; color:var(--color-text-3); margin-bottom:16px;}
+
+  /* 拖拽区 */
+  .dropzone{border:2px dashed var(--color-border-strong); border-radius:var(--radius); min-height:150px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px;
+    background:var(--color-muted); color:var(--color-text-2);}
+  .dropzone .big{font-size:15px; font-weight:600;}
+  .dropzone .small{font-size:12px; color:var(--color-text-3);}
+  .dz-icon{width:40px; height:30px; border:1.5px solid var(--color-border-strong); border-radius:4px; position:relative; background:var(--color-surface);}
+  .dz-icon::after{content:"↑"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:14px; color:var(--color-text-2);}
+
+  /* 密钥环 */
+  .keywrap{display:flex; gap:20px; align-items:center;}
+  .ring{position:relative; width:92px; height:92px; flex:none;}
+  .ring svg{transform:rotate(-90deg);}
+  .ring .rt{position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    font-family:var(--font-mono); font-size:16px; font-weight:700;}
+  .ring .rt small{font-size:9px; font-weight:400; color:var(--color-text-3); font-family:inherit;}
+  .keycode{font-family:var(--font-mono); font-size:26px; letter-spacing:2px; font-weight:700;}
+
+  .kv{display:grid; grid-template-columns:130px 1fr; font-size:13px; row-gap:7px;}
+  .kv dt{color:var(--color-text-3);}
+  .kv dd{color:var(--color-text);}
+
+  /* 弹窗示例 */
+  .dialog{border:1.5px solid var(--color-text); border-radius:var(--radius); background:var(--color-surface);
+    box-shadow:4px 4px 0 0 color-mix(in srgb, var(--seed-fg) 12%, transparent); max-width:520px;}
+  .dialog .dlg-tag{float:right; margin:8px 12px 0 0;}
+  .dlg-h{padding:14px 18px 10px; font-weight:700; font-size:15px; border-bottom:1px solid var(--color-border); display:flex; align-items:center;}
+  .dlg-b{padding:14px 18px;}
+  .dlg-f{padding:12px 18px; border-top:1px solid var(--color-border); display:flex; gap:10px; justify-content:flex-end; align-items:center;}
+
+  .steps{display:flex; gap:0; margin-bottom:18px;}
+  .step{flex:1; border:1px solid var(--color-border); background:var(--color-surface); padding:10px 14px; font-size:12px; position:relative;}
+  .step+.step{border-left:none;}
+  .step .sn{font-family:var(--font-mono); font-size:10px; color:var(--color-text-3);}
+  .step .st{font-weight:600; font-size:13px;}
+  .step .sd{color:var(--color-text-3); font-size:11px;}
+  .step.done{background:var(--color-fill);}
+  .step.cur{outline:2px solid var(--color-text); outline-offset:-2px;}
+
+  .chain{font-size:13px; line-height:2;}
+  .chain b{background:var(--color-fill); padding:1px 6px; border-radius:3px; font-weight:600;}
+  .chain .arrow{color:var(--color-text-3); margin:0 4px;}
+
+  .statlist .row{display:flex; justify-content:space-between; align-items:center; padding:9px 0; border-bottom:1px solid var(--color-border); font-size:13px; gap:10px;}
+  .statlist .row:last-child{border-bottom:none;}
+
+  .legend-flow{display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:11px; color:var(--color-text-3);}
+  .statechip{border:1px solid var(--color-border-strong); border-radius:10px; padding:1px 9px; font-family:var(--font-mono); font-size:11px; background:var(--color-surface);}
+  .statechip.hl{background:var(--color-text); color:var(--color-surface); font-weight:700;}
+  .legend-flow .sep{color:var(--color-border-strong);}
+
+  /* KPI */
+  .kpi{border:1px solid var(--color-border); border-radius:var(--radius); background:var(--color-surface); padding:14px 16px;}
+  .kpi .kn{font-size:12px; color:var(--color-text-3);}
+  .kpi .kv2{font-size:26px; font-weight:700; font-family:var(--font-mono); margin:2px 0;}
+  .kpi .kd{font-size:11px; color:var(--color-text-2); display:flex; gap:6px; align-items:center; flex-wrap:wrap;}
+  .meter{height:6px; border:1px solid var(--color-border-strong); border-radius:3px; margin-top:8px; background:var(--color-surface);}
+  .meter i{display:block; height:100%; background:var(--color-text);}
+  .meter .mark{float:right; font-size:9px; color:var(--color-text-3); font-family:var(--font-mono);}
+
+  .browser-frame{border:1.5px solid var(--color-text); border-radius:8px; overflow:hidden; background:var(--color-surface); max-width:880px; margin:0 auto;}
+  .brow-top{background:var(--color-fill); border-bottom:1px solid var(--color-border); padding:8px 12px; display:flex; gap:8px; align-items:center;}
+  .brow-top i{width:10px; height:10px; border-radius:50%; border:1px solid var(--color-border-strong); background:var(--color-surface);}
+  .brow-url{flex:1; background:var(--color-surface); border:1px solid var(--color-border); border-radius:12px; font-size:12px;
+    color:var(--color-text-3); padding:3px 12px; font-family:var(--font-mono);}
+
+  .annot{font-size:11px; color:var(--color-text-3); border-top:1px dashed var(--color-border-strong); padding-top:8px; margin-top:12px;}
+  .annot b{color:var(--color-text-2);}
+
+  @media (max-width:1100px){
+    .g-13{grid-template-columns:1fr;}
+    .g4{grid-template-columns:1fr 1fr;}
+    .shell{grid-template-columns:1fr;}
+    .shell-side{border-right:none; border-bottom:1px solid var(--color-border); display:flex; gap:6px; overflow-x:auto; padding:10px;}
+    .side-title{display:none;}
+    .side-item{white-space:nowrap; width:auto;}
+  }
+  @media (max-width:720px){
+    .g2,.g3{grid-template-columns:1fr;}
+    .page{padding:14px;}
+    .end-tabs{flex-wrap:wrap;}
+    .wf-note{display:none;}
+  }
+</style>
+</head>
+<body>
+
+<!-- ======================= 顶部：三端切换 ======================= -->
+<header class="app-header" data-component="tabs">
+  <div class="brand">AeroFold<span class="sub">三端 UI 线框图 · Wireframe</span></div>
+  <nav class="end-tabs" role="tablist">
+    <button class="end-tab on" data-end="sender">发送端</button>
+    <button class="end-tab" data-end="receiver">接收端</button>
+    <button class="end-tab" data-end="cloud">云端管理端</button>
+  </nav>
+  <div class="wf-note"><button class="btn sm ghost" id="ob-open" style="margin-right:8px">回看 · 首次启动引导</button><b>线框图约定</b>：灰阶结构优先 · <span class="fr">FR-x.x</span> 为需求条目锚点 · 虚线框为占位</div>
+</header>
+
+<!-- ======================= 首次启动引导：角色选择 ======================= -->
+<div class="onboarding-mask on" id="onboarding" data-component="onboarding">
+  <div class="onboarding">
+    <div class="ob-head">
+      <div class="h1">欢迎使用 AeroFold</div>
+      <div class="h2">首次启动 · 选择本机角色。角色决定本机安装哪一侧的功能，之后可在设置中更改。</div>
+    </div>
+    <div class="ob-steps">
+      <span class="s cur"><b>1</b>选择角色</span>
+      <span class="sep">→</span>
+      <span class="s"><b>2</b>连接服务器</span>
+      <span class="sep">→</span>
+      <span class="s"><b>3</b>命名本机设备</span>
+    </div>
+    <div class="ob-body">
+      <div class="role-cards">
+        <!-- 发送端角色 -->
+        <div class="role-card picked" data-role="sender" data-component="role-card-sender">
+          <div class="rc-t"><span class="rc-icon">↑</span>发送端</div>
+          <div class="rc-d">这台电脑<b>向别人投递文件</b>：拖拽文件、输入对方密钥、链路体检、监控传输。</div>
+          <div class="rc-list">
+            <b>将启用</b>：发送 / 传输 / 链路体检 / 镜像备份缓存<br>
+            <b>不启用</b>：密钥生成 · 白名单 · 收件箱<br>
+            <b>不接收</b>任何投递（对端看不到本机在线为可接收状态）
+          </div>
+        </div>
+        <!-- 接收端角色 -->
+        <div class="role-card" data-role="receiver" data-component="role-card-receiver">
+          <div class="rc-t"><span class="rc-icon">↓</span>接收端</div>
+          <div class="rc-d">这台电脑<b>常驻待命、接收文件</b>：掌管密钥与白名单，别人向你投递。</div>
+          <div class="rc-list">
+            <b>将启用</b>：待命（密钥 / 槽位 / 白名单）/ 收件箱 / 接收存放路径<br>
+            <b>不启用</b>：拖拽发送 · 链路体检<br>
+            <b>须常驻</b>：后台 Agent + 托盘，投递要求本机在线 <span class="fr">C3</span>
+          </div>
+        </div>
+      </div>
+      <div class="annot" style="border-top:none; padding-top:10px; margin-top:2px">
+        <b>说明</b>：角色只裁剪功能导航，不改变客户端核心（两角色共用同一传输引擎与连接管理器）。若本机既要发也要收，选择「接收端」后在设置中开启「同时允许发送」即可（仅方向组合受限的场景建议拆分角色，避免误投递）。
+      </div>
+    </div>
+    <div class="ob-foot">
+      <button class="btn ghost" id="ob-later">稍后再说（以发送端临时进入）</button>
+      <div style="margin-left:auto; display:flex; gap:10px">
+        <button class="btn">上一步</button>
+        <button class="btn primary">下一步：连接服务器 →</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================================================================ -->
+<!-- 端 1：发送端（后台 Agent + Web UI · 专注投递） -->
+<!-- ================================================================ -->
+<main class="page on" id="end-sender">
+  <div class="winbar" data-component="window-chrome"><i></i><i></i><i></i></div>
+  <div class="shell" data-component="app-shell">
+
+    <!-- 侧导航 -->
+    <aside class="shell-side" data-component="sidebar">
+      <div class="side-title">AEROFOLD · 发送端</div>
+      <button class="side-item on" data-sub="send">发送<span class="cap">拖拽 · 密钥 · 门控</span></button>
+      <button class="side-item" data-sub="transfer">传输<span class="cap">状态机 · 降级叙事</span></button>
+      <button class="side-item" data-sub="checkup">链路体检<span class="cap">体检报告 · 先验</span></button>
+      <div class="side-title" style="margin-top:10px">其他</div>
+      <button class="side-item" data-sub="history">传输历史<span class="cap">FR-7.2 · 失败重试</span></button>
+      <button class="side-item" data-sub="settings">设置<span class="cap">服务器 · 缓存 · 传输</span></button>
+      <div style="margin-top:18px; padding:10px; border:1px solid var(--color-border); border-radius:var(--radius); font-size:11px; color:var(--color-text-3)">
+        <span class="dot ok"></span>已连接服务端<br>
+        <span style="font-family:var(--font-mono)">relay.example.cn · 28ms</span><br>
+        设备：WIN-OFFICE-BJ<br>
+        <span style="color:var(--color-text-3)">角色：仅发送</span>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <div class="shell-main">
+
+      <!-- ============ 子页：发送 ============ -->
+      <section class="subpage on" id="sub-send" data-component="send-page">
+        <div class="page-title">发送文件</div>
+        <div class="page-desc">拖入文件 → 输入接收端密钥 → 对端在线才能发送。单次最多 9 个文件。<span class="fr">FR-4.1</span><span class="fr">FR-4.3</span></div>
+
+        <div class="grid g-13">
+          <div>
+            <!-- 拖拽区 + 文件清单 -->
+            <div class="card" data-component="file-drop">
+              <div class="card-h"><span class="t">文件清单</span>
+                <span class="tag">3 / 9 个</span>
+                <div class="right"><button class="btn sm ghost">全部清空 <span class="fr">FR-4.4</span></button></div>
+              </div>
+              <div class="card-b">
+                <div class="dropzone">
+                  <div class="dz-icon"></div>
+                  <div class="big">将文件拖拽到此处，或点击选择</div>
+                  <div class="small">支持多选 · 单次最多 9 个文件 · 单文件 ≥ 100 GB</div>
+                </div>
+                <table class="tbl" style="margin-top:14px" data-component="file-table">
+                  <thead><tr><th style="width:34px"></th><th>文件名</th><th>大小</th><th>类型</th><th style="width:40px"></th></tr></thead>
+                  <tbody>
+                    <tr><td><div class="hatch" style="width:18px;height:22px;border-radius:2px"></div></td>
+                        <td>发布会成片_终版_v3.mov</td><td class="num">12.8 GB</td><td><span class="tag">视频</span></td><td><button class="btn sm ghost">×</button></td></tr>
+                    <tr><td><div class="hatch" style="width:18px;height:22px;border-radius:2px"></div></td>
+                        <td>设计源文件合集_0921.zip</td><td class="num">4.21 GB</td><td><span class="tag">压缩包</span></td><td><button class="btn sm ghost">×</button></td></tr>
+                    <tr><td><div class="hatch" style="width:18px;height:22px;border-radius:2px"></div></td>
+                        <td>供应商合同扫描件.pdf</td><td class="num">86 MB</td><td><span class="tag">文档</span></td><td><button class="btn sm ghost">×</button></td></tr>
+                  </tbody>
+                </table>
+                <div style="display:flex; justify-content:space-between; margin-top:10px; font-size:12px; color:var(--color-text-2)">
+                  <span>共 <b>3 个文件 · 17.1 GB</b> <span class="fr">FR-4.5</span></span>
+                  <span>重名策略：自动重命名 <span class="fr">FR-4.10</span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 密钥 + 接收端信息 -->
+            <div class="card" data-component="key-input">
+              <div class="card-h"><span class="t">目标接收端</span><span class="d">密钥校验通过后展示对端信息与在线状态</span><span class="fr">FR-4.6</span><span class="fr">FR-4.6a</span></div>
+              <div class="card-b">
+                <div style="display:flex; gap:8px; margin-bottom:14px">
+                  <input class="btn" style="flex:1; text-align:left; font-family:var(--font-mono)" placeholder="粘贴密钥 / 分享链接 aerofold://pair?c=…" readonly>
+                  <button class="btn">粘贴</button>
+                </div>
+                <div style="border:1px solid var(--color-border); border-radius:var(--radius); padding:12px 16px; display:flex; align-items:center; gap:14px; background:var(--color-muted)">
+                  <div class="hatch" style="width:34px; height:34px; border-radius:4px; flex:none"></div>
+                  <div style="flex:1">
+                    <div style="font-weight:600">MacBook-Pro-M4 <span class="tag">macOS</span> <span class="tag">临时密钥 · 需确认</span></div>
+                    <div style="font-size:12px; color:var(--color-text-3)">上次在线：刚刚 · 设备指纹 <span class="mono">B1:77:0D:44:…</span></div>
+                  </div>
+                  <span class="badge"><span class="dot ok"></span>在线</span>
+                </div>
+
+                <!-- 离线态（备选状态展示） -->
+                <div style="border:1px dashed var(--color-border-strong); border-radius:var(--radius); padding:12px 16px; margin-top:12px; background:var(--color-surface)">
+                  <div style="font-size:12px; color:var(--color-text-3); margin-bottom:8px">备选状态 · 接收端离线时 <span class="fr">FR-4.6b</span> <span class="fr">FR-4.6c</span></div>
+                  <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap">
+                    <span class="badge"><span class="dot off"></span>离线（上次在线 2 小时前）</span>
+                    <label style="font-size:12px; color:var(--color-text-2); display:flex; gap:6px; align-items:center">
+                      <span style="width:14px;height:14px;border:1.5px solid var(--color-border-strong);border-radius:3px;display:inline-block"></span>
+                      上线后自动提醒我
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 动作区 -->
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+              <button class="btn">⚙ 网络体检 <span class="fr">FR-9.1</span></button>
+              <button class="btn primary" style="padding:9px 32px">发送（17.1 GB → MacBook-Pro-M4）</button>
+              <span style="font-size:12px; color:var(--color-text-3)">点击时服务端二次校验在线状态，防竞态 <span class="fr">FR-4.6c</span></span>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; margin-top:10px">
+              <button class="btn disabled">⚙ 网络体检</button>
+              <span style="font-size:12px; color:var(--color-text-3)">对端离线时按钮置灰，不产生误导性结果 <span class="fr">FR-9.2</span></span>
+            </div>
+          </div>
+
+          <!-- 右栏：发送前置检查 -->
+          <aside>
+            <div class="card" data-component="precheck-panel">
+              <div class="card-h"><span class="t">发送前置检查</span></div>
+              <div class="card-b">
+                <div class="statlist">
+                  <div class="row"><span>密钥校验</span><span><span class="dot ok"></span>通过</span></div>
+                  <div class="row"><span>接收端在线</span><span><span class="dot ok"></span>在线</span></div>
+                  <div class="row"><span>链路体检<span class="fr">FR-9</span></span><span><span class="dot half"></span>未体检（可选）</span></div>
+                </div>
+                <div class="annot">
+                  未体检时，发送后建链阶段会自动执行路径探测（约 3 s）。<br>
+                  已有体检结果（30 分钟内）则直接作为选路先验，跳过重复探测。
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-h"><span class="t">断点续传提示</span></div>
+              <div class="card-b" style="font-size:12px; color:var(--color-text-2)">
+                接收端掉线时会话自动转为<b>等待上线</b>，已传进度不丢失；重新上线后可自动续传或手动「继续发送」。<span class="fr">FR-4.6d</span><span class="fr">FR-4.6e</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============ 子页：传输 ============ -->
+      <section class="subpage" id="sub-transfer" data-component="transfer-page">
+        <div class="page-title">传输</div>
+        <div class="page-desc">会话状态机全程可见；链路类型、实测速率、是否占用服务端带宽必须如实标注，不得静默。<span class="fr">FR-8.7</span> <span class="fr">FR-10.10</span></div>
+
+        <!-- 状态机图例 -->
+        <div class="card">
+          <div class="card-h"><span class="t">会话状态机（图例）</span><span class="d">UI 以可读叙事呈现，而非状态码</span></div>
+          <div class="card-b">
+            <div class="legend-flow">
+              <span class="statechip">pending 待确认</span><span class="sep">→</span>
+              <span class="statechip">accepted 已接受</span><span class="sep">→</span>
+              <span class="statechip">connecting 建链中</span><span class="sep">→</span>
+              <span class="statechip">relay_verifying 中继验收</span><span class="sep">→</span>
+              <span class="statechip">awaiting_consent 等待知情决策</span><span class="sep">→</span>
+              <span class="statechip hl">transferring 传输中</span><span class="sep">→</span>
+              <span class="statechip">verifying 校验</span><span class="sep">→</span>
+              <span class="statechip">completed 完成</span>
+            </div>
+            <div class="legend-flow" style="margin-top:8px">
+              侧支：<span class="statechip">paused 暂停 / 等待对端</span>
+              <span class="statechip">rejected 拒绝</span>
+              <span class="statechip">failed 失败</span>
+              <span class="statechip">abandoned 放弃</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 会话 1：直连传输中 -->
+        <div class="card" data-component="session-card">
+          <div class="card-h">
+            <span class="t">发布会成片_终版_v3.mov 等 3 个文件</span>
+            <span class="badge solid"><span class="sq"></span>P2P 直连 · 62.4 Mbps · 不占用服务端带宽</span>
+            <div class="right"><button class="btn sm">暂停</button><button class="btn sm">取消</button></div>
+          </div>
+          <div class="card-b">
+            <div style="display:flex; align-items:center; gap:14px; margin-bottom:10px">
+              <div class="bar filled" style="flex:1"><i style="width:47%"></i></div>
+              <b class="mono" style="font-size:16px">47%</b>
+            </div>
+            <div style="display:flex; gap:24px; font-size:12px; color:var(--color-text-2); flex-wrap:wrap">
+              <span>速率 <b class="mono">62.4 Mbps</b></span>
+              <span>剩余 <b class="mono">约 37 分钟</b></span>
+              <span>已传 <b class="mono">8.0 GB / 17.1 GB</b></span>
+              <span>路径：IPv4 UDP 打洞 <span class="fr">FR-8.7</span></span>
+            </div>
+            <div style="margin-top:12px; display:grid; gap:6px" data-component="per-file-progress">
+              <div style="display:flex; align-items:center; gap:10px; font-size:12px"><span style="width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">发布会成片_终版_v3.mov</span><div class="mini-bar" style="flex:1"><i style="width:64%"></i></div><span class="mono" style="color:var(--color-text-3)">64%</span></div>
+              <div style="display:flex; align-items:center; gap:10px; font-size:12px"><span style="width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">设计源文件合集_0921.zip</span><div class="mini-bar" style="flex:1"><i style="width:31%"></i></div><span class="mono" style="color:var(--color-text-3)">31%</span></div>
+              <div style="display:flex; align-items:center; gap:10px; font-size:12px; color:var(--color-text-3)"><span style="width:220px">供应商合同扫描件.pdf</span><div class="mini-bar" style="flex:1"><i style="width:0"></i></div><span>排队中</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 会话 2：降级叙事 -->
+        <div class="card" data-component="session-degradation">
+          <div class="card-h">
+            <span class="t">素材归档_2026Q3.zip（9.8 GB）</span>
+            <span class="badge"><span class="sq"></span>中继兜底 · 28.7 Mbps · 占用服务端带宽</span>
+            <span class="tag">回切探测中</span>
+            <div class="right"><button class="btn sm">暂停</button><button class="btn sm">取消</button></div>
+          </div>
+          <div class="card-b">
+            <div class="chain" data-component="degradation-narrative">
+              <b>直连尝试失败</b><span class="arrow">→</span>原因：双方均为对称型 NAT<span class="arrow">→</span><b>中继候选池短探（3 节点）</b><span class="arrow">→</span>已切换中继<span class="arrow">→</span><b>实测 28.7 Mbps</b>（≥ 保底门槛 5 Mbps，自动通过）<span class="arrow">→</span>预计 9.8 GB 需 <b>约 47 分钟</b><span class="arrow">→</span>本次将占用服务端带宽约 <b>19.6 GB</b>
+            </div>
+            <div class="annot">
+              <b>回切闭环 <span class="fr">FR-10.6</span></b>：中继运行期间每 120 s 低占空比重探直连（每次 ≤ 2 s）；直连恢复且实测 ≥ 中继速率 1.2 倍时无损切回，会话不中断、已确认分片不重传。<b>降级不改变授权语义</b>：密钥 / 白名单 / 确认 / E2E 加密行为完全一致。<span class="fr">FR-10.8</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 会话 3：等待对端上线 -->
+        <div class="card" data-component="session-paused">
+          <div class="card-h">
+            <span class="t">备份镜像_0918.img（64 GB）</span>
+            <span class="badge"><span class="dot off"></span>等待接收端上线 · 已传 63% 不丢失</span>
+            <span class="tag">paused(peer_offline) <span class="fr">FR-4.6d</span></span>
+            <div class="right"><button class="btn sm disabled">继续发送</button><button class="btn sm">取消</button></div>
+          </div>
+          <div class="card-b" style="font-size:12px; color:var(--color-text-2)">
+            接收端重新上线后自动续传（默认开启），或点击「继续发送」——复用同一会话与已确认位图，不重建会话。<span class="fr">FR-6.15</span> <span class="fr">FR-4.6e</span>
+          </div>
+        </div>
+
+        <!-- 知情决策弹窗（低于保底门槛时） -->
+        <div style="margin-top:8px">
+          <div class="dialog" data-component="awaiting-consent-dialog">
+            <div class="dlg-tag"><span class="fr">FR-10.4</span><span class="fr">NFR-2.13</span></div>
+            <div class="dlg-h">中继速率低于保底门槛</div>
+            <div class="dlg-b">
+              <div class="kv" style="grid-template-columns:110px 1fr">
+                <dt>实测速率</dt><dd><b class="mono">3.2 Mbps</b>（低于门槛 5 Mbps，高于绝对下限 1 Mbps）</dd>
+                <dt>预计耗时</dt><dd>10 GB 约 <b>7.2 小时</b></dd>
+                <dt>服务端带宽</dt><dd>将占用约 <b>20 GB（2×）</b></dd>
+                <dt>说明</dt><dd style="font-size:12px; color:var(--color-text-2)">已尝试 3 个中继节点均未达标，并已做过 UDP 端口轮换重试直连。是否继续由你决定。</dd>
+              </div>
+            </div>
+            <div class="dlg-f">
+              <button class="btn">取消</button>
+              <button class="btn">改用严格直连</button>
+              <button class="btn primary">仍要继续</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 子页：链路体检 ============ -->
+      <section class="subpage" id="sub-checkup" data-component="checkup-page">
+        <div class="page-title">链路体检</div>
+        <div class="page-desc">传输之前，一个按钮回答四个问题：这条链路通不通、能跑多快、卡在哪一环、大概要多久。<span class="fr">FR-9</span> <span class="fr">C7</span></div>
+
+        <!-- 档位与成本 -->
+        <div class="card">
+          <div class="card-h"><span class="t">体检档位与流量成本</span>
+            <div class="right">
+              <span class="badge solid">快速档（默认）</span>
+              <span class="badge">深度档 · 双向 30 s</span>
+            </div>
+          </div>
+          <div class="card-b" style="display:flex; gap:24px; flex-wrap:wrap; font-size:12px; color:var(--color-text-2)">
+            <span>快速档：Layer A+B + 单向 10 s 轻量探针；待传 ≤ 50 MB 时默认快速档 <span class="fr">FR-9.13</span></span>
+            <span>深度档：+ 双向 30 s 全速探针（跨越运营商 30 s 压速窗口）<span class="fr">FR-9.7</span></span>
+            <span>预计消耗 <b class="mono">↑ 380 MB / ↓ 42 MB</b>（中继探针 12 MB 单列计量）<span class="fr">FR-9.11</span></span>
+            <span style="color:var(--color-text-3)">蜂窝网络下深度档需二次确认</span>
+          </div>
+        </div>
+
+        <!-- 三层递进 -->
+        <div class="steps" data-component="checkup-steps">
+          <div class="step done"><div class="sn">LAYER A · 0.8 s</div><div class="st">本机网络画像</div><div class="sd">无需对端 · 零流量</div></div>
+          <div class="step done"><div class="sn">LAYER B · 6.2 s</div><div class="st">候选路径连通性</div><div class="sd">小包探测 &lt; 1 MB</div></div>
+          <div class="step cur"><div class="sn">LAYER C · 30 s</div><div class="st">双向带宽实测</div><div class="sd">分桶采样 + 中继对照</div></div>
+        </div>
+
+        <div class="grid g-13">
+          <div>
+            <!-- 可用路径表 -->
+            <div class="card" data-component="path-table">
+              <div class="card-h"><span class="t">体检报告 · 可用路径表</span><span class="d">逐条实测裁决，不以「有地址」当作「可用」</span><span class="fr">FR-9.9</span></div>
+              <div class="card-b" style="padding:0 16px 8px">
+                <table class="tbl">
+                  <thead><tr><th>路径</th><th>可达</th><th>RTT</th><th>实测吞吐</th><th>经服务端</th><th>结论</th></tr></thead>
+                  <tbody>
+                    <tr><td>局域网直连</td><td><span class="dot off"></span>不可达</td><td>—</td><td>—</td><td>否</td><td style="color:var(--color-text-3)">不在同一网段</td></tr>
+                    <tr style="background:var(--color-fill)"><td><b>IPv4 UDP 打洞</b> <span class="tag">推荐</span></td><td><span class="dot ok"></span>可</td><td class="num">38 ms</td><td class="num"><b>62.4 Mbps</b></td><td><b>否</b></td><td><b>推荐路径</b></td></tr>
+                    <tr><td>IPv6 直连（机会性）</td><td><span class="dot off"></span>不可达</td><td>—</td><td>—</td><td>否</td><td style="color:var(--color-text-3)">入站被光猫防火墙拦截，静默跳过 <span class="fr">FR-8.13</span></td></tr>
+                    <tr><td>中继 · 华东节点</td><td><span class="dot ok"></span>可</td><td class="num">65 ms</td><td class="num">28.7 Mbps</td><td>是</td><td>对照基线 / 兜底 <span class="fr">FR-9.8</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- 衰减曲线 -->
+            <div class="card" data-component="decay-chart">
+              <div class="card-h"><span class="t">吞吐衰减曲线（IPv4 打洞路径）</span><span class="d">分桶 0–5 / 5–15 / 15–30 s</span><span class="fr">FR-9.7</span></div>
+              <div class="card-b">
+                <svg width="100%" height="150" viewBox="0 0 640 150" role="img" aria-label="吞吐衰减曲线柱状图：0-5秒58Mbps，5-15秒41Mbps，15-30秒29Mbps，均高于5Mbps保底线">
+                  <line x1="40" y1="10" x2="40" y2="120" stroke="var(--color-border-strong)"/>
+                  <line x1="40" y1="120" x2="620" y2="120" stroke="var(--color-border-strong)"/>
+                  <text x="14" y="18" font-size="10" fill="var(--color-text-3)">60M</text>
+                  <text x="14" y="113" font-size="10" fill="var(--color-text-3)">0</text>
+                  <rect x="80"  y="4"  width="100" height="116" fill="var(--color-fill-2)" stroke="var(--color-border-strong)"/>
+                  <rect x="250" y="38" width="100" height="82"  fill="var(--color-fill-2)" stroke="var(--color-border-strong)"/>
+                  <rect x="420" y="62" width="100" height="58"  fill="var(--color-fill-2)" stroke="var(--color-border-strong)"/>
+                  <text x="130" y="98" font-size="13" font-weight="700" fill="var(--color-text)" text-anchor="middle" font-family="var(--font-mono)">58.2</text>
+                  <text x="300" y="98" font-size="13" font-weight="700" fill="var(--color-text)" text-anchor="middle" font-family="var(--font-mono)">41.0</text>
+                  <text x="470" y="98" font-size="13" font-weight="700" fill="var(--color-text)" text-anchor="middle" font-family="var(--font-mono)">29.3</text>
+                  <text x="130" y="136" font-size="10" fill="var(--color-text-3)" text-anchor="middle">0–5 s</text>
+                  <text x="300" y="136" font-size="10" fill="var(--color-text-3)" text-anchor="middle">5–15 s</text>
+                  <text x="470" y="136" font-size="10" fill="var(--color-text-3)" text-anchor="middle">15–30 s</text>
+                  <line x1="40" y1="110" x2="620" y2="110" stroke="var(--color-text-2)" stroke-dasharray="6 4"/>
+                  <text x="600" y="104" font-size="9" fill="var(--color-text-2)" text-anchor="end">保底速率 5 Mbps</text>
+                </svg>
+                <div class="annot">深度档 30 s 下限用于跨越运营商「30 秒内压至 3 Mbps」的压速窗口；短探针会得到乐观假象。<b>如实呈现，不美化</b>。<span class="fr">FR-9.14</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右栏：结论卡 -->
+          <aside>
+            <div class="card" style="margin:0" data-component="checkup-verdict">
+              <div class="card-h"><span class="t">四项结论</span></div>
+              <div class="card-b">
+                <div class="statlist">
+                  <div class="row"><span>① 链路通不通</span><b>通（IPv4 打洞）</b></div>
+                  <div class="row"><span>② 能跑多快</span><b class="mono">62.4 Mbps</b></div>
+                  <div class="row"><span>③ 卡在哪一环</span><b>发送端上行受限</b></div>
+                  <div class="row"><span>④ 大概要多久</span><b>17.1 GB ≈ 37 分钟</b></div>
+                </div>
+                <div class="annot">
+                  <b>瓶颈归属</b> <span class="fr">FR-8.15</span>：当前受发送端上行带宽限制（家宽上行典型 20–50 Mbps）。
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-h"><span class="t">本机画像摘要</span><span class="fr">FR-9.4</span></div>
+              <div class="card-b">
+                <div class="kv" style="grid-template-columns:88px 1fr; font-size:12px">
+                  <dt>NAT 类型</dt><dd>端口受限锥形（NAT3）</dd>
+                  <dt>多层 NAT</dt><dd>是 · 光猫 NAT3 + 路由器 NAT1 → 有效 NAT3 <span class="fr">FR-8.14</span></dd>
+                  <dt>UDP 出站</dt><dd>正常</dd>
+                  <dt>IPv6 入站</dt><dd>不可达（机会性跳过）</dd>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-h"><span class="t">诚实声明</span></div>
+              <div class="card-b" style="font-size:11px; color:var(--color-text-3)">
+                体检测量的是当前时刻状况，是<b>先验而非保证</b>；结果缓存 30 分钟（网络切换 / IP 变更 / 休眠唤醒后失效）<span class="fr">FR-9.10</span>。传输中每 5 s 持续测速，实测低于预测 60% 时自动重新择优。<span class="fr">NFR-2.10</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============ 子页：传输历史（发送端） ============ -->
+      <section class="subpage" id="sub-history" data-component="sender-history">
+        <div class="page-title">传输历史</div>
+        <div class="page-desc">本机发起过的全部投递会话，支持按时间 / 对端 / 状态过滤。重发与续传复用同一会话与已确认位图，不重建会话。<span class="fr">FR-7.2</span> <span class="fr">FR-4.6e</span></div>
+
+        <div class="card" style="display:flex; gap:10px; align-items:center; padding:10px 16px; flex-wrap:wrap" data-component="history-filter">
+          <input class="btn sm" style="min-width:160px; text-align:left" placeholder="按文件名搜索" readonly>
+          <span class="tag">时间：近 7 天</span>
+          <span class="tag">对端：全部</span>
+          <span class="tag">状态：全部</span>
+          <span style="font-size:11px; color:var(--color-text-3); margin-left:auto">共 23 个会话 · 选中 1 个</span>
+        </div>
+
+        <div class="card" data-component="history-table">
+          <div class="card-b" style="padding:0 16px 8px">
+            <table class="tbl">
+              <thead><tr><th style="width:30px"></th><th>会话 / 文件</th><th>对端（接收端）</th><th>状态</th><th>路径</th><th>速率</th><th>进度 / 总量</th><th>时间</th><th style="width:150px">操作</th></tr></thead>
+              <tbody>
+                <tr><td><span style="width:14px;height:14px;border:1.5px solid var(--color-border-strong);border-radius:3px;display:inline-block"></span></td>
+                  <td><b>发布会成片_终版_v3.mov 等 3 个</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-8f31… · 固定密钥</div></td>
+                  <td>MacBook-Pro-M4</td><td><span class="statechip hl">transferring</span></td><td>直连</td><td class="num">62.4 Mbps</td><td class="num">47% · 17.1 GB</td><td class="num">今天 14:02</td>
+                  <td><button class="btn sm">暂停</button><button class="btn sm ghost">详情</button></td></tr>
+                <tr><td></td>
+                  <td><b>素材归档_2026Q3.zip</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-77a2… · 临时密钥</div></td>
+                  <td>Mac-mini-Lab</td><td><span class="statechip">paused</span></td><td>中继·华东</td><td class="num">28.7 Mbps</td><td class="num">63% · 9.8 GB</td><td class="num">今天 12:40</td>
+                  <td><button class="btn sm disabled">等待对端</button><button class="btn sm ghost">详情</button></td></tr>
+                <tr><td></td>
+                  <td><b>季度报表包_0920.7z</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-4c8a… · 临时密钥</div></td>
+                  <td>WIN-ARCHIVE-SZ</td><td><span class="statechip">failed</span></td><td>—</td><td class="num">—</td><td class="num">12% · 2.1 GB</td><td class="num">昨天 18:22</td>
+                  <td><button class="btn sm primary">重发</button><button class="btn sm ghost">归因</button></td></tr>
+                <tr><td></td>
+                  <td><b>备份镜像_0918.img</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-5c9e… · 固定密钥</div></td>
+                  <td>MacBook-Pro-M4</td><td><span class="statechip">abandoned</span></td><td>—</td><td class="num">—</td><td class="num">63% · 64 GB</td><td class="num">09-18</td>
+                  <td><button class="btn sm disabled">已放弃</button><button class="btn sm ghost">详情</button></td></tr>
+                <tr><td></td>
+                  <td><b>设计稿终版_0917.fig</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-2d4b… · 临时密钥</div></td>
+                  <td>Lab-WS-01</td><td><span class="statechip">completed</span></td><td>直连</td><td class="num">88.1 Mbps</td><td class="num">100% · 1.4 GB</td><td class="num">09-17</td>
+                  <td><button class="btn sm ghost">详情</button></td></tr>
+              </tbody>
+            </table>
+            <div class="annot">
+              <b>失败会话归因示例</b>（s-4c8a）：直连尝试失败（双方对称型 NAT）→ 中继候选 3 节点实测 0.8～1.4 Mbps，低于绝对下限 1 Mbps → 判定不可用并报错。重发前可先「网络体检」确认路径恢复。<span class="fr">FR-10.4</span> <span class="fr">FR-10.5</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 详情抽屉（选中会话时展开） -->
+        <div class="card" style="border-style:dashed" data-component="history-detail">
+          <div class="card-h"><span class="t">会话详情 · s-8f31…</span><span class="tag">选中时展开</span>
+            <div class="right"><button class="btn sm ghost">复制报告</button></div>
+          </div>
+          <div class="card-b">
+            <div class="grid g2">
+              <div class="kv" style="grid-template-columns:110px 1fr">
+                <dt>分片回执</dt><dd class="num">已确认 1,036 / 2,208 · 写穿透语义 <span class="fr">FR-6.14</span></dd>
+                <dt>镜像缓存</dt><dd class="num">占用 8.0 GB · 会话结束后自动清理</dd>
+                <dt>建链耗时</dt><dd class="num">2.4 s（UDP 打洞成功，P95 &lt; 10 s <span class="fr">NFR-2.7</span>）</dd>
+                <dt>路径切换</dt><dd class="num">0 次</dd>
+              </div>
+              <div class="kv" style="grid-template-columns:110px 1fr">
+                <dt>校验</dt><dd class="num">BLAKE3（整文件）+ CRC32C（分片）</dd>
+                <dt>重试次数</dt><dd class="num">2 次（指数退避）</dd>
+                <dt>保活</dt><dd class="num">15 s 探测 / 30 s 判死 <span class="fr">FR-8.17</span></dd>
+                <dt>事件流</dt><dd style="font-size:12px; color:var(--color-text-2)">14:02 发起 → 14:02 密钥校验通过 → 14:03 对端确认 → 14:03 直连建立（62.4 Mbps）→ 传输中…</dd>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 子页：设置 ============ -->
+      <section class="subpage" id="sub-settings" data-component="sender-settings">
+        <div class="page-title">设置 · 发送端</div>
+        <div class="page-desc">服务器接入、镜像备份缓存与传输参数。路径类配置保存后生效，传输类参数对下一次会话生效。</div>
+
+        <div class="grid g2">
+          <!-- 服务器连接 -->
+          <div class="card" data-component="server-conn">
+            <div class="card-h"><span class="t">服务器连接</span><span class="fr">FR-1</span></div>
+            <div class="card-b">
+              <div class="kv">
+                <dt>服务端地址</dt><dd class="mono">relay.example.cn<span style="color:var(--color-text-3)">（域名或固定 IP）</span></dd>
+                <dt>端口</dt><dd class="mono">443</dd>
+                <dt>连通性探测</dt><dd><span class="dot ok"></span>延迟 28 ms · 服务端版本 v0.5.0 <span class="fr">FR-1.4</span></dd>
+                <dt>备用地址</dt><dd>已配置 1 个（主地址失败自动切换 <span class="fr">FR-1.3</span>）</dd>
+                <dt>自签证书</dt><dd>未启用 · 启用后走 TOFU 首次信任 + 指纹校验 + 变更告警 <span class="fr">FR-1.6</span></dd>
+              </div>
+              <div style="display:flex; gap:8px; margin-top:12px">
+                <button class="btn sm">测试连接</button>
+                <button class="btn sm">导入 / 导出配置<span class="fr">FR-1.5</span></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 镜像备份缓存（隐式新增） -->
+          <div class="card" data-component="mirror-cache" style="border-style:dashed">
+            <div class="card-h"><span class="t">镜像备份缓存文件夹</span><span class="tag">发送端本地 · 新增</span></div>
+            <div class="card-b">
+              <div style="display:flex; gap:8px; align-items:center; margin-bottom:12px">
+                <input class="btn" style="flex:1; text-align:left; font-family:var(--font-mono)" value="D:\AeroFold\mirror-cache" readonly>
+                <button class="btn">浏览…</button>
+              </div>
+              <div class="kv" style="grid-template-columns:110px 1fr">
+                <dt>用途</dt><dd style="font-size:12px; color:var(--color-text-2)">会话进行期间缓存<b>已传分片的镜像副本</b>——即使原文件被移动、改名或修改，断点续传 / 重试仍可从缓存补发缺失分片</dd>
+                <dt>清理策略</dt><dd style="font-size:12px; color:var(--color-text-2)">会话 completed / failed / abandoned 后自动清理；仅保留位图等元数据</dd>
+                <dt>当前占用</dt><dd class="mono">38.2 GB<span style="color:var(--color-text-3)">（2 个进行中会话）</span></dd>
+                <dt>磁盘余量</dt><dd class="mono">412 GB 可用 <span class="tag">充足</span></dd>
+              </div>
+              <div class="annot" style="margin-top:12px">
+                <b>路径规则</b>：不与接收文件路径共用；空间不足时暂停新会话并提示，<b>不自动降级为无缓存续传</b>（会破坏「原文件变动后仍可续传」的保证）。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <!-- 传输参数 -->
+          <div class="card" data-component="transfer-params">
+            <div class="card-h"><span class="t">传输参数</span><span class="fr">附录A [transfer]</span></div>
+            <div class="card-b">
+              <div class="kv" style="grid-template-columns:150px 1fr">
+                <dt>单次文件数上限</dt><dd class="mono">9<span style="color:var(--color-text-3)">（可配置）</span></dd>
+                <dt>分片大小</dt><dd class="mono">8 MiB（1–32 MiB）</dd>
+                <dt>单文件并发分片</dt><dd class="mono">4</dd>
+                <dt>并行文件数</dt><dd class="mono">2</dd>
+                <dt>失败重试</dt><dd class="mono">5 次 · 指数退避 1s→16s</dd>
+                <dt>完整性校验</dt><dd class="mono">BLAKE3（整文件）+ CRC32C（分片）</dd>
+                <dt>重名文件策略</dt><dd>自动重命名<span style="color:var(--color-text-3)">（可改 覆盖 / 询问）</span></dd>
+              </div>
+            </div>
+          </div>
+
+          <!-- 连接与路径 -->
+          <div class="card" data-component="path-params">
+            <div class="card-h"><span class="t">连接与路径</span><span class="fr">附录A [connection]</span></div>
+            <div class="card-b" style="padding:0 16px 8px">
+              <table class="tbl">
+                <thead><tr><th>选项</th><th>当前值</th><th style="width:60px">开关</th></tr></thead>
+                <tbody>
+                  <tr><td>严格直连模式<span class="fr">FR-8.8</span></td><td style="font-size:12px; color:var(--color-text-3)">禁止中继兜底，直连失败明确报错</td><td><span class="switch"><i></i></span></td></tr>
+                  <tr><td>IPv6 机会性路径<span class="fr">FR-8.13</span></td><td class="mono">探测超时 200 ms · 不可达即静默跳过</td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td>UDP 端口轮换<span class="fr">§4.1.4</span></td><td class="mono">周期 45 s（抗 QoS 限速）</td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td>控制帧冗余双发<span class="fr">FR-8.19</span></td><td style="font-size:12px; color:var(--color-text-3)">低流量高关键性信令多路径双发；数据分片永不双发</td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td>回切（Failback）<span class="fr">FR-10.6</span></td><td class="mono">每 120 s 重探 · ≥ 中继 1.2× 才切回</td><td><span class="switch on"><i></i></span></td></tr>
+                </tbody>
+              </table>
+              <div class="annot">保活采用双阈值：探测 15 s / 判死 30 s（RFC 7675）；建链总预算 10 s。<span class="fr">FR-8.17</span> <span class="fr">FR-8.9</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</main>
+
+<!-- ================================================================ -->
+<!-- 端 2：接收端（后台 Agent + Web UI · 常驻待命 · 掌管授权） -->
+<!-- ================================================================ -->
+<main class="page" id="end-receiver">
+  <div class="winbar" data-component="window-chrome"><i></i><i></i><i></i></div>
+  <div class="shell" data-component="app-shell">
+
+    <!-- 侧导航 -->
+    <aside class="shell-side" data-component="sidebar">
+      <div class="side-title">AEROFOLD · 接收端</div>
+      <button class="side-item on" data-sub="standby">待命<span class="cap">密钥 · 白名单 · 常驻</span></button>
+      <button class="side-item" data-sub="inbox">收件箱<span class="cap">确认 · 进度 · 待续收</span></button>
+      <button class="side-item" data-sub="browser">浏览器收件变体<span class="cap">未装客户端时</span></button>
+      <div class="side-title" style="margin-top:10px">其他</div>
+      <button class="side-item" data-sub="history">接收历史<span class="cap">FR-5.7 · 残留清理</span></button>
+      <button class="side-item" data-sub="settings">设置<span class="cap">存放路径 · 密钥 · 续传</span></button>
+      <div style="margin-top:18px; padding:10px; border:1px solid var(--color-border); border-radius:var(--radius); font-size:11px; color:var(--color-text-3)">
+        <span class="dot ok"></span>常驻待命中<br>
+        后台 Agent 运行 · 托盘驻留<br>
+        设备：MacBook-Pro-M4<br>
+        <span style="color:var(--color-text-3)">角色：仅接收</span>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <div class="shell-main">
+
+      <!-- ============ 子页：待命（密钥与授权中心） ============ -->
+      <section class="subpage on" id="sub-standby" data-component="standby-page">
+        <div class="page-title">待命 · 密钥与授权</div>
+        <div class="page-desc">密钥的生成、轮换、撤销的主动权全部在接收端；发送端只消费。<span class="fr">C1</span> 常驻后台，收到配对请求时系统通知 + UI 弹窗提醒。<span class="fr">FR-5.1</span></div>
+
+        <div class="grid g2">
+          <!-- 临时密钥 -->
+          <div class="card" data-component="temp-key">
+            <div class="card-h"><span class="t">临时密钥</span><span class="tag">单次有效 · 绑定本机</span>
+              <div class="right"><button class="btn sm">使用记录</button></div>
+            </div>
+            <div class="card-b">
+              <div class="keywrap">
+                <div class="ring" title="剩余有效期倒计时环 FR-3.6d">
+                  <svg width="92" height="92" viewBox="0 0 92 92">
+                    <circle cx="46" cy="46" r="40" fill="none" stroke="var(--color-border)" stroke-width="7"/>
+                    <circle cx="46" cy="46" r="40" fill="none" stroke="var(--seed-fg)" stroke-width="7"
+                      stroke-dasharray="251" stroke-dashoffset="88" stroke-linecap="butt"/>
+                  </svg>
+                  <div class="rt">06:24<small>剩余</small></div>
+                </div>
+                <div>
+                  <div class="keycode">AF7K-2M9Q</div>
+                  <div style="font-size:12px; color:var(--color-text-3); margin:4px 0 10px">TTL 10 分钟（可调 1–60 分钟）· 单次有效 <span class="fr">FR-3.6</span></div>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap">
+                    <button class="btn sm">复制</button>
+                    <button class="btn sm">手动刷新（旧密钥立即失效）<span class="fr">FR-3.6c</span></button>
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; padding:10px 14px; border:1px solid var(--color-border); border-radius:var(--radius); background:var(--color-muted)">
+                <div style="font-size:13px"><b>自动刷新密钥</b>
+                  <div style="font-size:11px; color:var(--color-text-3)">开启时剩余 ≤ 120 s 自动轮换，旧密钥进入宽限期 <span class="fr">FR-3.6a</span></div>
+                </div>
+                <span class="badge solid"><span class="sq"></span>开启</span>
+              </div>
+              <div class="alert warn" style="margin:12px 0 0">
+                <div class="at" style="font-size:12px">轮换状态：自动轮换已暂停</div>
+                <div class="ab" style="font-size:12px">存在待确认会话 / 进行中会话时暂停轮换，避免「用户正念密钥，界面却换了」。<span class="fr">FR-3.6b</span> 已轮换的旧密钥在宽限期内仍可校验，服务端会向发送端回传过期预警。<span class="fr">FR-3.6d</span> 关闭自动刷新后密钥仅在到期时失效，不再自动生成新密钥。</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 固定密钥：槽位管理 -->
+          <div class="card" data-component="fixed-key">
+            <div class="card-h"><span class="t">固定密钥 · 槽位管理</span><span class="tag">5 个槽位</span>
+              <div class="right"><button class="btn sm primary">+ 生成新密钥</button></div>
+            </div>
+            <div class="card-b" style="padding:0 16px 8px">
+              <table class="tbl">
+                <thead><tr><th style="width:56px">槽位</th><th>密钥</th><th>状态</th><th>最近使用</th><th style="width:88px">操作</th><th style="width:60px">启用</th></tr></thead>
+                <tbody>
+                  <tr><td class="mono">S1</td><td class="mono">AF-7K2M-9QXC-…（仅生成时展示一次）</td><td><span class="dot ok"></span>生效中</td><td class="num">今天 14:02</td><td><button class="btn sm ghost">更换密钥</button></td><td><span class="switch on" title="启用/禁用槽位"><i></i></span></td></tr>
+                  <tr><td class="mono">S2</td><td class="mono">AF-M4PD-8HKN-…</td><td><span class="dot ok"></span>生效中</td><td class="num">昨天 21:37</td><td><button class="btn sm ghost">更换密钥</button></td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td class="mono">S3</td><td class="mono" style="color:var(--color-text-3)">AF-C29X-4TQE-…</td><td><span class="dot off"></span>已禁用 · 密钥暂停校验</td><td class="num">09-15</td><td><button class="btn sm ghost">更换密钥</button></td><td><span class="switch"><i></i></span></td></tr>
+                  <tr><td class="mono">S4</td><td style="color:var(--color-text-3)">空槽位</td><td>—</td><td>—</td><td><button class="btn sm ghost">放入密钥</button></td><td><span class="switch"><i></i></span></td></tr>
+                  <tr><td class="mono">S5</td><td style="color:var(--color-text-3)">空槽位</td><td>—</td><td>—</td><td><button class="btn sm ghost">放入密钥</button></td><td><span class="switch"><i></i></span></td></tr>
+                </tbody>
+              </table>
+              <!-- 新密钥暂存区（生成后出现） -->
+              <div style="border:1.5px dashed var(--color-border-strong); border-radius:var(--radius); padding:12px 16px; margin:12px 0; background:var(--color-muted); display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+                <span class="tag">生成后出现 · 新密钥暂存区</span>
+                <span class="mono" style="font-size:15px; font-weight:700; letter-spacing:1px">AF-XR8N-2QLM-VD4P-K7TC</span>
+                <span style="font-size:11px; color:var(--color-text-3)">尚未放入槽位，暂不生效</span>
+                <div style="margin-left:auto; display:flex; gap:8px; align-items:center">
+                  <select class="btn sm" style="appearance:none"><option>放入槽位…</option><option>S4（空）</option><option>S5（空）</option><option>替换 S1</option></select>
+                  <button class="btn sm primary">放入</button>
+                  <button class="btn sm ghost">丢弃</button>
+                </div>
+              </div>
+              <div class="annot">
+                <b>规则</b>：① 每个槽位独立启用 / 禁用，禁用后该槽位密钥立即暂停校验（不删除，可随时恢复）；② 更换密钥后旧密钥立即失效，白名单不受影响（白名单绑定本机设备而非密钥）；③ 新密钥生成后进入暂存区，<b>须手动放入某个槽位才生效</b>；④ 免确认条件：槽位启用 <b>且</b> 密钥正确 <b>且</b> 发送端在白名单内 <b>且</b> 本机在线 <span class="fr">C2</span> <span class="fr">FR-3.8</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 暂停接收（全局开关） -->
+        <div class="card" data-component="pause-receiving" style="display:flex; align-items:center; gap:14px; padding:12px 16px; flex-wrap:wrap">
+          <div style="flex:1; min-width:220px">
+            <b style="font-size:13px">暂停接收</b>
+            <span style="font-size:11px; color:var(--color-text-3); margin-left:8px">暂停期间<b>所有密钥（含全部固定密钥槽位与临时密钥）失效</b>，对端将无法发起投递 <span class="fr">FR-3.9</span></span>
+          </div>
+          <span class="switch" title="暂停接收开关"><i></i></span>
+          <span class="tag">未暂停 · 正常待命</span>
+        </div>
+
+        <!-- 白名单 -->
+        <div class="card" data-component="allowlist">
+          <div class="card-h"><span class="t">发送端白名单</span><span class="d">固定密钥免确认的强制叠加项 · 绑定设备公钥指纹而非设备名 / IP</span>
+            <div class="right"><button class="btn sm primary">+ 录入设备指纹</button></div>
+          </div>
+          <div class="card-b" style="padding:0 16px 8px">
+            <table class="tbl">
+              <thead><tr><th>设备名</th><th>平台</th><th>公钥指纹</th><th>最近投递</th><th>状态</th><th style="width:110px">操作</th></tr></thead>
+              <tbody>
+                <tr><td>WIN-OFFICE-BJ</td><td><span class="tag">Windows</span></td><td class="mono">3F:9A:C2:8E:…</td><td class="num">今天 14:02</td><td><span class="dot ok"></span>已授权</td><td><button class="btn sm ghost">移除</button></td></tr>
+                <tr><td>Lab-WS-01</td><td><span class="tag">Windows</span></td><td class="mono">7C:21:99:0B:…</td><td class="num">今天 11:20</td><td><span class="dot ok"></span>已授权</td><td><button class="btn sm ghost">移除</button></td></tr>
+                <tr><td>—</td><td colspan="5" style="color:var(--color-text-3); font-size:12px">非白名单设备即使密钥正确，也一律降级为人工确认（不直接拒绝）· 变更即时生效，不影响进行中会话 <span class="fr">FR-3.8</span> <span class="fr">FR-3.12</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 子页：收件箱 ============ -->
+      <section class="subpage" id="sub-inbox" data-component="inbox-page">
+        <div class="page-title">收件箱</div>
+        <div class="page-desc">确认请求、进行中接收、待续收会话集中于此。保存目录默认 ~/Downloads/AeroFold。<span class="fr">FR-5.3</span></div>
+
+        <div style="display:flex; gap:20px; align-items:flex-start; flex-wrap:wrap">
+          <!-- 接收确认弹窗 -->
+          <div class="dialog" data-component="receive-confirm-dialog">
+            <div class="dlg-tag"><span class="fr">FR-5.1</span><span class="fr">FR-5.2</span></div>
+            <div class="dlg-h">收到文件投递请求</div>
+            <div class="dlg-b">
+              <div class="kv" style="grid-template-columns:96px 1fr">
+                <dt>来自</dt><dd><b>WIN-OFFICE-BJ</b> · Windows 10</dd>
+                <dt>来源 IP</dt><dd class="mono">219.143.xx.xx</dd>
+                <dt>密钥类型</dt><dd>临时密钥（AF7K-2M9Q）· 需确认</dd>
+                <dt>文件清单</dt>
+                <dd style="font-size:12px">发布会成片_终版_v3.mov <span class="mono" style="color:var(--color-text-3)">12.8 GB</span><br>
+                  设计源文件合集_0921.zip <span class="mono" style="color:var(--color-text-3)">4.21 GB</span><br>
+                  供应商合同扫描件.pdf <span class="mono" style="color:var(--color-text-3)">86 MB</span></dd>
+                <dt>合计</dt><dd><b>3 个文件 · 17.1 GB</b></dd>
+                <dt>保存到</dt><dd>~/Downloads/AeroFold <button class="btn sm ghost" style="margin-left:6px">更改 <span class="fr">FR-5.3</span></button></dd>
+              </div>
+            </div>
+            <div class="dlg-f" style="justify-content:space-between">
+              <label style="font-size:12px; color:var(--color-text-2); display:flex; gap:6px; align-items:center">
+                <span style="width:14px;height:14px;border:1.5px solid var(--color-border-strong);border-radius:3px;display:inline-block"></span>
+                记住此设备到白名单
+              </label>
+              <div style="display:flex; gap:10px">
+                <button class="btn">拒绝（记录原因）<span class="fr">FR-3.5</span></button>
+                <button class="btn primary">接受</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="flex:1; min-width:300px">
+            <!-- 进行中接收 -->
+            <div class="card" style="margin-bottom:16px" data-component="receiving-card">
+              <div class="card-h"><span class="t">接收中 · 来自 WIN-OFFICE-BJ</span>
+                <span class="badge solid"><span class="sq"></span>P2P 直连 · 62.4 Mbps · 端到端加密</span>
+                <div class="right"><button class="btn sm">暂停</button></div>
+              </div>
+              <div class="card-b">
+                <div style="display:flex; align-items:center; gap:14px; margin-bottom:10px">
+                  <div class="bar filled" style="flex:1"><i style="width:47%"></i></div>
+                  <b class="mono" style="font-size:16px">47%</b>
+                </div>
+                <div style="display:grid; gap:6px" data-component="per-file-progress">
+                  <div style="display:flex; align-items:center; gap:10px; font-size:12px"><span style="width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">发布会成片_终版_v3.mov</span><div class="mini-bar" style="flex:1"><i style="width:64%"></i></div><span class="mono" style="color:var(--color-text-3)">64%</span></div>
+                  <div style="display:flex; align-items:center; gap:10px; font-size:12px"><span style="width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">设计源文件合集_0921.zip</span><div class="mini-bar" style="flex:1"><i style="width:31%"></i></div><span class="mono" style="color:var(--color-text-3)">31%</span></div>
+                </div>
+                <div class="annot">seek 定位写入 .part 临时文件，完成后 BLAKE3 整文件校验 + 原子改名落盘；服务端不落盘。<span class="fr">FR-5.6</span> <span class="fr">FR-6.10</span></div>
+              </div>
+            </div>
+
+            <!-- 待续收会话 -->
+            <div class="card" style="margin:0" data-component="resume-card">
+              <div class="card-h"><span class="t">待续收会话</span><span class="fr">FR-5.10</span></div>
+              <div class="card-b">
+                <div class="statlist">
+                  <div class="row"><span style="display:flex; flex-direction:column"><b>备份镜像_0918.img · 来自 Lab-WS-01</b><span style="font-size:11px; color:var(--color-text-3)">已收 63% · 等待发送端上线，.part 与分片位图已保留 <span class="fr">FR-5.9</span></span></span><button class="btn sm disabled">等待对端</button></div>
+                </div>
+                <div class="annot">接收端为断点续传的<b>权威方</b>：本地 .part 与位图不因重启 / 离线丢弃。<span class="fr">FR-6.12</span> <span class="fr">FR-6.13</span> 完成后系统通知，可一键打开所在目录。<span class="fr">FR-5.5</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 子页：浏览器收件变体 ============ -->
+      <section class="subpage" id="sub-browser" data-component="browser-variant-page">
+        <div class="page-title">浏览器收件变体</div>
+        <div class="page-desc">同一套接收端 Web UI 在「未装客户端」时的降级形态：临时密钥配对链接直接在浏览器打开，免安装接收。<span class="fr">Q6</span></div>
+
+        <div class="browser-frame" data-component="browser-frame">
+          <div class="brow-top" data-component="browser-chrome">
+            <i></i><i></i><i></i>
+            <div class="brow-url">https://send.aerofold.example.cn/r/AF7K-2M9Q</div>
+          </div>
+          <div style="padding:22px 28px 28px">
+
+            <!-- 能力限制告警 -->
+            <div class="alert warn" data-component="browser-limit-alert">
+              <div class="at">浏览器模式限制</div>
+              <div class="ab">浏览器无法参与 P2P 直连（无原生 UDP / 打洞能力），本次传输<b>必然经服务端中继</b>、占用服务端带宽。安装桌面客户端可获得直连速度与断点续传。</div>
+            </div>
+
+            <!-- 密钥确认 -->
+            <div class="card" data-component="web-pair">
+              <div class="card-h"><span class="t">确认接收</span><span class="d">临时密钥已通过链接带参填入</span></div>
+              <div class="card-b">
+                <div class="kv" style="grid-template-columns:96px 1fr">
+                  <dt>来自</dt><dd><b>WIN-OFFICE-BJ</b> · Windows 10 · IP 219.143.xx.xx</dd>
+                  <dt>文件</dt><dd>供应商合同扫描件.pdf 等 <b>2 个文件 · 1.2 GB</b></dd>
+                  <dt>保存方式</dt><dd style="font-size:12px; color:var(--color-text-2)">浏览器将以<b>分段下载</b>方式落盘；&gt; 2 GB 文件建议安装客户端，避免内存限制</dd>
+                </div>
+                <div style="display:flex; gap:10px; margin-top:14px">
+                  <button class="btn">拒绝</button>
+                  <button class="btn primary">接受并开始接收</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 接收进度 -->
+            <div class="card" data-component="web-progress">
+              <div class="card-h"><span class="t">接收中</span>
+                <span class="badge"><span class="sq"></span>HTTP 中继 · 21.5 Mbps · 占用服务端带宽</span>
+                <div class="right"><button class="btn sm">取消</button></div>
+              </div>
+              <div class="card-b">
+                <div style="display:flex; align-items:center; gap:14px; margin-bottom:10px">
+                  <div class="bar" style="flex:1"><i class="blue" style="width:58%"></i></div>
+                  <b class="mono" style="font-size:16px">58%</b>
+                </div>
+                <div style="display:grid; gap:6px">
+                  <div style="display:flex; align-items:center; gap:10px; font-size:12px"><span style="width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">供应商合同扫描件.pdf</span><div class="mini-bar" style="flex:1"><i style="width:100%"></i></div><span class="mono" style="color:var(--color-text-3)">完成</span></div>
+                  <div style="display:flex; align-items:center; gap:10px; font-size:12px"><span style="width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">报价单_2026Q3.xlsx</span><div class="mini-bar" style="flex:1"><i style="width:16%"></i></div><span class="mono" style="color:var(--color-text-3)">16%</span></div>
+                </div>
+                <div class="annot" style="margin-top:12px">
+                  <b>与桌面客户端的差异</b>：标签页关闭即中断，且<b>不支持断点续传</b>（续传元数据存于桌面客户端本地 SQLite）。兼容性提示按浏览器差异化展示（File System Access API 仅 Chromium 27% 覆盖，不作为必需路径）。
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+        <div class="annot" style="max-width:880px; margin:14px auto 0">
+          <b>变体定位</b>：仅覆盖「接收方未装客户端」的一次性收件场景，是接收端 UI 的降级形态而非独立端；密钥体系、确认弹窗、文件清单展示与桌面端一致，仅传输路径（必然中继）与落盘方式不同。
+        </div>
+      </section>
+
+      <!-- ============ 子页：接收历史 ============ -->
+      <section class="subpage" id="sub-history" data-component="receiver-history">
+        <div class="page-title">接收历史</div>
+        <div class="page-desc">本机接收过的全部会话与文件，支持查看详情、失败重试（前置条件：本机在线时等待对端重发）与 .part 残留清理。<span class="fr">FR-5.7</span></div>
+
+        <div class="card" style="display:flex; gap:10px; align-items:center; padding:10px 16px; flex-wrap:wrap" data-component="history-filter">
+          <input class="btn sm" style="min-width:160px; text-align:left" placeholder="按文件名搜索" readonly>
+          <span class="tag">时间：近 7 天</span>
+          <span class="tag">来源：全部</span>
+          <span class="tag">状态：全部</span>
+          <span style="font-size:11px; color:var(--color-text-3); margin-left:auto">共 31 个文件 · .part 残留 2 个</span>
+        </div>
+
+        <!-- 已完成文件 -->
+        <div class="card" data-component="received-table">
+          <div class="card-h"><span class="t">已接收文件</span><span class="d">校验通过并原子改名落盘后的最终文件</span>
+            <div class="right"><button class="btn sm">批量导出清单</button></div>
+          </div>
+          <div class="card-b" style="padding:0 16px 8px">
+            <table class="tbl">
+              <thead><tr><th>文件名</th><th>来源（发送端）</th><th>状态</th><th>大小</th><th>校验</th><th>接收时间</th><th>位置</th><th style="width:150px">操作</th></tr></thead>
+              <tbody>
+                <tr><td><b>季度汇报素材包_v2.zip</b></td><td>WIN-OFFICE-BJ</td><td><span class="statechip">completed</span></td><td class="num">3.2 GB</td><td><span class="dot ok"></span>BLAKE3 通过</td><td class="num">今天 13:55</td><td class="mono" style="font-size:11px">~/Downloads/AeroFold/</td>
+                  <td><button class="btn sm">打开目录 <span class="fr">FR-5.5</span></button><button class="btn sm ghost">详情</button></td></tr>
+                <tr><td><b>供应商合同扫描件.pdf</b></td><td>WIN-OFFICE-BJ</td><td><span class="statechip">completed</span></td><td class="num">86 MB</td><td><span class="dot ok"></span>BLAKE3 通过</td><td class="num">今天 11:02</td><td class="mono" style="font-size:11px">~/Downloads/AeroFold/</td>
+                  <td><button class="btn sm">打开目录</button><button class="btn sm ghost">详情</button></td></tr>
+                <tr><td><b>实验室数据集_0919.tar</b></td><td>Lab-WS-01</td><td><span class="statechip">failed</span></td><td class="num">18.4 GB</td><td><span class="dot off"></span>校验失败 · 已自动重传 1 次分片</td><td class="num">09-19</td><td class="mono" style="font-size:11px">~/Downloads/AeroFold/</td>
+                  <td><button class="btn sm primary">等待对端重发</button><button class="btn sm ghost">归因</button></td></tr>
+              </tbody>
+            </table>
+            <div class="annot">
+              <b>失败重试语义</b>：接收端为断点续传权威方，失败会话保留 .part 与位图，对端上线并重发时从缺失分片续传，不从头开始。<span class="fr">FR-6.13</span> <span class="fr">FR-6.3</span> 校验失败的分片自动重传，整文件校验通过率目标 100%。<span class="fr">NFR-3.3</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- .part 残留管理 -->
+        <div class="card" data-component="part-residuals" style="border-style:dashed">
+          <div class="card-h"><span class="t">.part 残留与待续收会话</span><span class="tag">FR-5.9 · FR-5.10</span>
+            <div class="right"><button class="btn sm">全部保留</button><button class="btn sm">清理已过期</button></div>
+          </div>
+          <div class="card-b" style="padding:0 16px 8px">
+            <table class="tbl">
+              <thead><tr><th>会话 / 文件</th><th>来源</th><th>已收进度</th><th>残留占用</th><th>保留期</th><th style="width:130px">操作</th></tr></thead>
+              <tbody>
+                <tr><td><b>备份镜像_0918.img</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-5c9e… · paused(peer_offline)</div></td>
+                  <td>Lab-WS-01</td>
+                  <td><div style="display:flex; align-items:center; gap:8px"><div class="mini-bar" style="width:100px"><i style="width:63%"></i></div><span class="num">63%</span></div></td>
+                  <td class="num">40.3 GB</td><td class="num">剩余 4 天 <span class="fr">FR-6.16</span></td>
+                  <td><button class="btn sm">保留</button><button class="btn sm ghost">立即清理</button></td></tr>
+                <tr><td><b>季度报表包_0920.7z</b><div style="font-size:11px; color:var(--color-text-3)" class="mono">s-4c8a… · failed</div></td>
+                  <td>WIN-ARCHIVE-SZ</td>
+                  <td><div style="display:flex; align-items:center; gap:8px"><div class="mini-bar" style="width:100px"><i style="width:12%"></i></div><span class="num">12%</span></div></td>
+                  <td class="num">268 MB</td><td class="num">剩余 6 天</td>
+                  <td><button class="btn sm">保留</button><button class="btn sm ghost">立即清理</button></td></tr>
+              </tbody>
+            </table>
+            <div class="annot">
+              <b>残留规则</b>：.part 与分片位图在进程重启、长时间离线期间<b>必须保留</b>，不自动丢弃 <span class="fr">FR-5.9</span>；超过保留期（默认 7 天 <span class="fr">D8</span>）才允许清理并标记 <span class="mono">abandoned</span>。清理前展示可释放空间；清理后该会话永久不可续传（弹窗二次确认）。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 子页：设置 ============ -->
+      <section class="subpage" id="sub-settings" data-component="receiver-settings">
+        <div class="page-title">设置 · 接收端</div>
+        <div class="page-desc">接收文件存放路径、密钥参数与接收行为。存放路径同时就是传输缓存位置——接收与 .part 缓存共用一个目录，只设一处。</div>
+
+        <!-- 存放路径（= 传输缓存） -->
+        <div class="card" data-component="download-dir" style="border-style:dashed">
+          <div class="card-h"><span class="t">接收文件存放路径</span><span class="tag">同时为传输缓存位置 · 只需一个路径</span>
+            <div class="right"><button class="btn sm">恢复默认</button></div>
+          </div>
+          <div class="card-b">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap">
+              <input class="btn" style="flex:1; min-width:260px; text-align:left; font-family:var(--font-mono)" value="/Users/leo/Downloads/AeroFold" readonly>
+              <button class="btn">浏览…</button>
+            </div>
+            <div class="kv" style="grid-template-columns:150px 1fr">
+              <dt>传输缓存（.part）</dt><dd style="font-size:12px; color:var(--color-text-2)">与最终文件<b>同目录</b>：接收中写入 <span class="mono">.part</span> 临时文件，校验通过后<b>原子改名</b>为最终文件 <span class="fr">FR-6.10</span></dd>
+              <dt>分片位图 / 元数据</dt><dd style="font-size:12px; color:var(--color-text-2)">存于本地 SQLite（与路径无关，不受此处变更影响）<span class="fr">FR-6.12</span></dd>
+              <dt>磁盘余量</dt><dd class="mono">186 GB 可用 <span class="tag">充足</span></dd>
+              <dt>空间预检</dt><dd style="font-size:12px; color:var(--color-text-2)">确认接收前校验剩余空间 ≥ 待收总量；不足则拒绝并提示更换路径</dd>
+            </div>
+            <div class="annot" style="margin-top:12px">
+              <b>修改路径的影响</b>：新会话使用新路径；进行中会话继续写入原路径（避免跨盘 rename）；已有 .part 与待续收会话保留在原路径，可随时改回。残留保留期默认 <span class="mono">7 天</span>，超期清理并标记 <span class="mono">abandoned</span>。<span class="fr">FR-6.16</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <!-- 临时密钥参数 -->
+          <div class="card" data-component="tempkey-params">
+            <div class="card-h"><span class="t">临时密钥参数</span><span class="fr">附录A [receiver]</span></div>
+            <div class="card-b">
+              <div class="kv" style="grid-template-columns:150px 1fr">
+                <dt>TTL</dt><dd class="mono">600 s（可调 60–3600 s）</dd>
+                <dt>自动刷新</dt><dd><span class="switch on" style="margin-right:6px"></span>开启 · 剩余 ≤ 120 s 时自动轮换 <span class="fr">FR-3.6a</span></dd>
+                <dt>轮换提前量</dt><dd class="mono">120 s</dd>
+                <dt>旧密钥宽限期</dt><dd class="mono">120 s（手动刷新时为 0，立即失效）<span class="fr">FR-3.6c</span></dd>
+                <dt>确认超时</dt><dd class="mono">120 s（超时转「稍后处理」<span class="fr">FR-5.8</span>）</dd>
+              </div>
+            </div>
+          </div>
+
+          <!-- 接收行为 -->
+          <div class="card" data-component="receive-behavior">
+            <div class="card-h"><span class="t">接收行为</span></div>
+            <div class="card-b" style="padding:0 16px 8px">
+              <table class="tbl">
+                <thead><tr><th>选项</th><th>当前值</th><th style="width:60px">开关</th></tr></thead>
+                <tbody>
+                  <tr><td>对端上线后自动续传<span class="fr">FR-6.15</span></td><td class="mono">自动（可改 手动确认）</td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td>固定密钥免确认<span class="fr">FR-3.7</span></td><td style="font-size:12px; color:var(--color-text-3)">须叠加白名单（强制项，不可关闭 <span class="fr">C2</span>）</td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td>接收完成系统通知<span class="fr">FR-5.5</span></td><td style="font-size:12px; color:var(--color-text-3)">含「打开所在目录」动作</td><td><span class="switch on"><i></i></span></td></tr>
+                  <tr><td>后台静默预检<span class="fr">FR-9.15</span></td><td style="font-size:12px; color:var(--color-text-3)">仅 Layer A+B，不产生大流量</td><td><span class="switch on"><i></i></span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 服务器连接（接收端同样需要） -->
+        <div class="card" data-component="server-conn-recv">
+          <div class="card-h"><span class="t">服务器连接</span><span class="fr">FR-1</span></div>
+          <div class="card-b">
+            <div class="kv" style="grid-template-columns:150px 1fr">
+              <dt>服务端地址</dt><dd class="mono">relay.example.cn : 443</dd>
+              <dt>连通性探测</dt><dd><span class="dot ok"></span>延迟 32 ms · v0.5.0</dd>
+              <dt>心跳</dt><dd class="mono">15 s · 连续 3 次丢失判离线 <span class="fr">NFR-3.4</span></dd>
+            </div>
+            <div style="display:flex; gap:8px; margin-top:12px">
+              <button class="btn sm">测试连接</button>
+              <button class="btn sm">导入 / 导出配置<span class="fr">FR-1.5</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</main>
+
+<!-- ================================================================ -->
+<!-- 端 3：云端管理端 -->
+<!-- ================================================================ -->
+<main class="page" id="end-cloud">
+  <div style="display:flex; align-items:center; gap:12px; margin-bottom:4px; flex-wrap:wrap">
+    <div class="page-title" style="margin:0">AeroFold Cloud · 运营看板</div>
+    <span class="tag">region：华东（主）</span>
+    <span class="tag">自托管 · Docker Compose</span>
+    <div style="margin-left:auto; display:flex; gap:8px"><button class="btn sm">Prometheus 指标</button><button class="btn sm">服务端版本 v0.5.0</button></div>
+  </div>
+  <div class="page-desc">在线设备、并发会话、流量统计与中继带宽占比。服务端无状态、零文件存储，仅承载信令 / 状态 / 打洞协调与兜底中继。<span class="fr">FR-7.3</span></div>
+
+  <!-- KPI -->
+  <div class="grid g4" style="margin-bottom:20px" data-component="kpi-cards">
+    <div class="kpi"><div class="kn">在线设备</div><div class="kv2">128</div><div class="kd"><span class="dot ok"></span>心跳 15 s · 判定延迟 ≤ 15 s <span class="fr">NFR-3.4</span></div></div>
+    <div class="kpi"><div class="kn">并发会话</div><div class="kv2">14</div><div class="kd">直连 12 · 中继 2</div></div>
+    <div class="kpi"><div class="kn">24h 中继带宽占比</div><div class="kv2">11.2%</div>
+      <div class="meter"><i style="width:74%"></i><span class="mark">目标 ≤ 15% <span class="fr">NFR-2.6</span></span></div>
+    </div>
+    <div class="kpi"><div class="kn">24h 传输总量</div><div class="kv2">4.7 TB</div><div class="kd">经服务器仅 0.53 TB（中继兜底）</div></div>
+  </div>
+
+  <div class="grid g-13">
+    <div>
+      <!-- 流量趋势 -->
+      <div class="card" data-component="traffic-chart">
+        <div class="card-h"><span class="t">24h 流量趋势</span><span class="d">直连 vs 中继（堆叠）· 直连流量不过服务器，仅统计元数据</span>
+          <div class="right"><span class="tag">直连</span><span class="tag">中继</span></div>
+        </div>
+        <div class="card-b">
+          <div class="hatch" style="height:170px">图表占位 · 堆叠面积图（24h，5 min 粒度）<br>数据源：Prometheus · 单位 GB</div>
+        </div>
+      </div>
+
+      <!-- 会话表 -->
+      <div class="card" data-component="session-table">
+        <div class="card-h"><span class="t">会话列表</span>
+          <div class="right"><input class="btn sm" style="text-align:left" placeholder="按时间 / 对端 / 状态过滤" readonly><button class="btn sm">过滤</button></div>
+        </div>
+        <div class="card-b" style="padding:0 16px 8px">
+          <table class="tbl">
+            <thead><tr><th>会话</th><th>方向（发送端 → 接收端）</th><th>密钥</th><th>状态</th><th>路径</th><th>速率</th><th>进度</th><th>中继字节</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">s-8f31…</td><td>WIN-OFFICE-BJ → MacBook-Pro-M4</td><td><span class="tag">临时</span></td><td><span class="statechip hl">transferring</span></td><td>直连</td><td class="num">62.4 Mbps</td><td class="num">8.0/17.1 GB</td><td class="num">0</td></tr>
+              <tr><td class="mono">s-77a2…</td><td>Lab-WS-01 → WIN-ARCHIVE-SZ</td><td><span class="tag">固定</span></td><td><span class="statechip">relay_verifying</span></td><td>中继·华东</td><td class="num">验收中…</td><td class="num">0/9.8 GB</td><td class="num">—</td></tr>
+              <tr><td class="mono">s-5c9e…</td><td>Lab-WS-01 → MacBook-Pro-M4</td><td><span class="tag">固定</span></td><td><span class="statechip">paused</span></td><td>—</td><td class="num">—</td><td class="num">40.3/64 GB</td><td class="num">0</td></tr>
+              <tr><td class="mono">s-2d4b…</td><td>WIN-SH-02 → Mac-mini-Lab</td><td><span class="tag">固定</span></td><td><span class="statechip">completed</span></td><td>直连</td><td class="num">88.1 Mbps</td><td class="num">32/32 GB</td><td class="num">0</td></tr>
+              <tr><td class="mono">s-9e0f…</td><td>WIN-OFFICE-BJ → Web-访客（浏览器）</td><td><span class="tag">临时</span></td><td><span class="statechip">completed</span></td><td>中继·华北</td><td class="num">21.5 Mbps</td><td class="num">1.2/1.2 GB</td><td class="num">2.4 GB</td></tr>
+            </tbody>
+          </table>
+          <div class="annot">降级 / 回切 / 中继承载字节数均上报，用于成本核算与「长期只能走中继」网络组合识别。<span class="fr">FR-10.7</span></div>
+        </div>
+      </div>
+    </div>
+
+    <aside>
+      <!-- 中继节点 -->
+      <div class="card" style="margin:0" data-component="relay-nodes">
+        <div class="card-h"><span class="t">中继节点池</span><span class="d">无状态加密转发 · 不落盘</span></div>
+        <div class="card-b" style="padding:0 16px 8px">
+          <table class="tbl">
+            <thead><tr><th>节点</th><th>状态</th><th>实测均值</th><th>负载</th></tr></thead>
+            <tbody>
+              <tr><td>中继 · 华东</td><td><span class="dot ok"></span>健康</td><td class="num">28.7 Mbps</td><td class="num">31%</td></tr>
+              <tr><td>中继 · 华北</td><td><span class="dot ok"></span>健康</td><td class="num">21.5 Mbps</td><td class="num">18%</td></tr>
+              <tr><td>中继 · 华南</td><td><span class="dot half"></span>拥塞</td><td class="num">12.3 Mbps</td><td class="num">87%</td></tr>
+            </tbody>
+          </table>
+          <div class="annot">单设备中继流量配额可配置；「严格直连模式」用户不消耗配额。<span class="fr">FR-8.11</span></div>
+        </div>
+      </div>
+      <!-- 密钥审计 -->
+      <div class="card" data-component="audit-feed">
+        <div class="card-h"><span class="t">密钥与安全事件</span><span class="fr">FR-3.10</span></div>
+        <div class="card-b" style="font-size:12px; color:var(--color-text-2)">
+          <div class="statlist">
+            <div class="row"><span>临时密钥手动刷新</span><span class="mono" style="font-size:11px">14:02</span></div>
+            <div class="row"><span>白名单移除设备 1 台</span><span class="mono" style="font-size:11px">13:47</span></div>
+            <div class="row"><span>异常告警：异地 IP 尝试固定密钥</span><span class="mono" style="font-size:11px">13:12</span></div>
+            <div class="row"><span>限流触发：单 IP 20 次/分</span><span class="mono" style="font-size:11px">12:58</span></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ============ 服务端配置区 ============ -->
+  <div class="page-title" style="margin-top:8px; font-size:15px">服务端配置</div>
+  <div class="page-desc">会话上限、限流与中继策略。修改即下发，客户端在下一个会话生效。<span class="fr">附录A [server]</span></div>
+
+  <div class="grid g3">
+    <!-- 会话与限流 -->
+    <div class="card" style="margin:0" data-component="server-session-config">
+      <div class="card-h"><span class="t">会话与限流</span></div>
+      <div class="card-b">
+        <div class="kv" style="grid-template-columns:130px 1fr">
+          <dt>单文件上限</dt><dd class="mono">200 GB</dd>
+          <dt>单会话总量上限</dt><dd class="mono">200 GB</dd>
+          <dt>会话空闲超时</dt><dd class="mono">30 分钟 → expired <span class="fr">FR-6.11</span></dd>
+          <dt>配对限流</dt><dd class="mono">5 次 / 分钟（单设备）</dd>
+          <dt>失败锁定</dt><dd class="mono">15 分钟（超出限流后）</dd>
+        </div>
+        <div class="annot">服务端零存储恒为 <span class="mono">true</span>（C3 决策，配置位保留但不可开启）。</div>
+      </div>
+    </div>
+
+    <!-- 中继与配额 -->
+    <div class="card" style="margin:0" data-component="server-relay-config">
+      <div class="card-h"><span class="t">中继与配额</span></div>
+      <div class="card-b">
+        <div class="kv" style="grid-template-columns:130px 1fr">
+          <dt>中继兜底</dt><dd><span class="switch on" style="margin-right:6px"></span>启用（关闭后全体客户端仅可直连）<span class="fr">FR-8.11</span></dd>
+          <dt>候选池地域</dt><dd class="mono">cn-south-1 · cn-east-1 · cn-north-1</dd>
+          <dt>单设备配额</dt><dd class="mono">50 GB / 月</dd>
+          <dt>超配行为</dt><dd>限速（可改 阻断 / 警告）</dd>
+        </div>
+        <div class="annot">严格直连模式用户不消耗配额；探针流量单列计量并计入带宽看板。<span class="fr">FR-9.11</span></div>
+      </div>
+    </div>
+
+    <!-- 回退策略下发 -->
+    <div class="card" style="margin:0" data-component="server-policy-push">
+      <div class="card-h"><span class="t">回退策略下发</span><span class="tag">不发版调优</span></div>
+      <div class="card-b">
+        <div class="kv" style="grid-template-columns:130px 1fr">
+          <dt>策略下发</dt><dd><span class="switch on" style="margin-right:6px"></span>启用 <span class="fr">D12</span></dd>
+          <dt>保底速率门槛</dt><dd class="mono">5 Mbps（可按地域 / 套餐覆盖）<span class="fr">NFR-2.13</span></dd>
+          <dt>绝对下限</dt><dd class="mono">1 Mbps</dd>
+          <dt>验收探针时长</dt><dd class="mono">5 s（M0 实测中继被限速则调至 30 s）<span class="fr">D20</span></dd>
+          <dt>低于门槛行为</dt><dd>弹出用户确认（confirm）<span class="fr">FR-10.4</span></dd>
+        </div>
+        <div class="annot">下发参数客户端<b>本地配置优先或服务端优先</b>为待决策项（D12）；当前线框按服务端优先呈现。</div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+  // 端级切换
+  const endTabs = document.querySelectorAll('.end-tab');
+  const pages = { sender:'end-sender', receiver:'end-receiver', cloud:'end-cloud' };
+  endTabs.forEach(t=>t.addEventListener('click',()=>{
+    endTabs.forEach(x=>x.classList.remove('on')); t.classList.add('on');
+    document.querySelectorAll('.page').forEach(p=>p.classList.remove('on'));
+    document.getElementById(pages[t.dataset.end]).classList.add('on');
+  }));
+  // 桌面子页切换（发送端 / 接收端共用逻辑）
+  const sideItems = document.querySelectorAll('.side-item[data-sub]');
+  sideItems.forEach(s=>s.addEventListener('click',()=>{
+    // 仅切换同 shell 内的子页
+    const shell = s.closest('.shell');
+    shell.querySelectorAll('.side-item[data-sub]').forEach(x=>x.classList.remove('on'));
+    s.classList.add('on');
+    shell.querySelectorAll('.subpage').forEach(p=>p.classList.remove('on'));
+    shell.querySelector('#sub-'+s.dataset.sub).classList.add('on');
+  }));
+  // 首次启动引导：角色选择与开合
+  const obMask = document.getElementById('onboarding');
+  document.querySelectorAll('.role-card').forEach(c=>c.addEventListener('click',()=>{
+    document.querySelectorAll('.role-card').forEach(x=>x.classList.remove('picked'));
+    c.classList.add('picked');
+  }));
+  document.getElementById('ob-later').addEventListener('click',()=>obMask.classList.remove('on'));
+  document.getElementById('ob-open').addEventListener('click',()=>obMask.classList.add('on'));
+</script>
+</body>
+</html>

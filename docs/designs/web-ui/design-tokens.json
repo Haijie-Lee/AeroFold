@@ -1,0 +1,52 @@
+{
+  "$schema": "https://design-tokens.org/schema.json",
+  "name": "AeroFold Design Tokens",
+  "style": "NHSUK (locked)",
+  "source": "hifi.html :root",
+  "color": {
+    "primitive": {
+      "white": "#FFFFFF",
+      "blue": "#005EB8",
+      "blueDark": "#003087",
+      "text": "#212B32",
+      "textSecondary": "#4C6272",
+      "panel": "#E8F1F8",
+      "success": "#007F3B",
+      "danger": "#DA291C",
+      "border": "#D8DDE0"
+    },
+    "semantic": {
+      "bgPage": "{color.primitive.white}",
+      "bgSurface": "{color.primitive.white}",
+      "bgMuted": "{color.primitive.panel}",
+      "textPrimary": "{color.primitive.text}",
+      "textSecondary": "{color.primitive.textSecondary}",
+      "textInverse": "{color.primitive.white}",
+      "actionPrimary": "{color.primitive.blue}",
+      "actionPrimaryHover": "{color.primitive.blueDark}",
+      "focusRing": "{color.primitive.blue}",
+      "stateSuccess": "{color.primitive.success}",
+      "stateDanger": "{color.primitive.danger}",
+      "border": "{color.primitive.border}"
+    }
+  },
+  "typography": {
+    "fontDisplay": "Frutiger, Segoe UI, system-ui, sans-serif",
+    "fontBody": "Arial, Segoe UI, system-ui, PingFang SC, Microsoft YaHei, sans-serif",
+    "fontMono": "ui-monospace, JetBrains Mono, SFMono-Regular, Consolas, monospace",
+    "scale": [12, 13, 14, 16, 18, 24, 36, 48],
+    "lineHeight": { "tight": 1.15, "body": 1.55 }
+  },
+  "spacing": { "unit": 8, "scale": [4, 8, 12, 16, 24, 32, 48] },
+  "radius": { "control": 4, "card": 4, "pill": 9999 },
+  "elevation": { "default": "flat", "modal": "0 0 0 1px #212B32" },
+  "a11y": {
+    "contrastTarget": "WCAG AA",
+    "statusColorPlusShape": true,
+    "focusRing": "3px solid {color.semantic.focusRing}"
+  },
+  "nudge": {
+    "appearancePresets": ["NHS Blue (light)", "Dark Clinical", "High Contrast"],
+    "controls": ["frAnnotations", "radius", "density", "fontScale"]
+  }
+}
