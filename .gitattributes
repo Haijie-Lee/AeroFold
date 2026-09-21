@@ -1,0 +1,4 @@
+# 行尾统一为 LF：仓库内一律 LF，检出到任何平台也是 LF。
+# 本仓库全部为文本文件（md/html/css/json/py/rs/toml/lock/yaml/txt），无二进制，
+# 故无需 binary 例外。建立于 2026-09-22（首次 git init 后、提交数尚少时归一化）。
+* text=auto eol=lf
