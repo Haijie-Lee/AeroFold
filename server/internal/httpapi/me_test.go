@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
@@ -110,5 +112,56 @@ func TestMeRoutesRequireAuth(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/devices/me", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("nil config GET /me = %d, want 404 (must not mount)", rec.Code)
+	}
+}
+
+// fixedRow 实现 pgx.Row（单方法接口），向 scanMeRow 注入固定行做单测。
+type fixedRow struct{ vals []any }
+
+func (f fixedRow) Scan(dest ...any) error {
+	for i, d := range dest {
+		switch v := d.(type) {
+		case *string:
+			s, ok := f.vals[i].(string)
+			if !ok {
+				return errors.New("fixedRow: type mismatch")
+			}
+			*v = s
+		case *bool:
+			b, ok := f.vals[i].(bool)
+			if !ok {
+				return errors.New("fixedRow: type mismatch")
+			}
+			*v = b
+		case *time.Time:
+			tm, ok := f.vals[i].(time.Time)
+			if !ok {
+				return errors.New("fixedRow: type mismatch")
+			}
+			*v = tm
+		default:
+			return errors.New("fixedRow: unsupported dest")
+		}
+	}
+	return nil
+}
+
+// TestScanMeRowCreatedAtUTC 契约 §2.4 created_at = RFC 3339 UTC（Z 后缀）：
+// pgx 从 timestamptz 扫出的 time 落 time.Local（TZ=Asia/Shanghai 即 +08:00 形态），
+// 服务端必须归一 UTC 再序列化。固定非 UTC 时刻使断言在任意主机时区下确定性红：
+// 未归一实现会原样输出 +08:00 形态。
+func TestScanMeRowCreatedAtUTC(t *testing.T) {
+	// 2026-01-02 03:04:05 +08:00（北京）= 2026-01-01T19:04:05Z
+	loc := time.FixedZone("CST", 8*3600)
+	row := fixedRow{vals: []any{
+		"dev_x", "n", "windows", false, time.Date(2026, 1, 2, 3, 4, 5, 0, loc),
+	}}
+	resp, err := scanMeRow(row)
+	if err != nil {
+		t.Fatalf("scanMeRow: %v", err)
+	}
+	want := "2026-01-01T19:04:05Z"
+	if resp.CreatedAt != want {
+		t.Fatalf("created_at = %q, want %q (must be UTC Z form regardless of host TZ)", resp.CreatedAt, want)
 	}
 }

@@ -89,6 +89,12 @@ func expectMeShape(t *testing.T, me map[string]any, deviceID, name, platform str
 	if _, err := time.Parse(time.RFC3339, me["created_at"].(string)); err != nil {
 		t.Errorf("created_at not RFC3339: %v", err)
 	}
+	// 契约 §2.4：RFC 3339 UTC（Z 后缀）——pgx 从 timestamptz 扫出的 time 落
+	// time.Local，服务端不归一的话在非 UTC 时区主机（如 Task 7 的 ecs-prod）
+	// 会输出 +08:00 形态违约
+	if !strings.HasSuffix(me["created_at"].(string), "Z") {
+		t.Errorf("created_at = %q, want UTC Z suffix", me["created_at"])
+	}
 }
 
 // TestMeGetShape 步骤②-1：GET /me 形状逐字（5 字段 + 值与注册态一致）。

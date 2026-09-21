@@ -38,7 +38,9 @@ func scanMeRow(row pgx.Row) (meResponse, error) {
 	if err != nil {
 		return resp, err
 	}
-	resp.CreatedAt = createdAt.Format(time.RFC3339)
+	// UTC() 归一不可省：pgx 从 timestamptz 扫出的 time 落 time.Local，
+	// 直接 Format 在非 UTC 时区主机（Task 7 的 ecs-prod）会输出 +08:00 违约契约 §2.4
+	resp.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 	return resp, nil
 }
 
