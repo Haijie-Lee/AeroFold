@@ -1,5 +1,6 @@
 .caliber/
 .file-hygiene/
+.campaign/
 __pycache__/
 *.pyc
 poc/**/target/
