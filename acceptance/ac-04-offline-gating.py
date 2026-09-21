@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """AC-04 接收端离线门控 — 验收骨架（三态结构）。
 source: SRS §8.3 条目 4（基础 12 条）；refs: FR-3。
-阈值（逐字自 §8.3 正文，进代码常量）：45 s 置灰 / 409 RECEIVER_OFFLINE"""
+阈值（口径自 §8.3 条目 4，进代码常量）：45 s 置灰 / 409 RECEIVER_OFFLINE。§8.3 条目 4 的端到端验收上限为 48 s（45 s 判定 + ≤3 s UI 呈现），本常量取判定窗 45 s"""
 import sys
 
 ENV_NEED = "单机"
