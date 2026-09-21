@@ -1,0 +1,267 @@
+package httpapi
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+)
+
+// 设备注册与挑战-响应鉴权端点（契约 §2.2/§2.3 + plan REVISION v1.1）。
+// 错误码字面值严格取契约（R-CONTRACT-1）：VALIDATION_FAILED/400、
+// DEVICE_AUTH_FAILED/401、INTERNAL_ERROR/500——本文件无私造码。
+// 私钥边界（F8）：服务端只收公钥与签名，注册/验签全程不出现设备私钥。
+
+// deviceIDPrefix + 22 字符 base64url 随机 = device_id 形态（plan 常量单一出处）；
+// key_id 的 key_ 形态属 Task 5，勿在此实现。
+const deviceIDPrefix = "dev_"
+
+// entropyForRawURL22 返回使 base64.RawURLEncoding 恰得 22 字符所需字节数（16）。
+const deviceIDEntropy = 16
+
+type registerRequest struct {
+	PublicKey string `json:"public_key"`
+	Platform  string `json:"platform"`
+	Name      string `json:"name"`
+}
+
+// registerResponse 形状钉自端点表：200 {"device_id","server_nonce"}——注册即返回
+// 新挑战（幂等重注册同样发新 nonce），客户端无需再打一次 challenge。
+type registerResponse struct {
+	DeviceID    string `json:"device_id"`
+	ServerNonce string `json:"server_nonce"`
+}
+
+type challengeRequest struct {
+	DeviceID string `json:"device_id"`
+}
+
+type challengeResponse struct {
+	Nonce     string `json:"nonce"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+type tokenRequest struct {
+	DeviceID  string `json:"device_id"`
+	Nonce     string `json:"nonce"`
+	Signature string `json:"signature"`
+}
+
+// tokenResponse 形状钉自端点表：{"device_token","token_type":"Bearer","expires_at"}。
+type tokenResponse struct {
+	DeviceToken string `json:"device_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresAt   string `json:"expires_at"`
+}
+
+// decodeDeviceJSON 解码 JSON 请求体；失败即写 400 VALIDATION_FAILED 并返回 false。
+func decodeDeviceJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request body is not valid JSON", nil)
+		return false
+	}
+	return true
+}
+
+// newDeviceID 生成 dev_+22 字符 base64url 随机 id；crypto/rand 失败直接报错
+// （ID 熵不足绝不可静默降级）。
+func newDeviceID() (string, error) {
+	raw := make([]byte, deviceIDEntropy)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return deviceIDPrefix + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// fingerprintHex = hex(sha256(public_key)) 小写（plan 注册语义）。
+func fingerprintHex(pub []byte) string {
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:])
+}
+
+// registerHandler POST /api/v1/devices/register（免鉴权）。
+// 幂等 upsert by public_key（端点表逐字语义）：存在 → 复用 device_id + revoked_at
+// 置空 + platform/name 覆盖 + last_seen_at=now；不存在 → 新 device_id。
+// 单条 INSERT ... ON CONFLICT (public_key) DO UPDATE 实现，天然免并发注册竞态。
+func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req registerRequest
+		if !decodeDeviceJSON(w, r, &req) {
+			return
+		}
+		pub, err := base64.StdEncoding.DecodeString(req.PublicKey)
+		// 必填字段非空（契约未标 optional，PATCH 的 ? 标记反证）；base64std 恰 32B
+		switch {
+		case err != nil || len(pub) != ed25519.PublicKeySize:
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "public_key must be base64std of 32-byte ed25519 public key", nil)
+			return
+		case req.Platform == "" || len(req.Platform) > 64:
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "platform is required and must be at most 64 characters", nil)
+			return
+		case req.Name == "" || len(req.Name) > 128:
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "name is required and must be at most 128 characters", nil)
+			return
+		}
+
+		now := time.Now().UTC()
+		deviceID, err := newDeviceID()
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		// 冲突分支复用既有 device_id（RETURNING 取真实落库值）；EXCLUDED.* = 本次请求值，
+		// 即「覆盖 platform/name + revoked_at 置空 + last_seen_at=now」逐字语义
+		upsert := `INSERT INTO devices (device_id, public_key, fingerprint, platform, name, last_seen_at)
+		           VALUES ($1, $2, $3, $4, $5, $6)
+		           ON CONFLICT (public_key) DO UPDATE
+		             SET revoked_at = NULL, platform = EXCLUDED.platform,
+		                 name = EXCLUDED.name, last_seen_at = EXCLUDED.last_seen_at
+		           RETURNING device_id`
+		err = pool.QueryRow(r.Context(), upsert,
+			deviceID, pub, fingerprintHex(pub), req.Platform, req.Name, now).Scan(&deviceID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+
+		nonce, _, err := nonces.Issue(deviceID, now)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, registerResponse{DeviceID: deviceID, ServerNonce: nonce})
+	}
+}
+
+// challengeHandler POST /api/v1/devices/auth/challenge（免鉴权；IP 维限流挂载位见下）。
+// device 查无或已 revoked → 401 DEVICE_AUTH_FAILED（端点表错误列逐字）。
+func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req challengeRequest
+		if !decodeDeviceJSON(w, r, &req) {
+			return
+		}
+		if req.DeviceID == "" {
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "device_id is required", nil)
+			return
+		}
+
+		// 限流挂载位（Task 6）：Limiter.Check(IP 维) → … → Limiter.Record(ok=true)；
+		// 本任务 Limiter 尚未装配（nil），RATE_LIMITED/429 行暂不生效（plan 编排）。
+
+		var ok bool
+		err := pool.QueryRow(r.Context(),
+			`SELECT true FROM devices WHERE device_id = $1 AND revoked_at IS NULL`,
+			req.DeviceID).Scan(&ok)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// 401 而非 404：不向未认证方泄露 device_id 存在性（端点表无 404 行）
+			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "device not found or revoked", nil)
+			return
+		}
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+
+		now := time.Now().UTC()
+		nonce, expiresAt, err := nonces.Issue(req.DeviceID, now)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, challengeResponse{
+			Nonce:     nonce,
+			ExpiresAt: expiresAt.Format(time.RFC3339),
+		})
+	}
+}
+
+// tokenHandler POST /api/v1/devices/auth/token（免鉴权；device+IP 维限流挂载位见下）。
+// 顺序（编排裁定「先 Consume 后验签，更严」）：Consume（原子，烧掉 nonce）→ 查 device
+// 公钥 → 归属交叉核对 → ed25519.Verify(CanonicalNonce) → Signer.Issue。
+// 验签失败 / nonce 无效·已用·过期 / token 签发失败统一 401 DEVICE_AUTH_FAILED（端点表同码）。
+func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req tokenRequest
+		if !decodeDeviceJSON(w, r, &req) {
+			return
+		}
+		sig, err := base64.StdEncoding.DecodeString(req.Signature)
+		switch {
+		case req.DeviceID == "" || req.Nonce == "":
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "device_id and nonce are required", nil)
+			return
+		case err != nil || len(sig) != ed25519.SignatureSize:
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "signature must be base64std of 64-byte ed25519 signature", nil)
+			return
+		}
+
+		// 限流挂载位（Task 6）：token = device 维 + IP 维 Check → … → Record(ok=验签结果)；
+		// 本任务 Limiter 为 nil 不做限流，RATE_LIMITED/429 行暂不生效（plan 编排）。
+
+		now := time.Now().UTC()
+		// F3/F4：条件 UPDATE 原子消耗——并发重放恰一成功，验证耗时窗口内不可重放
+		nonceOwner, err := nonces.Consume(req.Nonce, now)
+		if err != nil {
+			if errors.Is(err, auth.ErrNonce) {
+				writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "nonce invalid or consumed", nil)
+				return
+			}
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+
+		var pub []byte
+		err = pool.QueryRow(r.Context(),
+			`SELECT public_key FROM devices WHERE device_id = $1 AND revoked_at IS NULL`,
+			req.DeviceID).Scan(&pub)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "device not found or revoked", nil)
+			return
+		}
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		// nonce 归属与请求 device_id 交叉核对：堵「A 的 nonce + B 的公钥」组合攻击
+		if nonceOwner != req.DeviceID {
+			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "nonce does not belong to device", nil)
+			return
+		}
+		// F8：只验签名（ CanonicalNonce = prefix+nonce 的 UTF-8 字节），服务端无私钥
+		if !ed25519.Verify(pub, []byte(auth.CanonicalNoncePrefix+req.Nonce), sig) {
+			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "signature verification failed", nil)
+			return
+		}
+
+		tokenStr, expiresAt, err := signer.Issue(req.DeviceID, now)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, tokenResponse{
+			DeviceToken: tokenStr,
+			TokenType:   "Bearer",
+			ExpiresAt:   expiresAt.Format(time.RFC3339),
+		})
+	}
+}
+
+// mountDevicesRoutes 在 Pool 与 Signer 齐备时挂载 devices 组（A3 nil 容忍：二者缺一不挂）。
+// /me 子路由留 Task 4：届时用 r.Group + r.Use(auth.Middleware(signer, pool)) 注册。
+func mountDevicesRoutes(r chi.Router, pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer) {
+	r.Post("/register", registerHandler(pool, nonces))
+	r.Post("/auth/challenge", challengeHandler(pool, nonces))
+	r.Post("/auth/token", tokenHandler(pool, nonces, signer))
+}

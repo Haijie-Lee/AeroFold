@@ -7,6 +7,8 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	// 副作用导入：init 注册 database/sql 驱动名 "pgx"（pgx v5.11.0 未导出常量，名字以 Register 调用为准）
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -40,6 +42,22 @@ func (p *Pool) Close() { p.pool.Close() }
 func (p *Pool) SQLDB() (*sql.DB, error) {
 	// pgx stdlib 的 OpenConnector 只存 DSN 不解析：坏 DSN 到首次连接才报错（CI 验证）
 	return sql.Open("pgx", p.dsn)
+}
+
+// Exec/Query/QueryRow 是业务包（auth/keys/ratelimit/allowlist/audit）的 SQL 通路。
+// plan「内部包签名」的 Pool 只列 NewPool/Close/SQLDB，但同一节各业务包均持
+// DB *store.Pool 直跑 SQL——故在此委托 pgx 池的最小入口，pgxpool 本体保持私有，
+// 业务包无需感知池实现细节。
+func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return p.pool.Exec(ctx, sql, args...)
+}
+
+func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return p.pool.Query(ctx, sql, args...)
+}
+
+func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return p.pool.QueryRow(ctx, sql, args...)
 }
 
 // Migrate 将嵌入迁移应用到 goose 版本位（幂等，可重复执行）。

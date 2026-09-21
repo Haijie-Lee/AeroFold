@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
@@ -21,16 +22,21 @@ type Config struct {
 	Version string
 	// Pool 数据层连接池。nil 容忍（plan A3 裁定）：nil 时仅注册
 	// health/healthz/metrics（单测零值 Config 用法不变）；非 nil 时业务路由挂载——
-	// 挂载位随 Task 3/4/5/6 各端点包落地逐一追加。
+	// 挂载位随 Task 4/5/6 各端点包落地逐一追加。
 	Pool *store.Pool
+	// Signer 设备 JWT 签名器（Task 3）。devices 组路由要求 Pool 与 Signer 双非 nil
+	// 才挂载（main.go 侧 env 缺失即退出，生产二者恒齐备）；Limiter/Keys/Allowlist/
+	// Auditor 字段随 Task 5/6 对应包落地再扩展，本任务不引用不存在的包。
+	Signer *auth.Signer
 }
 
 func NewRouter(cfg Config) (http.Handler, error) {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID) // 契约 §2.1 request_id 来源
-	// 不用 chi middleware.RealIP：v5.3.2 已弃用（IP 欺骗漏洞，staticcheck SA1019）；
-	// 真实客户端 IP 提取属后续单元，且须仅信任 Caddy 反代注入的头。
+	// 不用 chi middleware.RealIP：v5.3.2 已弃用（IP 欺骗漏洞，staticcheck SA1019）。
+	// 真实客户端 IP 提取已兑现（本任务）：helpers.go clientIP 按 A2 裁定取
+	// X-Forwarded-For 首跳、否则 RemoteAddr host——消费点为 Task 5 audit 与 Task 6 限流。
 
 	// 契约 §3.1：GET /api/v1/health 免鉴权（契约 :23 豁免表）。
 	r.Get("/api/v1/health", healthHandler(cfg.Version))
@@ -38,6 +44,14 @@ func NewRouter(cfg Config) (http.Handler, error) {
 	r.Get("/healthz", livenessHandler)
 	// NFR-5.2：Prometheus 指标暴露（T2 接入 obs.MetricsHandler 挂载 /metrics）。
 	r.Mount("/metrics", obs.MetricsHandler())
+
+	// devices 组（register/challenge/token 免鉴权；Task 4 在组内以 auth.Middleware 挂 /me）
+	if cfg.Pool != nil && cfg.Signer != nil {
+		nonces := &auth.NonceStore{DB: cfg.Pool}
+		r.Route("/api/v1/devices", func(dr chi.Router) {
+			mountDevicesRoutes(dr, cfg.Pool, nonces, cfg.Signer)
+		})
+	}
 
 	return r, nil
 }

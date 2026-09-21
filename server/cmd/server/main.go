@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
@@ -63,7 +64,21 @@ func main() {
 		logger.Warn("migrate db close failed", "err", err)
 	}
 
-	mux, err := httpapi.NewRouter(httpapi.Config{Version: version, Pool: pool})
+	// Signer 装配（plan「路由装配」装配段）：env 缺失 → 启动报错退出，
+	// compose dev 默认值兜底；生产 secret 化挂起④（U-M1-06）。
+	privB64 := os.Getenv("AEROFOLD_AUTH_PRIVKEY")
+	if privB64 == "" {
+		logger.Error("AEROFOLD_AUTH_PRIVKEY is required")
+		os.Exit(1)
+	}
+	signer, err := auth.NewSignerFromSeedB64(privB64)
+	if err != nil {
+		logger.Error("auth signer init failed", "err", err)
+		os.Exit(1)
+	}
+
+	// Limiter/keys/allowlist/audit 装配随各包落地追加（Task 5/6）。
+	mux, err := httpapi.NewRouter(httpapi.Config{Version: version, Pool: pool, Signer: signer})
 	if err != nil {
 		logger.Error("router init failed", "err", err)
 		os.Exit(1)
