@@ -18,10 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -48,6 +50,15 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 		t.Fatalf("Migrate: %v", err)
 	}
 
+	// 限流状态复位（Task 6）：httptest 全部请求同源 127.0.0.1，IP 维计数若跨测试
+	// 共享，60s 窗口内连续用例会虚触发 20 次上限；每测试开头清空保证确定性
+	if _, err := pool.Exec(ctx, `DELETE FROM auth_attempts`); err != nil {
+		t.Fatalf("reset auth_attempts: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM lockouts`); err != nil {
+		t.Fatalf("reset lockouts: %v", err)
+	}
+
 	seed := make([]byte, 32)
 	if _, err := rand.Read(seed); err != nil {
 		t.Fatalf("rand.Read: %v", err)
@@ -60,8 +71,12 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 	hasher := &keys.Hasher{Pepper: []byte("aerofold-integration-pepper-0123456789abcdef")}
 	keySvc := &keys.Service{DB: pool, Hasher: hasher}
 	auditor := &audit.Logger{DB: pool}
+	// Limiter/allowlist 装配（Task 6）：限流 429 与白名单端点均依赖二者才挂载/生效
+	limiter := &ratelimit.Limiter{DB: pool}
+	allowSvc := &allowlist.Service{DB: pool}
 	mux, err := httpapi.NewRouter(httpapi.Config{
-		Version: "it-v1", Pool: pool, Signer: signer, Keys: keySvc, Auditor: auditor,
+		Version: "it-v1", Pool: pool, Signer: signer, Limiter: limiter,
+		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
@@ -125,6 +140,7 @@ func (k deviceKey) signNonce(t *testing.T, nonce string) string {
 
 // cleanupDevice 按外键序清数据（receive_keys → device_auth_challenges → devices；
 // key_audit_log 无外键但随 actor_device_id 一并清），幂等。
+// auth_attempts/lockouts 同随 device 主体清（Task 6：限流表均无外键）。
 func cleanupDevice(t *testing.T, pool *store.Pool, deviceID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -136,6 +152,14 @@ func cleanupDevice(t *testing.T, pool *store.Pool, deviceID string) {
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM device_auth_challenges WHERE device_id = $1`, deviceID); err != nil {
 		t.Logf("cleanup challenges: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`DELETE FROM auth_attempts WHERE subject_kind = 'device' AND subject = $1`, deviceID); err != nil {
+		t.Logf("cleanup auth_attempts: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`DELETE FROM lockouts WHERE subject_kind = 'device' AND subject = $1`, deviceID); err != nil {
+		t.Logf("cleanup lockouts: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM devices WHERE device_id = $1`, deviceID); err != nil {
 		t.Logf("cleanup device: %v", err)

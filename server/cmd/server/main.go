@@ -11,11 +11,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -37,7 +39,7 @@ func main() {
 	logger := slog.Default()
 
 	// 数据层装配（plan「路由装配」装配段）：DATABASE_URL → NewPool → Migrate → NewRouter。
-	// Signer/keys/audit 已落地；Limiter/allowlist 装配随 Task 6 追加。
+	// Signer/keys/audit/Limiter/allowlist 全部落地（Task 6 兑现限流与白名单装配）。
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		// env 缺失 → 启动报错退出；compose 提供 dev 默认值兜底（GC2）
@@ -89,9 +91,13 @@ func main() {
 	keySvc := &keys.Service{DB: pool, Hasher: &keys.Hasher{Pepper: []byte(pepper)}}
 	auditor := &audit.Logger{DB: pool}
 
-	// Limiter/allowlist 装配随 Task 6 追加。
+	// Limiter/allowlist 装配（Task 6）：均由既有 DATABASE_URL 派生，无新 env（plan A3）
+	limiter := &ratelimit.Limiter{DB: pool}
+	allowSvc := &allowlist.Service{DB: pool}
+
 	mux, err := httpapi.NewRouter(httpapi.Config{
-		Version: version, Pool: pool, Signer: signer, Keys: keySvc, Auditor: auditor,
+		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
+		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)

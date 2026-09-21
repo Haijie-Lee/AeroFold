@@ -1,0 +1,175 @@
+//go:build integration
+
+// 限流接线集成测试：需真实 PG（本地无 PG，CI integration job 真跑）。
+// 覆盖 brief 步骤④锁定实录链与 IP 维触发（Task 6 challenge/token 接线）。
+package httpapi_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+)
+
+// postJSONAsIP 与 postJSON 同形，但以 X-Forwarded-For 指定限流主体（A2 取法：
+// 首跳优先）——IP 维测试用独立 IP 与其他用例隔离。
+func postJSONAsIP(t *testing.T, ts *httptest.Server, path string, body any, ip string) (int, map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", ip)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("POST %s body not JSON: %v", path, err)
+	}
+	return resp.StatusCode, out
+}
+
+// wrongSig 对错误内容签名（格式合法、验签必败 → 401 路径计入 device 失败数）。
+func wrongSig(t *testing.T, k deviceKey, nonce string) string {
+	t.Helper()
+	bogus := ed25519.Sign(k.priv, []byte(auth.CanonicalNoncePrefix+"wrong:"+nonce))
+	return base64.StdEncoding.EncodeToString(bogus)
+}
+
+// challenge 换一个新 nonce（成功挑战计入 IP 维；device 维不受挑战影响）。
+func challenge(t *testing.T, ts *httptest.Server, deviceID string) string {
+	t.Helper()
+	code, ch := postJSON(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID})
+	expectCode(t, code, http.StatusOK, ch)
+	return ch["nonce"].(string)
+}
+
+// TestDeviceLockoutChain 锁定实录链（brief 步骤④逐条）：同一 60s 窗口内 5 次错签
+// （各自 401）→ 第 6 次 429 RATE_LIMITED 且 details.retry_after_seconds > 0 →
+// 锁内正确签名也 429 → SQLDB 回拨 lockouts.until → 正确签名恢复 200。
+// 第 5 次失败请求本身 401，锁自下一请求 Check 生效（R-RATELIMIT-SURFACE）。
+func TestDeviceLockoutChain(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+
+	code, reg := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": key.pubB64, "platform": "windows", "name": "lockchain",
+	})
+	expectCode(t, code, http.StatusOK, reg)
+	deviceID := reg["device_id"].(string)
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
+
+	// 5 次错签：每次先 challenge（200），token 回 401
+	for i := 0; i < 5; i++ {
+		nonce := challenge(t, ts, deviceID)
+		code, body := postJSON(t, ts, "/api/v1/devices/auth/token", map[string]any{
+			"device_id": deviceID, "nonce": nonce, "signature": wrongSig(t, key, nonce),
+		})
+		expectCode(t, code, http.StatusUnauthorized, body)
+		if body["error"] != "DEVICE_AUTH_FAILED" {
+			t.Fatalf("attempt #%d error = %v, want DEVICE_AUTH_FAILED", i+1, body["error"])
+		}
+	}
+
+	// 第 6 次：device 维 lockouts 命中 → 429，retry_after_seconds = until-now（≈900s）
+	nonce := challenge(t, ts, deviceID)
+	code, body := postJSON(t, ts, "/api/v1/devices/auth/token", map[string]any{
+		"device_id": deviceID, "nonce": nonce, "signature": wrongSig(t, key, nonce),
+	})
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("6th attempt status = %d, want 429 (body: %v)", code, body)
+	}
+	if body["error"] != "RATE_LIMITED" {
+		t.Fatalf("6th attempt error = %v, want RATE_LIMITED", body["error"])
+	}
+	details, _ := body["details"].(map[string]any)
+	secs, ok := details["retry_after_seconds"].(float64)
+	if !ok || secs <= 0 || secs > 900 {
+		t.Fatalf("retry_after_seconds = %v, want int in (0, 900]", details["retry_after_seconds"])
+	}
+
+	// 锁内正确签名同样 429（Check 先于验签，nonce 不被烧）
+	nonce = challenge(t, ts, deviceID)
+	code, body = postJSON(t, ts, "/api/v1/devices/auth/token", map[string]any{
+		"device_id": deviceID, "nonce": nonce, "signature": key.signNonce(t, nonce),
+	})
+	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
+		t.Fatalf("correct signature while locked = %d %v, want 429 RATE_LIMITED", code, body)
+	}
+
+	// 回拨 until（测试直连 SQLDB()，等价锁自然滑出）→ 正确签名恢复 200
+	db, err := pool.SQLDB()
+	if err != nil {
+		t.Fatalf("SQLDB: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`UPDATE lockouts SET until = $1 WHERE subject_kind = 'device' AND subject = $2`,
+		time.Now().UTC().Add(-time.Second), deviceID); err != nil {
+		t.Fatalf("rollback until: %v", err)
+	}
+
+	nonce = challenge(t, ts, deviceID)
+	code, body = postJSON(t, ts, "/api/v1/devices/auth/token", map[string]any{
+		"device_id": deviceID, "nonce": nonce, "signature": key.signNonce(t, nonce),
+	})
+	expectCode(t, code, http.StatusOK, body)
+	if body["token_type"] != "Bearer" {
+		t.Errorf("token_type = %v, want Bearer", body["token_type"])
+	}
+}
+
+// TestIPLimitTriggers429 IP 维触发：同 XFF 主体的 20 次挑战（成功也全计数）各自
+// 200 → 第 21 次 429，retry_after_seconds = BackoffSteps[min(20,4)] = 60。
+func TestIPLimitTriggers429(t *testing.T) {
+	if os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+
+	code, reg := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": key.pubB64, "platform": "windows", "name": "iplimit",
+	})
+	expectCode(t, code, http.StatusOK, reg)
+	deviceID := reg["device_id"].(string)
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
+
+	const ip = "203.0.113.66"
+	for i := 0; i < 20; i++ {
+		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID}, ip)
+		if code != http.StatusOK {
+			t.Fatalf("challenge #%d status = %d, want 200 (body: %v)", i+1, code, body)
+		}
+	}
+	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID}, ip)
+	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
+		t.Fatalf("21st challenge = %d %v, want 429 RATE_LIMITED", code, body)
+	}
+	details, _ := body["details"].(map[string]any)
+	if secs, _ := details["retry_after_seconds"].(float64); int(secs) != 60 {
+		t.Fatalf("retry_after_seconds = %v, want 60 (BackoffSteps top)", details["retry_after_seconds"])
+	}
+
+	// 其他 IP 主体不受该桶影响：默认源（无 XFF）挑战照常 200
+	code, body = postJSON(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID})
+	expectCode(t, code, http.StatusOK, body)
+}

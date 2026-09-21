@@ -15,12 +15,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
 // 设备注册与挑战-响应鉴权端点（契约 §2.2/§2.3 + plan REVISION v1.1）。
 // 错误码字面值严格取契约（R-CONTRACT-1）：VALIDATION_FAILED/400、
-// DEVICE_AUTH_FAILED/401、INTERNAL_ERROR/500——本文件无私造码。
+// DEVICE_AUTH_FAILED/401、RATE_LIMITED/429（Task 6 限流接线）、
+// INTERNAL_ERROR/500——本文件无私造码。
 // 私钥边界（F8）：服务端只收公钥与签名，注册/验签全程不出现设备私钥。
 
 // deviceIDPrefix + 22 字符 base64url 随机 = device_id 形态（plan 常量单一出处）；
@@ -144,9 +146,20 @@ func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc
 	}
 }
 
-// challengeHandler POST /api/v1/devices/auth/challenge（免鉴权；IP 维限流挂载位见下）。
+// writeRateLimited 输出契约 429 RATE_LIMITED 信封；retry_after_seconds 为 int 秒
+// （向上取整：剩余 <1s 时截断会序列化成 0，误导客户端立即重试）。
+func writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
+	secs := int((retryAfter + time.Second - 1) / time.Second)
+	if secs < 0 {
+		secs = 0
+	}
+	writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "rate limit exceeded",
+		map[string]any{"retry_after_seconds": secs})
+}
+
+// challengeHandler POST /api/v1/devices/auth/challenge（免鉴权）。
 // device 查无或已 revoked → 401 DEVICE_AUTH_FAILED（端点表错误列逐字）。
-func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc {
+func challengeHandler(pool *store.Pool, nonces *auth.NonceStore, limiter *ratelimit.Limiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req challengeRequest
 		if !decodeJSON(w, r, &req) {
@@ -157,8 +170,21 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFun
 			return
 		}
 
-		// 限流挂载位（Task 6）：Limiter.Check(IP 维) → … → Limiter.Record(ok=true)；
-		// 本任务 Limiter 尚未装配（nil），RATE_LIMITED/429 行暂不生效（plan 编排）。
+		// 限流（Task 6 接线）：IP 维 Check 在业务前拒绝已超限主体（429 携
+		// retry_after_seconds）；Limiter nil 跳过（A3 nil 容忍——单测环境不装配，
+		// main.go 装配后恒非 nil）。窗口计时取同一 now，后续 Record 沿用。
+		now := time.Now().UTC()
+		if limiter != nil {
+			allowed, retryAfter, err := limiter.Check(r.Context(), ratelimit.KindIP, clientIP(r), now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
 
 		var ok bool
 		err := pool.QueryRow(r.Context(),
@@ -174,11 +200,17 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFun
 			return
 		}
 
-		now := time.Now().UTC()
 		nonce, expiresAt, err := nonces.Issue(req.DeviceID, now)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
+		}
+		// IP 维 Record(ok=true)（接线点只定义成功路径留痕）：401/429 的挑战不计数
+		if limiter != nil {
+			if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), true, now); err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, challengeResponse{
 			Nonce:     nonce,
@@ -187,11 +219,12 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFun
 	}
 }
 
-// tokenHandler POST /api/v1/devices/auth/token（免鉴权；device+IP 维限流挂载位见下）。
-// 顺序（编排裁定「先 Consume 后验签，更严」）：Consume（原子，烧掉 nonce）→ 查 device
-// 公钥 → 归属交叉核对 → ed25519.Verify(CanonicalNonce) → Signer.Issue。
+// tokenHandler POST /api/v1/devices/auth/token（免鉴权）。
+// 顺序（编排裁定「先 Consume 后验签，更严」）：双维 Check（device+IP）→ Consume
+// （原子，烧掉 nonce）→ 查 device 公钥 → 归属交叉核对 → ed25519.Verify(CanonicalNonce)
+// → Record(ok=验签结果) → Signer.Issue。
 // 验签失败 / nonce 无效·已用·过期 / token 签发失败统一 401 DEVICE_AUTH_FAILED（端点表同码）。
-func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer) http.HandlerFunc {
+func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer, limiter *ratelimit.Limiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req tokenRequest
 		if !decodeJSON(w, r, &req) {
@@ -207,10 +240,30 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 			return
 		}
 
-		// 限流挂载位（Task 6）：token = device 维 + IP 维 Check → … → Record(ok=验签结果)；
-		// 本任务 Limiter 为 nil 不做限流，RATE_LIMITED/429 行暂不生效（plan 编排）。
-
+		// 限流（Task 6 接线）：device+IP 双维 Check 先于 nonce 消耗与验签
+		//（被拒请求不烧 nonce、不计失败）；Limiter nil 跳过（A3 nil 容忍）。
 		now := time.Now().UTC()
+		if limiter != nil {
+			allowed, retryAfter, err := limiter.Check(r.Context(), ratelimit.KindDevice, req.DeviceID, now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+			allowed, retryAfter, err = limiter.Check(r.Context(), ratelimit.KindIP, clientIP(r), now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
+
 		// F3/F4：条件 UPDATE 原子消耗——并发重放恰一成功，验证耗时窗口内不可重放
 		nonceOwner, err := nonces.Consume(req.Nonce, now)
 		if err != nil {
@@ -240,7 +293,22 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 			return
 		}
 		// F8：只验签名（ CanonicalNonce = prefix+nonce 的 UTF-8 字节），服务端无私钥
-		if !ed25519.Verify(pub, []byte(auth.CanonicalNoncePrefix+req.Nonce), sig) {
+		verified := ed25519.Verify(pub, []byte(auth.CanonicalNoncePrefix+req.Nonce), sig)
+
+		// Record(ok=验签结果)（Task 6 接线）：device 维仅失败计数（暴力破解锁来源）、
+		// IP 维全计数；401 与发 token 两路都先留痕——第 5 次失败请求本身回 401，
+		// 锁自下一请求起经 Check 生效（R-RATELIMIT-SURFACE）
+		if limiter != nil {
+			if err := limiter.Record(r.Context(), ratelimit.KindDevice, req.DeviceID, verified, now); err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), verified, now); err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+		}
+		if !verified {
 			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "signature verification failed", nil)
 			return
 		}
@@ -259,12 +327,13 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 }
 
 // mountDevicesRoutes 在 Pool 与 Signer 齐备时挂载 devices 组（A3 nil 容忍：二者缺一不挂）。
-// register/challenge/token 免鉴权；/me 子路由（Task 4）经 auth.Middleware 保护——
+// register/challenge/token 免鉴权；challenge/token 的限流经 limiter 注入（nil 跳过）；
+// /me 子路由（Task 4）经 auth.Middleware 保护——
 // F6：中间件每请求实时校验 devices.revoked_at，DELETE me 后旧 token 即由它拦截为 401。
-func mountDevicesRoutes(r chi.Router, pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer) {
+func mountDevicesRoutes(r chi.Router, pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer, limiter *ratelimit.Limiter) {
 	r.Post("/register", registerHandler(pool, nonces))
-	r.Post("/auth/challenge", challengeHandler(pool, nonces))
-	r.Post("/auth/token", tokenHandler(pool, nonces, signer))
+	r.Post("/auth/challenge", challengeHandler(pool, nonces, limiter))
+	r.Post("/auth/token", tokenHandler(pool, nonces, signer, limiter))
 	r.Group(func(mr chi.Router) {
 		mr.Use(auth.Middleware(signer, pool))
 		mr.Get("/me", meHandler(pool))

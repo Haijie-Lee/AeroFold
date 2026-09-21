@@ -11,10 +11,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -33,6 +35,12 @@ type Config struct {
 	// 才挂载（nil 容忍沿用 devices 口径）。密钥审计由 Service 内部同事务完成（F7），
 	// Auditor 为 plan「路由装配」逐字预留字段，本任务端点层不直接消费。
 	Keys *keys.Service
+	// Limiter 鉴权限流器（Task 6）。devices 组挂载不要求它（nil 跳过限流，A3 nil
+	// 容忍口径——单测环境不装配；main.go 装配后恒非 nil，无新 env，由 DATABASE_URL 派生）。
+	Limiter *ratelimit.Limiter
+	// Allowlist 发送方白名单服务（Task 6）。allowlist 组要求 Pool+Signer+Allowlist
+	// 三者非 nil 才挂载（与 receive 组同口径）。
+	Allowlist *allowlist.Service
 	// Auditor 密钥审计写入器（Task 5 装配位；消费点见 Keys 注释）。
 	Auditor *audit.Logger
 }
@@ -56,7 +64,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 	if cfg.Pool != nil && cfg.Signer != nil {
 		nonces := &auth.NonceStore{DB: cfg.Pool}
 		r.Route("/api/v1/devices", func(dr chi.Router) {
-			mountDevicesRoutes(dr, cfg.Pool, nonces, cfg.Signer)
+			mountDevicesRoutes(dr, cfg.Pool, nonces, cfg.Signer, cfg.Limiter)
 		})
 	}
 
@@ -69,6 +77,18 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			rr.Get("/keys", listKeysHandler(cfg.Keys))
 			rr.Post("/keys/{id}/rotate", rotateKeysHandler(cfg.Keys))
 			rr.Delete("/keys/{id}", deleteKeysHandler(cfg.Keys))
+		})
+	}
+
+	// allowlist 组（Task 6）：端点表 Bearer 列——挂 auth.Middleware 之下，
+	// /api/v1/allowlist（GET 列表/POST 增/DELETE 按 sender_device_id 删）；
+	// nil 容忍与 receive 组同口径（Pool+Signer+Allowlist 齐备才挂）
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Allowlist != nil {
+		r.Route("/api/v1/allowlist", func(ar chi.Router) {
+			ar.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			ar.Get("/", listAllowlistHandler(cfg.Allowlist))
+			ar.Post("/", addAllowlistHandler(cfg.Allowlist))
+			ar.Delete("/{sender_device_id}", removeAllowlistHandler(cfg.Allowlist))
 		})
 	}
 
