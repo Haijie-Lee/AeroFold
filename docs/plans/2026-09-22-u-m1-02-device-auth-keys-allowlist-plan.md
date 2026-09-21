@@ -77,6 +77,12 @@
 | `DeviceFailLimit=5/60s→Lock=900s`、`IPLimit=20/60s`、`ReceiverLimit=10/60s`、`BackoffSteps=[0,2,5,15,60]s` | 契约 :63-67 |  |
 | base32 编码规则 | MSB-first，零位填充至 chars×5；Decode 严格——尾部填充位非零 = 非规范码报错；往返不变量 `Decode(Encode(b,n))==b` 当 `len(b)*8<=n*5` 且尾部填充位为零 | 彩排 T2-3 |
 
+> **执行期裁定（2026-09-22，编排者，U-M1-02 Task 5 实现期生效；与下文冲突处以下列为准）**
+> - **R-STATE-GRACE**：rotated 密钥（grace_expires_at 非空）宽限滑出后派生态 = `revoked`，不回落 active。State() 优先级细化：revoked_at → used_at → expired → grace（`now <= grace_expires_at`）/ 窗口已过 → `revoked`；槽位计数 SQL 同步补 `(grace_expires_at IS NULL OR grace_expires_at >= $now)`，使口径与本表「FixedKeyMaxSlots=5（active+grace 计数；used/revoked/expired 不占位）」一致。理由：State 直译 × NeverExpires 产生旧密钥复活（rotate 失去意义、永久占槽），与 FR-3.13 降级裁定语义冲突。
+> - **R-KEYS-ROUTES-4**：keys HTTP 路由 = 端点表 4 行（POST/GET/rotate/DELETE）；Task 5 步骤②「五端点」系笔误，GC1 契约矩阵优先。
+> - **R-ROTATE-SLOT-EXEMPT**：Rotate 不做槽位校验（轮换=替换语义：immediate 净 0 占位；grace 短暂 +1、120s 后随 R-STATE-GRACE 归还）；FixedKeyMaxSlots 防的是 Create 侧累积。
+> - **R-RATELIMIT-SURFACE**：Check 命中 lockouts 行 → retryAfter=until-now（device 维主路径）；无 lockouts 行但窗口计数超限（IP/receiver 维主路径）→ retryAfter=BackoffSteps[min(n,4)]（BackoffSteps 唯一外露点）。Record 的「超限 → lockouts INSERT」仅 device 维执行（Lock=900s 为唯一定义时长的维；IP/receiver 不落 lockouts 行）。第 5 次失败请求本身响应 401，锁自下一请求起经 Check 生效（与测试链「5 次错签 → 第 6 次 429」一致）。
+
 ### 内部包签名（合法 Go；各任务 Interfaces 与此逐字一致）
 
 ```go
