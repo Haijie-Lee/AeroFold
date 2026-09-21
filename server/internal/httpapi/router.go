@@ -10,6 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 )
 
 // Config 携带路由装配所需注入项。
@@ -29,6 +31,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 	// /healthz 为容器探针端点，不进 API 契约（契约豁免表里的是 /api/v1/health）。
 	r.Get("/healthz", livenessHandler)
 	// NFR-5.2：Prometheus 指标暴露（T2 接入 obs.MetricsHandler 挂载 /metrics）。
+	r.Mount("/metrics", obs.MetricsHandler())
 
 	return r, nil
 }
