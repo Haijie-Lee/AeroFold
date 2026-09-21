@@ -1,0 +1,34 @@
+// Package httpapi 装配服务端 HTTP 路由。
+//
+// 业务挂载位（后续单元追加，本单元零业务逻辑）：
+// /api/v1/devices（U-M1-02）、/api/v1/pair（U-M1-03）、/api/v1/sessions（U-M1-03）、
+// /api/v1/tus（U-M1-05）、/api/v1/diag（U-M1-05）、candidates 交换（U-M1-04）。
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+// Config 携带路由装配所需注入项。
+type Config struct {
+	// Version 注入 /api/v1/health 响应（FR-1.4 服务端版本展示）。
+	Version string
+}
+
+func NewRouter(cfg Config) (http.Handler, error) {
+	r := chi.NewRouter()
+
+	r.Use(middleware.RequestID) // 契约 §2.1 request_id 来源
+	r.Use(middleware.RealIP)
+
+	// 契约 §3.1：GET /api/v1/health 免鉴权（契约 :23 豁免表）。
+	r.Get("/api/v1/health", healthHandler(cfg.Version))
+	// /healthz 为容器探针端点，不进 API 契约（契约豁免表里的是 /api/v1/health）。
+	r.Get("/healthz", livenessHandler)
+	// NFR-5.2：Prometheus 指标暴露（T2 接入 obs.MetricsHandler 挂载 /metrics）。
+
+	return r, nil
+}
