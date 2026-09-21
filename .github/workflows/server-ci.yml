@@ -1,0 +1,51 @@
+name: server-ci
+
+on:
+  push:
+    branches: [main]
+    paths: [server/**, .github/workflows/server-ci.yml]
+  pull_request:
+    paths: [server/**, .github/workflows/server-ci.yml]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server # 仓库子目录工程：go/lint 全部在 server/ 下执行
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: server/go.sum
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          working-directory: server
+      - name: gofmt
+        run: gofmt -l . | tee /tmp/gofmt.out && test ! -s /tmp/gofmt.out
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./... -count=1
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: compose up --wait
+        run: docker compose -f server/compose.yaml up -d --wait --wait-timeout 120
+      - name: health / metrics assertions（U-M1-01 门证据实录来源）
+        run: |
+          set -e
+          C="curl -sf --retry 10 --retry-delay 2 --retry-connrefused --retry-all-errors"
+          $C http://localhost:8080/api/v1/health | tee /tmp/health.json
+          grep -q '"version"' /tmp/health.json
+          grep -q '"capabilities"' /tmp/health.json
+          $C http://localhost:8080/healthz
+          $C http://localhost:8080/metrics | grep -q '^go_goroutines'
+          $C -k https://localhost/api/v1/health | grep -q '"version"'
+      - name: compose down
+        if: always()
+        run: docker compose -f server/compose.yaml down -v
