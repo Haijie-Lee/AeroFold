@@ -8,7 +8,7 @@
 
 | 路径 | 内容 | 来源 |
 |---|---|---|
-| `docs/` | 需求规格与技术架构（SRS **v0.8**：C1–C16 / Q1–Q20，Q10/Q18/Q19 已冻结）+ 可视化报告 HTML + 报告生成脚本 | 会话目录 `2026-09-20-19-14-14` |
+| `docs/` | 需求规格与技术架构（SRS **v0.9**：C1–C23 / Q1–Q20 全部已确认）+ 可视化报告 HTML（与 SRS 同版）+ 报告生成脚本 | 会话目录 `2026-09-20-19-14-14` |
 | `poc/` | 技术栈与 P2P 引擎 PoC 源码 + 三组实测基准数据 | `/tmp/u04-poc`（已排除 `target/` 与 512MB 测试文件） |
 | `acceptance/` | 验收基座：36 条 AC 注册表 + 36 个骨架脚本 + `run_all.py` runner | `campaign-suite/campaign/acceptance/` |
 | `.campaign/` | campaign 插件状态层：`evidence/m0/`（M0 交付证据）、`program/`（DAG + 账本 + 单元简报/结果）、`review-logs/`、`graph/`、`ingest/` | `campaign-suite/.campaign/`；**本地状态层，不入 git**（2026-09-22 起），克隆后不出现 |
