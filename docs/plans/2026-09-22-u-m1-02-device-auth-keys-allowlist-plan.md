@@ -2,6 +2,7 @@
 
 > 单元：aerofold-m1 / U-M1-02。brief：`.campaign/program/U-M1-02-brief.md`。
 > 引擎：caliber:coding-forge（代码主导 + git）。执行者按本 plan 逐字执行；歧义即停（NEEDS_CONTEXT）。
+> 过程日志：**启用**（<ws>/process-log.md；2026-09-22 用户全权委托通宵执行，黑匣子价值升高——声明启用）。
 > 选材出处：SRS §6.1.1–6.1.3（:1673-1741）、§6.4 表结构（:1856-1892）、FR-2/FR-3（:213-237）、限流（:1727-1731）；
 > API 契约 v1.0（§1/§2.2 全 16 码/§2.3 限流/§3.2-3.4）；挑战者对照表（2026-09-22，JWT/Argon2id/全 PG 双轨收敛 + F1-F8 失败形状）；
 > 实测版本（2026-09-22，go 1.27.1）：pgx/v5 v5.11.0、goose/v3 v3.28.0、go-redis 不引入、chi/v5 v5.3.2、jwt/v5 与 x/crypto 版本执行时 `go get` 后回填本行。
@@ -52,6 +53,7 @@
 | `crockfordAlphabet` | `"0123456789ABCDEFGHJKMNPQRSTVWXYZ"` | RFC Crockford；SRS :1678 |
 | `FixedKeyChars=26 / FixedKeyEntropyBits=128` | 26 字符 | SRS :1677-1678 |
 | `TempKeyChars=8 / TempKeyEntropyBits=40` | 8 字符 | SRS :1701 |
+| 展示分组 | 全随机字符按 4 字符连字符分组（`XXXX-XXXX-…`），**不采用** SRS :1678 的 `AF-XXXX-…` 分组串 | **程序注记 S1（2026-09-22 自审发现）**：SRS 该分组串仅 20 槽，与自身「26 字符」矛盾；且若 `AF` 为固定前缀则熵仅 120/30 bit，违反 ≥128/40 bit 硬约束——裁定熵优先、AF 系示例巧合非固定前缀；SRS 修正随 REVISION 汇总 |
 | `Argon2Memory=64*1024*1024 / Argon2Time=3 / Argon2Threads=4` | 64 MiB/3/4 | SRS :1679 |
 | `TempKeyTTLDefault=600s / TempKeyTTLMin=60s / TempKeyTTLMax=3600s` | 契约 :104 |  |
 | `GracePeriod=120s` | FR-3.6a |  |
@@ -181,34 +183,34 @@ CREATE TABLE key_audit_log (
 
 ## 任务块（TDD；每任务验证通过后立即 commit）
 
-### T1 数据层与部署基线
+### Task 1 — 数据层与部署基线
 `画像: 性质=配置; 难度=集成; 领域词=[goose 迁移, pgxpool, compose, PostgreSQL]`
 - 步骤：① `go get` jwt/v5 与 x/crypto，**回填 plan 头部版本行**；② `server/internal/store`：NewPool + Close + goose embed 迁移（`server/migrations/0001_init.sql` = 上 DDL）；③ main.go 接线：`DATABASE_URL` env → NewPool → 迁移启动执行 → 失败退出；新增 env `AEROFOLD_AUTH_PRIVKEY`、`AEROFOLD_KEY_PEPPER`（透传，T3/T2 消费）；④ compose：server 增 `depends_on: postgres/redis (service_healthy)` + `environment: DATABASE_URL`；postgres 增持久卷 `pgdata:/var/lib/postgresql/data`；⑤ smoke 断言不变。
 - Interfaces Produces：store.Pool / Migrate。
 - 验证期望：`go test ./... -count=1` 全绿（store 包测试用 CI-only tag？——不：本地单测不依赖 PG，NewPool 单测只测 DSN 解析错误路径）；`docker compose -f server/compose.yaml config` 由 CI compose-smoke 承载；**新 CI job `integration`**：ubuntu 上 `docker compose up -d postgres` → `DATABASE_URL=... go test -tags=integration ./...`（T1 起建骨架，T4/T5 补集成测试）→ down。commit `feat(server): 数据层基线（goose 迁移 + pgxpool + env 接线）`。
 
-### T2 Crockford 编解码 + Argon2id 哈希（纯函数，本地全绿）
+### Task 2 — Crockford 编解码 + Argon2id 哈希（纯函数，本地全绿）
 `画像: 性质=新增; 难度=机械; 领域词=[Crockford Base32, Argon2id, 表驱动测试]`
 - 步骤：① internal/keys/codec.go + hasher.go 按矩阵实现；② 表驱动测试：Encode/Decode 全 32 字符往返、归并对（`1↔I/L`、`0↔O`、U 拒绝）、26/8 字符长度与熵位断言（26×5=130≥128、8×5=40）；Hasher：同输入两盐不同 tag、verify 正/反、编码串自含参数头逐字 `$argon2id$v=19$m=65536,t=3,p=4$`；固定向量：plaintext=`"AF7K-2M9Q"` pepper=`"0123456789abcdef0123456789abcdef"` 的完整 encoded 串**执行期首跑生成后回填测试**（规则 C：不预写未实测值）。
 - 验证期望：`go test ./internal/keys/ -count=1 -v` 全 PASS；`go test -race ./internal/keys/` 干净。commit `feat(server): Crockford 编解码与 Argon2id 哈希器`。
 
-### T3 设备注册与挑战-响应鉴权
+### Task 3 — 设备注册与挑战-响应鉴权
 `画像: 性质=新增; 难度=集成; 领域词=[Ed25519, JWT EdDSA, 挑战-响应, chi 中间件]`
 - 步骤：① internal/auth（NonceStore/Signer/Middleware 按矩阵）+ internal/httpapi 新增 devices.go 处理器（register 幂等 upsert：同公钥回原 device_id + revoked_at 清空 + 新 nonce；challenge；token：Consume nonce 原子 → ed25519.Verify(公钥, CanonicalNonce) → Signer.Issue）；② 路由挂载（router.go 挂载位注释兑现）+ Bearer 中间件套 me/keys/allowlist；③ `/devices/me` GET/PATCH/DELETE（PATCH 只接受 name/receiving_paused 字段，未知字段 VALIDATION_FAILED）；④ 集成测试（`-tags=integration`，起真实 PG）：register→challenge→token→me 全链 + 重放 nonce 第二次 401 + 伪造签名 401 + 解绑后旧 token 401 + 同公钥重注册幂等。
 - Interfaces Consumes：store.Pool；Produces：auth.* / 端点。
 - 验证期望：`go test -tags=integration ./internal/auth/ -count=1` 全 PASS；`go test -race ./...` 干净；本地无 PG 时 `go test ./...`（无 tag）保持全绿。commit `feat(server): 设备注册与挑战-响应鉴权（JWT EdDSA）`。
 
-### T4 密钥生命周期
+### Task 4 — 密钥生命周期
 `画像: 性质=新增; 难度=集成; 领域词=[密钥轮换, 宽限期, 状态派生, 条件 UPDATE]`
 - 步骤：① internal/keys Service 按矩阵（Create：temp 默认 600s、范围校验 60–3600、fixed 槽位 count≥5 → ErrSlotLimit→409 `KEY_SLOT_LIMIT_REACHED`；Rotate：同事务插新行+旧行 grace_expires_at=now()+120s / immediate→revoked_at；Revoke；VerifyPlaintext 按派生态矩阵）；② httpapi keys.go 端点（POST 201 只此次回 plaintext；rotate 路径参数）；③ 审计同事务（create/rotate/revoke/verify-fail 全落 key_audit_log）；④ 集成测试：生成→列表（**断言响应体不含 plaintext 与 key_hash**——负断言，规则 H）→rotate grace（State 旧="grace"）→immediate（"revoked"）→VerifyPlaintext 边界（`expires_at < now()` 过期；`now() <= grace_expires_at` 宽限内返回 "grace"）→ **并发双花：两 goroutine 同时 VerifyPlaintext+Consume 语义仅其一 "used"**（race 下跑）→ 第 6 把 fixed 409。
 - 验证期望：`go test -tags=integration -race ./internal/keys/ -count=1` 全 PASS；审计行数断言与操作数逐条相等。commit `feat(server): 接收密钥生命周期与槽位上限`。
 
-### T5 白名单 + 限流锁定 + 审计
+### Task 5 — 白名单 + 限流锁定 + 审计
 `画像: 性质=新增; 难度=集成; 领域词=[白名单门控, 限流窗口, 退避阶梯]`
 - 步骤：① internal/allowlist + httpapi allowlist.go（cursor 分页：`created_at,id` 游标、limit 默认 50 上限 200）；② internal/ratelimit Limiter：CheckAndRecord 写 auth_attempts + 查 60s 窗口计数 + 超限写 lockouts + 退避计算；③ 接线：challenge（IP 维 20/60s）、auth/token（device 维 5 失败/60s→锁 900s + IP 维）——**锁定命中直接 429 `RATE_LIMITED` + `details.retry_after_seconds`**；④ Allows() + audit.Logger 完成；⑤ 集成测试：白名单 CRUD + 未授权设备 Allows=false + **锁定实录链：5 次错签 → 第 6 次 429 带 retry_after_seconds → 锁内正确签名也 429 → 锁过期（UPDATE until 回拨）恢复**；窗口边界（59s 内 5 次 vs 61s 后第 6 次不锁）。
 - 验证期望：`go test -tags=integration ./internal/ratelimit/ ./internal/allowlist/ -count=1` 全 PASS。commit `feat(server): 白名单、限流锁定与审计`。
 
-### T6 全链集成实测与门证据
+### Task 6 — 全链集成实测与门证据
 `画像: 性质=操作; 难度=集成; 领域词=[compose 部署, ecs-prod, curl 实录]`
 - 步骤：① CI 全绿（test + integration + compose-smoke 三 job）；② ecs-prod（`ssh ecs-prod`）`git pull` + `docker compose -f server/compose.yaml up -d --wait`（8080 空闲已核，避开 1883/8883/5010/8083/18090）；③ curl 全链实录：register→challenge→token（错签 1 次留痕）→me→keys(fixed×5+第 6 把 409)→temp 生成→rotate→allowlist 增删→错签×5→429 实录→解绑→旧 token 401；④ 门证据 `.campaign/evidence/m1/u02-keys-allowlist.md`：上述实录 + 本地/CI 测试输出 + REVISION v1.1 登记全文 + 结论行。
 - 验证期望：CI run URL 绿；实录含逐字断言串（`"device_id"`、`KEY_SLOT_LIMIT_REACHED`、`RATE_LIMITED` 与 `retry_after_seconds`、401）。commit：无（部署实测不产码；若 compose 有修补随 `fix(server):` 提交）。
