@@ -50,31 +50,35 @@ type candKey struct {
 
 func (c Candidate) key() candKey { return candKey{c.Type, c.IP, c.Port} }
 
-// partyState 单 party 累计态（list 按上报序；seen 去重键集合；sawIPv6 为 Q7
-// firstIPv6 一次性标记——首次出现有效 ipv6 候选恰置 true 一次）。
+// partyState 单 party 累计态（list 按上报序；seen 去重键集合）。
 type partyState struct {
-	list    []Candidate
-	seen    map[candKey]bool
-	sawIPv6 bool
+	list []Candidate
+	seen map[candKey]bool
 }
 
 // Store 候选进程内存储（Q1：map + RWMutex；每 session 记两个 party id，Peer
-// 取另一 key——Store 不感知 sender/receiver 角色，由调用方传入）。
+// 取另一 key——Store 不感知 sender/receiver 角色，由调用方传入）。sawIPv6 为
+// 会话级 firstIPv6 一次性标记（Q7 口径①「首次出现有效 ipv6 候选的会话数」
+// 修订裁定 2026-09-22：per session 恰一次，双端都报不双计）。
 type Store struct {
 	mu       sync.RWMutex
 	sessions map[string]map[string]*partyState // sessionID -> partyID -> 累计态
+	sawIPv6  map[string]bool                   // sessionID -> ipv6 已首现
 }
 
 // New 建空 Store（plan §6 签名逐字）。
 func New() *Store {
-	return &Store{sessions: make(map[string]map[string]*partyState)}
+	return &Store{
+		sessions: make(map[string]map[string]*partyState),
+		sawIPv6:  make(map[string]bool),
+	}
 }
 
 // Add 累计落一批候选（Trickle 批）：批内与跨批按 candKey 去重保留首条，返回
-// 新增条数；该 party 本 session 首次新增 type=ipv6 条目时 firstIPv6 恰 true
-// 一次（Q7 口径①触发源，handler 据此 CountIPv6CandidateSession）。累计超限
-// （已有 + 本批新键 > MaxCandidatesPerParty）→ ErrTooMany 整批拒绝零副作用
-// （R-I3 同源纪律：拒绝路径不落半批）。前置=批已过 shape 校验与 Filter。
+// 新增条数；该 session 任一 party 首次新增 type=ipv6 条目时 firstIPv6 恰 true
+// 一次（Q7 口径①会话级——双端都报不双计，handler 据此 CountIPv6CandidateSession）。
+// 累计超限（已有 + 本批新键 > MaxCandidatesPerParty）→ ErrTooMany 整批拒绝零
+// 副作用（R-I3 同源纪律：拒绝路径不落半批）。前置=批已过 shape 校验与 Filter。
 func (s *Store) Add(sessionID, partyID string, batch []Candidate) (added int, firstIPv6 bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,10 +126,17 @@ func (s *Store) Add(sessionID, partyID string, batch []Candidate) (added int, fi
 	ps.list = append(ps.list, fresh...)
 	for _, c := range fresh {
 		ps.seen[c.key()] = true
-		// 一次性标记须先查后置：后续 ipv6 新键不得重复触发（Q7 per session 恰一次）
-		if c.Type == TypeIPv6 && !ps.sawIPv6 {
-			ps.sawIPv6 = true
-			firstIPv6 = true
+	}
+	// 会话级一次性标记先查后置：任一 party 先报均只触发一次（检查 fresh 而非
+	// batch——重报的重复 ipv6 条目首存时标记必已置位，二者可观测行为等价）；
+	// 位于上限判定之后，ErrTooMany 拒绝路径不触发标记（零副作用）
+	if !s.sawIPv6[sessionID] {
+		for _, c := range fresh {
+			if c.Type == TypeIPv6 {
+				s.sawIPv6[sessionID] = true
+				firstIPv6 = true
+				break
+			}
 		}
 	}
 	return len(fresh), firstIPv6, nil
@@ -148,9 +159,11 @@ func (s *Store) Peer(sessionID, partyID string) []Candidate {
 }
 
 // Drop 清除该 session 全部候选数据（终态清理，§7 时序 5，Task 4 sweeper 接
-// 线）。delete 对不存在的键为 no-op，天然幂等。
+// 线）。delete 对不存在的键为 no-op，天然幂等；firstIPv6 标记随 session 一并
+// 清理（Drop 后同 session id 复用语义全新）。
 func (s *Store) Drop(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, sessionID)
+	delete(s.sawIPv6, sessionID)
 }

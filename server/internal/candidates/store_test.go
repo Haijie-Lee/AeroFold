@@ -84,30 +84,34 @@ func TestStoreDedupKeepsFirst(t *testing.T) {
 	}
 }
 
-// TestStoreFirstIPv6Once firstIPv6 一次性标记：该 party 本 session 首次出现
-// type=ipv6 新键时恰 true 一次；重复 ipv6 上报与后续 ipv6 新键均 false；按
-// (session, party) 隔离。
+// TestStoreFirstIPv6Once 会话级一次性标记（Q7 口径①修订裁定 2026-09-22：口径①
+// = 首次出现有效 ipv6 候选的会话数，per session 恰一次）：任一 party 首报 ipv6
+// 触发恰一次，同 session 对端后报不双计；session 间隔离；Drop 重置。
 func TestStoreFirstIPv6Once(t *testing.T) {
 	s := New()
 	if _, fv, err := s.Add("s", "a", []Candidate{{Type: TypeLAN, IP: "192.168.1.1", Port: 1}}); err != nil || fv {
 		t.Fatalf("纯 v4 批 fv = %v, want false（err=%v）", fv, err)
 	}
 	if _, fv, err := s.Add("s", "a", []Candidate{{Type: TypeIPv6, IP: "2606:4700::1111", Port: 1}}); err != nil || !fv {
-		t.Fatalf("首个 ipv6 fv = %v, want true（err=%v）", fv, err)
+		t.Fatalf("session 首个 ipv6 fv = %v, want true（err=%v）", fv, err)
 	}
 	if _, fv, err := s.Add("s", "a", []Candidate{{Type: TypeIPv6, IP: "2606:4700::2222", Port: 1}}); err != nil || fv {
-		t.Fatalf("第二个 ipv6 新键 fv = %v, want false（一次性）", fv)
+		t.Fatalf("同 party 第二个 ipv6 新键 fv = %v, want false（一次性）", fv)
 	}
 	// 同键重报（含 ipv6）不改标记
 	if added, fv, err := s.Add("s", "a", []Candidate{{Type: TypeIPv6, IP: "2606:4700::1111", Port: 1}}); err != nil || added != 0 || fv {
 		t.Fatalf("ipv6 同键重报 = (%d, %v, %v), want (0, false, nil)", added, fv, err)
 	}
-	// party 隔离：b 的首次 ipv6 仍 true；session 隔离同理
-	if _, fv, err := s.Add("s", "b", []Candidate{{Type: TypeIPv6, IP: "2408:8207::1", Port: 1}}); err != nil || !fv {
-		t.Fatalf("b party 首个 ipv6 fv = %v, want true", fv)
+	// 会话级语义核心：同 session 对端 b 的本 party 首个 ipv6 不再触发（双端都报不双计）
+	if _, fv, err := s.Add("s", "b", []Candidate{{Type: TypeIPv6, IP: "2408:8207::1", Port: 1}}); err != nil || fv {
+		t.Fatalf("对端 b 首个 ipv6 fv = %v, want false（会话级恰一次）", fv)
 	}
-	if _, fv, err := s.Add("s2", "a", []Candidate{{Type: TypeIPv6, IP: "2408:8207::2", Port: 1}}); err != nil || !fv {
+	// session 隔离：新 session 首个 ipv6 恰 true，其对端后报不触发
+	if _, fv, err := s.Add("s2", "b", []Candidate{{Type: TypeIPv6, IP: "2408:8207::2", Port: 1}}); err != nil || !fv {
 		t.Fatalf("s2 session 首个 ipv6 fv = %v, want true", fv)
+	}
+	if _, fv, err := s.Add("s2", "a", []Candidate{{Type: TypeIPv6, IP: "2408:8207::3", Port: 1}}); err != nil || fv {
+		t.Fatalf("s2 对端 a 后报 ipv6 fv = %v, want false（会话级恰一次）", fv)
 	}
 }
 
