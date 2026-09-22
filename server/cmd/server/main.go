@@ -148,6 +148,11 @@ func main() {
 		Presence: presenceSvc,
 		Hub:      hub,
 		Limiter:  limiter,
+		// Candidates 注入（U-M1-04 Task 4 审查 High 修复 2026-09-22）：缺此行则
+		// sweepOnce→dropTerminalCandidates 因 nil 容忍直接 return——§7 时序 5 的
+		// 生产终态清理整条链成死代码，终态会话候选缓存永不清理（GET 脏列表 +
+		// 无界累积）。须与 :157 router Config 同源同一实例
+		Candidates: candStore,
 	}, wsClock)
 
 	mux, err := httpapi.NewRouter(httpapi.Config{
