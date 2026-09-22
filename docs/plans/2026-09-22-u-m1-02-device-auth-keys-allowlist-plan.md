@@ -318,7 +318,7 @@ CREATE TABLE key_audit_log (
 
 | 风险 | 触发条件 | 爆炸半径 | 可逆性 | 处置 |
 |---|---|---|---|---|
-| Argon2id 64 MiB × 并发 verify 内存放大 | 高并发校验 | OOM（CI runner 7G） | 可逆 | verify 路径信号量 `MaxConcurrentVerify=4` |
+| Argon2id 64 MiB × 并发 verify 内存放大 | 高并发校验 | OOM（CI runner 7G） | 可逆 | verify 路径信号量 `MaxConcurrentVerify=4`。**终审执行期裁定（2026-09-22）：本期未实现（无裁定即丢弃 = 缺陷，终审抓出）；强制触发器 = U-M1-03 将 VerifyPlaintext/Consume 接入 HTTP /pair 之前必须实现（derive 路径 buffered chan 信号量 ~10 行），U-M1-06 公网暴露前复核** |
 | goose v3 API 摩擦 | Task 1 | 延期 | 可逆 | 兜底：手写 forward-only runner + ledger Ruling |
 | XFF 伪造（8080 直连场景） | 恶意直连 dev/测试端口 | 限流主体污染 | 可逆 | 生产仅经 Caddy 暴露（8080 发布仅 dev——U-M1-06 部署时移除）；风险留痕 |
 | REVISION 漂移 | M1 后期 | 对账返工 | 可逆 | REVISION 全文进门证据；物理回写 M1 收口 |
