@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
@@ -702,48 +703,89 @@ func TestIPv6CountersOnceEach(t *testing.T) {
 	}
 }
 
-// TestCandidatesClearedAfterDrop 终态空列表（R-C3 一致面）：expired 后 GET
-// candidates 返回 {"candidates":[]}。Drop 的 sweeper 接线归 Task 4（§7 时序 5）——
-// 此处直调 Store.Drop 等价模拟终态清理，只钉 GET/Peer 语义。
+// TestCandidatesClearedAfterDrop 终态空列表（R-C3 一致面）× sweeper 真接线（§7
+// 时序 5；U-M1-04 Task 4 ③ 改造：原「直调 fx.cands.Drop 等价模拟」升级为真
+// StartSweeper 推进触发——空列表来自 sweepOnce 调用的 Drop，非测试直调）。三桶
+// 各一直建会话（created_at/last_activity_at 锚定 fc.base——HTTP 建会话用真实时钟，
+// 锚进 fakeClock 需脆弱的 setup 时长假设，TestSweeperExpiresPendingPushesTimeout
+// 同判例）；候选直注双 party 的真实 Store 实例（pending 态 HTTP POST candidates 本
+// 就 409——Q5 门槛；本用例验证的是 Drop 接线而非上报链路，直注不损失待验语义）。
+// 全程不连任何 WS：离线判定定时器随连接建立（ws.go），无连接即无 peer_offline
+// 干扰，transferring 会话可安全等 IdleExpired/Abandoned 桶。
 func TestCandidatesClearedAfterDrop(t *testing.T) {
 	fx := newSessFixture(t)
 	sender := fx.register("drop-sender")
 	receiver := fx.register("drop-receiver")
-	plain, _ := fx.sessCreateKey(receiver)
-	fx.sessConnect(receiver)
+	svc := &session.Service{DB: fx.pool}
+	_, keyID := fx.sessCreateKey(receiver) // key_id 列 REFERENCES receive_keys——直建会话须真密钥行
+	sessAt := func(state string) string {
+		t.Helper()
+		rec, err := svc.Create(context.Background(), sender.id, receiver.id, keyID, "temp", state, 10, fx.base)
+		if err != nil {
+			t.Fatalf("Create(%s): %v", state, err)
+		}
+		return rec.ID
+	}
+	confirm := sessAt(session.StatePending)    // 桶① pending→expired（created_at 锚 base）
+	idle := sessAt(session.StateAccepted)      // 桶② transferring→expired
+	abandoned := sessAt(session.StateAccepted) // 桶③ paused→abandoned
+	untouched := sessAt(session.StatePending)  // 结果集外哨兵：即迁 rejected——不满足任何桶谓词
+	sessTransition(t, fx, untouched, session.StatePending, session.StateRejected)
+	for _, sid := range []string{idle, abandoned} {
+		sessTransition(t, fx, sid, session.StateAccepted, session.StateConnecting)
+		sessTransition(t, fx, sid, session.StateConnecting, session.StateTransferring)
+	}
+	sessTransition(t, fx, abandoned, session.StateTransferring, session.StatePaused)
+	for _, sid := range []string{confirm, idle, abandoned, untouched} {
+		for _, party := range []string{sender.id, receiver.id} {
+			if _, _, err := fx.cands.Add(sid, party, []candidates.Candidate{
+				{Type: candidates.TypeLAN, IP: "192.168.40.1", Port: 1, Priority: 1},
+			}); err != nil {
+				t.Fatalf("Add %s/%s: %v", sid, party, err)
+			}
+		}
+	}
+	StartSweeper(context.Background(), sessionDeps{Pool: fx.pool, Sessions: svc, Hub: fx.hub, Candidates: fx.cands}, fx.fc)
 
-	sid := sessAcceptPair(t, fx, sender, receiver, plain)
-	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
-		map[string]any{"candidates": []any{candEntry("lan", "192.168.40.1", 1, 1)}})
-	if code != http.StatusOK {
-		t.Fatalf("post candidates = %d (%s)", code, raw)
-	}
-	code, raw = fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sid+"/candidates", receiver.token, nil)
-	if code != http.StatusOK {
-		t.Fatalf("get before drop = %d (%s)", code, raw)
-	}
-	if m := sessDecode(t, raw); len(m) != 1 {
-		t.Fatalf("get body = %v, want exactly {candidates:[...]}", m)
-	}
-	// expired：connecting→transferring→expired 为既有边（直调迁移，sweeper 同桶
-	// 谓词）。首级 accepted→connecting 已由上面的 POST candidates 完成（F3，审查门
-	// 2026-09-22：重走该级必 ErrConflict）
-	sessTransition(t, fx, sid, session.StateConnecting, session.StateTransferring)
-	sessTransition(t, fx, sid, session.StateTransferring, session.StateExpired)
-	fx.cands.Drop(sid) // Task 4 接线前的等价模拟（§7 时序 5）
+	// 单次 Advance 覆盖三桶严格大于边界（last_activity/created_at 均 = base，15s
+	// tick 网格）：confirm 首中 base+135s、idle base+1815s、abandoned base+7d+15s
+	// ——终点取 7d+IdleTimeout+45s 富余覆盖全部
+	fx.fc.Advance(session.AbandonedRetention + session.IdleTimeout + 45*time.Second)
 
-	code, raw = fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sid+"/candidates", receiver.token, nil)
+	// DB：三桶各迁移到位（迁移与 Drop 同在 sweepOnce 一轮——空列表确由 sweeper 触发）
+	for _, tc := range []struct{ sid, want string }{
+		{confirm, "expired"}, {idle, "expired"}, {abandoned, "abandoned"},
+	} {
+		if state, _ := fx.sessState(t, tc.sid); state != tc.want {
+			t.Fatalf("state(%s) = %q, want %s（sweeper 迁移到位）", tc.sid, state, tc.want)
+		}
+	}
+	// 三桶终态 GET → 200 {"candidates":[]}：恰一键、非 nil 空数组（序列化 []）
+	for _, sid := range []string{confirm, idle, abandoned} {
+		code, raw := fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sid+"/candidates", receiver.token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("get after sweep(%s) = %d (%s)", sid, code, raw)
+		}
+		if m := sessDecode(t, raw); len(m) != 1 {
+			t.Fatalf("get body(%s) = %v, want exactly {candidates:[]}", sid, m)
+		}
+		var resp candidatesResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("get body(%s): %v", sid, err)
+		}
+		if resp.Candidates == nil || len(resp.Candidates) != 0 {
+			t.Fatalf("candidates(%s) = %v, want 非 nil 空数组（sweeper Drop 生效）", sid, resp.Candidates)
+		}
+	}
+	// 结果集外哨兵：候选原样保留——空列表来自 per-session Drop，非全局清空
+	code, raw := fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+untouched+"/candidates", receiver.token, nil)
 	if code != http.StatusOK {
-		t.Fatalf("get after drop = %d (%s)", code, raw)
+		t.Fatalf("get untouched = %d (%s)", code, raw)
 	}
-	if m := sessDecode(t, raw); len(m) != 1 {
-		t.Fatalf("get body = %v, want exactly {candidates:[]}", m)
+	var keep candidatesResponse
+	if err := json.Unmarshal(raw, &keep); err != nil {
+		t.Fatalf("get untouched body: %v", err)
 	}
-	var resp candidatesResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		t.Fatalf("get body: %v", err)
-	}
-	if resp.Candidates == nil || len(resp.Candidates) != 0 {
-		t.Fatalf("candidates = %v, want 非 nil 空数组（序列化 []）", resp.Candidates)
-	}
+	expectCandidates(t, keep.Candidates,
+		candidates.Candidate{Type: candidates.TypeLAN, IP: "192.168.40.1", Port: 1, Priority: 1})
 }

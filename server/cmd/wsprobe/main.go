@@ -2,6 +2,9 @@
 // challenge → 本地签名 → ws.Dial → 首帧鉴权全链后旁听入站帧并按需发心跳，
 // 为 45 s 离线判定等实录提供 grep 友好的 stdout 纯文本（每事件一行、
 // RFC3339Nano UTC 打点）；错误走 stderr 并以非零码退出。
+// U-M1-04 Task 4 ② 扩展：-post-candidates/-post-path/-post-resume 在鉴权首帧
+// 完成后经 REST 一次性上报实录数据（Bearer token 经 -token 传入，用法见
+// postReports 注释）——仍非生产路径。
 // 设备须由外部脚本预先注册——本工具不做注册（brief 步骤①）。
 package main
 
@@ -14,6 +17,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -38,10 +42,22 @@ func main() {
 	sendOnline := flag.Bool("send-online", false, "鉴权成功后立即发一帧 device.online")
 	insecureTLS := flag.Bool("insecure-tls", false, "wss 自签证书跳过校验（ECS Caddy localhost）")
 	heartbeatSecs := flag.Int("heartbeat-secs", 15, "心跳间隔秒（与服务端 HeartbeatInterval 同值）")
+	// —— U-M1-04 Task 4 ② 一次性 REST 上报（实录用）：三 flag 可组合，鉴权首帧
+	// 完成后按 candidates→path→resume-state 固定序各调一次 ——
+	sessionID := flag.String("session", "", "目标会话 id（-post-* 任一启用时必填）")
+	token := flag.String("token", "", "Bearer JWT（REST 上报用；nonce 被 WS 首帧 Consume，须经外部脚本先换 token，见 postReports 注释）")
+	postCandidates := flag.String("post-candidates", "", "候选 JSON 批（数组→包成 {\"candidates\":…}；对象→整请求体透传，可携 ipv6_enabled）")
+	postPath := flag.String("post-path", "", "path_type 上报（lan|ipv4_punch|tcp_punch|ipv6|relay）")
+	measuredMbps := flag.Float64("measured-mbps", -1, "随 -post-path 上报的实测 Mbps（<0 = 不上报）")
+	selectedReason := flag.String("selected-reason", "", "随 -post-path 上报的择路原因（空串 = 不上报）")
+	postResume := flag.String("post-resume", "", "resume-state 载荷 JSON（file_id/contiguous_offset/bitmap_ranges/verified_ok）")
 	flag.Parse()
 
 	if *url == "" || *seedB64 == "" || *device == "" {
 		fatal("flags -url / -seed / -device 均必填")
+	}
+	if (*postCandidates != "" || *postPath != "" || *postResume != "") && (*sessionID == "" || *token == "") {
+		fatal("-post-candidates/-post-path/-post-resume 任一启用时 -session 与 -token 均必填")
 	}
 	seed, err := base64.StdEncoding.DecodeString(*seedB64)
 	if err != nil || len(seed) != ed25519.SeedSize {
@@ -100,6 +116,12 @@ func main() {
 		go heartbeat(ctx, write, *heartbeatSecs)
 	}
 
+	// 一次性 REST 上报（U-M1-04 Task 4 ②）：鉴权首帧完成后、读循环启动前顺序
+	// 执行（brief ② 时序锚点）；任一步失败在 postReports 内 fatal 非零退出
+	if *postCandidates != "" || *postPath != "" || *postResume != "" {
+		postReports(*api, *sessionID, *token, *postCandidates, *postPath, *measuredMbps, *selectedReason, *postResume)
+	}
+
 	// 读循环用独立 context：listen 到期先走优雅关闭（库 close 握手让 Read 以
 	// close status 收尾），再取消读——保证 closed 行抓到真实 close code
 	readCtx, readCancel := context.WithCancel(context.Background())
@@ -129,6 +151,108 @@ func main() {
 		defer ccancel()
 		_ = conn.Close(cctx) // 优雅关闭；库幂等，服务端已关时为 no-op
 		<-readDone
+	}
+}
+
+// candidatesRequestBody 把 -post-candidates 值归一为请求体：JSON 数组 = 候选批，
+// 包成 {"candidates":[...]}（§4 端点表形状）；JSON 对象 = 整请求体透传（支持
+// ipv6_enabled 等 Q11 可选键——Task 5 实录链的 v6off 批由此上报）。
+func candidatesRequestBody(v string) (any, error) {
+	var raw any
+	if err := json.Unmarshal([]byte(v), &raw); err != nil {
+		return nil, err
+	}
+	if arr, ok := raw.([]any); ok {
+		return map[string]any{"candidates": arr}, nil
+	}
+	return raw, nil
+}
+
+// pathRequestBody 组 POST path 请求体：measured_mbps（<0 不上报）与
+// selected_reason（空串不上报）缺省时键不出现于 JSON（map 形态天然省略）。
+func pathRequestBody(pathType string, mbps float64, reason string) map[string]any {
+	body := map[string]any{"path_type": pathType}
+	if mbps >= 0 {
+		body["measured_mbps"] = mbps
+	}
+	if reason != "" {
+		body["selected_reason"] = reason
+	}
+	return body
+}
+
+// resumePayload -post-resume 载荷（:2136 四键逐字；类型镜像 httpapi.resumeStateEvent）。
+type resumePayload struct {
+	FileID           string      `json:"file_id"`
+	ContiguousOffset int64       `json:"contiguous_offset"`
+	BitmapRanges     [][2]uint64 `json:"bitmap_ranges"`
+	VerifiedOK       bool        `json:"verified_ok"`
+}
+
+// resumeRequestBody 校验并归一 -post-resume 值：须解出 :2136 四键载荷且 file_id
+// 非空——服务端纯转发语义不查表（M1），最常见缺键在工具侧先拦（错误前移）。
+func resumeRequestBody(v string) (resumePayload, error) {
+	var p resumePayload
+	if err := json.Unmarshal([]byte(v), &p); err != nil {
+		return resumePayload{}, err
+	}
+	if p.FileID == "" {
+		return resumePayload{}, fmt.Errorf("file_id 缺失/为空")
+	}
+	return p, nil
+}
+
+// postReports 鉴权首帧完成后的一次性 REST 上报（U-M1-04 Task 4 ②，实录用——
+// 仍非生产路径）：candidates → path → resume-state 固定序（brief 步骤①②③，
+// 三 flag 可任意组合），任一步失败 fatal 非零退出（stdout 实录流不被污染）。
+// Bearer token 须经 -token 传入：WS 首帧鉴权会 Consume nonce（httpapi ws.go——
+// nonce 单次使用），本工具的 challenge+签名串不能复用换 token，故由外部脚本
+// 先行「POST /api/v1/devices/auth/challenge → 本地签名 → POST
+// /api/v1/devices/auth/token」取 JWT 再传入（最小改动裁定，brief ②）；HTTP
+// 调用复用 fetchChallenge 的 10s 超时口径。
+func postReports(api, sessID, token, candJSON, pathType string, mbps float64, reason, resumeJSON string) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	post := func(name, path string, body any) {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			fatal("marshal %s body: %v", name, err)
+		}
+		req, err := http.NewRequest(http.MethodPost, api+"/api/v1/sessions/"+sessID+path, bytes.NewReader(buf))
+		if err != nil {
+			fatal("build %s request: %v", name, err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			fatal("post %s: %v", name, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			fatal("post %s: read response: %v", name, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			fatal("post %s: status=%d body=%s", name, resp.StatusCode, bytes.TrimSpace(raw))
+		}
+		out("post %s ok resp=%s", name, bytes.TrimSpace(raw))
+	}
+	if candJSON != "" {
+		body, err := candidatesRequestBody(candJSON)
+		if err != nil {
+			fatal("-post-candidates 需为合法 JSON: %v", err)
+		}
+		post("candidates", "/candidates", body)
+	}
+	if pathType != "" {
+		post("path", "/path", pathRequestBody(pathType, mbps, reason))
+	}
+	if resumeJSON != "" {
+		body, err := resumeRequestBody(resumeJSON)
+		if err != nil {
+			fatal("-post-resume 需为 resume-state 载荷 JSON（file_id/contiguous_offset/bitmap_ranges/verified_ok）: %v", err)
+		}
+		post("resume-state", "/resume-state", body)
 	}
 }
 

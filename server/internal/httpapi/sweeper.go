@@ -37,14 +37,22 @@ func StartSweeper(ctx context.Context, d sessionDeps, clock ws.Clock) {
 	clock.AfterFunc(session.SweepInterval, sweep)
 }
 
-// sweepOnce 单轮清扫 + ConfirmExpired 桶的 pair.timeout 双端推送。清扫错误只记日志
-// 不上抛——sweeper 是伴生循环，单轮失败（DB 抖动）不得终止后续轮次。
+// sweepOnce 单轮清扫 + ConfirmExpired 桶的 pair.timeout 双端推送 + 三桶终态会话
+// 的候选缓存清理（§7 时序 5，U-M1-04 Task 4 接线）。清扫错误只记日志不上抛——
+// sweeper 是伴生循环，单轮失败（DB 抖动）不得终止后续轮次。
 func sweepOnce(ctx context.Context, d sessionDeps, now time.Time) {
 	res, err := d.Sessions.Sweep(ctx, now)
 	if err != nil {
 		slog.Error("session sweep failed", "err", err)
 		return
 	}
+	// §7 时序 5（U-M1-04 Task 4）：三桶终态迁移会话逐一 Drop 候选缓存——候选是
+	// 瞬态转发数据（Q1），会话入终态后 GET 全状态可拉语义下恒返回空列表（R-C3
+	// 一致面）。Drop 无错误返回（plan §6 签名：幂等 delete，brief「错误仅日志不
+	// 中断清扫」由签名结构性满足）；置于 ConfirmExpired 早退之前，三桶全覆盖且不
+	// 受推送路径失败影响。Candidates nil 容忍（单测环境 StartSweeper 不带该字段，
+	// 同 sessionDeps.Files 判例）。
+	dropTerminalCandidates(d, res)
 	if len(res.ConfirmExpired) == 0 {
 		return
 	}
@@ -73,5 +81,19 @@ func sweepOnce(ctx context.Context, d sessionDeps, now time.Time) {
 	}
 	if err := rows.Err(); err != nil {
 		slog.Error("session sweep party iteration failed", "err", err)
+	}
+}
+
+// dropTerminalCandidates §7 时序 5 落点：Sweep 三桶结果并集逐会话 Drop。独立成
+// 函数仅为可测性（candidates.Store 真实例直注免 DB——sweeper_test.go）；调用方
+// 唯一（sweepOnce），错误面不存在（Store.Drop 无返回值，幂等 no-op 契约）。
+func dropTerminalCandidates(d sessionDeps, res session.SweepResult) {
+	if d.Candidates == nil {
+		return
+	}
+	for _, bucket := range [...][]string{res.ConfirmExpired, res.IdleExpired, res.Abandoned} {
+		for _, id := range bucket {
+			d.Candidates.Drop(id)
+		}
 	}
 }
