@@ -107,6 +107,13 @@ func TestDiagStartSubmitSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	// 直调 svc.Start（非 itStart——本测试需断言 EstBytes/EstSeconds/NeedConfirm），
+	// 行清理同链注册：LIFO 先于 itDevice 的 devices 清理，23503 不可达；失败上浮
+	t.Cleanup(func() {
+		if _, err := svc.DB.Exec(ctx, `DELETE FROM link_checks WHERE check_id = $1`, res.CheckID); err != nil {
+			t.Errorf("cleanup link_checks %s: %v", res.CheckID, err)
+		}
+	})
 	if len(res.CheckID) != 36 {
 		t.Fatalf("CheckID len = %d, want 36（UUIDv4 带连字符）", len(res.CheckID))
 	}
