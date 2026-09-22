@@ -587,14 +587,20 @@ func TestWSHeartbeatTimeout45s(t *testing.T) {
 	// 45 s 判定：T1+45 到点（W 的 T2+45 差 1 s 不触发）
 	fx.fc.Advance(presence.PresenceTTL - time.Second)
 
-	// close 1001
-	select {
-	case err := <-tErr:
-		if got := websocket.CloseStatus(err); got != ws.CloseHeartbeatTimeout {
-			t.Fatalf("target close status = %d, want %d", got, ws.CloseHeartbeatTimeout)
+	// close 1001（spinUntil 而非 select/default：服务端 WriteClose 返回 ≠ collector
+	// goroutine 已把错误送入 tErr——客户端「发出 close 回显」与「channel send」之间
+	// 无 happens-before，负载/-race 慢调度下 default 分支可达假失败，审查轮 1 修复）
+	var closeErr error
+	spinUntil(t, func() bool {
+		select {
+		case closeErr = <-tErr:
+			return true
+		default:
+			return false
 		}
-	default:
-		t.Fatal("target connection not closed by 45s judgment")
+	})
+	if got := websocket.CloseStatus(closeErr); got != ws.CloseHeartbeatTimeout {
+		t.Fatalf("target close status = %d, want %d", got, ws.CloseHeartbeatTimeout)
 	}
 	// Redis 键被删
 	if got := fx.presenceValue(t, target); got != "" {

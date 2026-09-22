@@ -226,7 +226,12 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 				slog.Error("ws presence disconnect failed", "device_id", deviceID, "err", err)
 			}
 			d.Hub.Remove(deviceID, outbound)
-			d.Hub.NotifyPresence(deviceID, false, lastSeen)
+			// 0 投递记 warn（hub 注释承诺 + 风险登记「单实例假设」行的第一观测点）；
+			// 多数设备无订阅者属常态，warn 仅作观测不告警，不含敏感值
+			if n := d.Hub.NotifyPresence(deviceID, false, lastSeen); n == 0 {
+				slog.Warn("ws presence notify delivered to 0 subscribers",
+					"event", ws.EventDevicePresence, "device_id", deviceID, "online", false)
+			}
 			_ = conn.WriteClose(cctx, ws.CloseHeartbeatTimeout, "heartbeat timeout")
 			if d.OnPeerOffline != nil {
 				d.OnPeerOffline(cctx, deviceID, lastSeen) // Task 6 注入；最后调用（brief 顺序逐字）
@@ -249,7 +254,11 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 			return
 		}
 	}
-	d.Hub.NotifyPresence(deviceID, true, now)
+	// 上线推送 0 投递记 warn（同 cleanup 处：hub 注释承诺 + 单实例假设观测点）
+	if n := d.Hub.NotifyPresence(deviceID, true, now); n == 0 {
+		slog.Warn("ws presence notify delivered to 0 subscribers",
+			"event", ws.EventDevicePresence, "device_id", deviceID, "online", true)
+	}
 
 	// 服务端心跳：每 HeartbeatInterval 一发 ping（同一注入 clock，测试可推进）；
 	// 写失败（连接已死）即清理并停止重挂——清理后偶发的重挂定时器会在死连接上
