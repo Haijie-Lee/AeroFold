@@ -110,6 +110,9 @@ func (c *Conn) SetReadLimit(n int64) {
 // SetReadDeadline 设置读兜底 deadline（零值 = 清除）；到期未读到消息时
 // ReadMessage 返回包装 context.DeadlineExceeded 的错误。主路径用
 // clock.AfterFunc（Task 3），本方法仅作兜底。恒返回 nil（不可能失败）。
+// 关键差异（U-M1-04 终审评估 #19）：仅对之后发起的 ReadMessage 入口生效——
+// deadline 在读入口合成 ctx，不打断在途阻塞读；与标准库 net.Conn 的
+// SetReadDeadline（可打断在途读）不同，勿按后者语义跨 goroutine 接线空闲超时。
 func (c *Conn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

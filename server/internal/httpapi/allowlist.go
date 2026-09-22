@@ -41,6 +41,25 @@ func validateFingerprint(s string) bool {
 	return true
 }
 
+// validDeviceIDCharset 设备号形态校验（U-M1-04 终审评估 #14 当场修复档）：
+// sender_device_id 会被拼进 DELETE /allowlist/{sender_device_id} 路由段，含 `/` 等
+// 路由段字符时「可增不可删」（chi 单段匹配永不命中，行永久残留）。契约未定字符集，
+// 取设备号生成域 [A-Za-z0-9_-]（devices.go deviceIDPrefix+base64url 恰全覆盖）。
+func validDeviceIDCharset(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // allowlistEntry 形状钉自端点表（U-M1-02 3 字段）+ A7 增量（挂起⑧兑现，REVISION v1.2
 // 提案表）：last_delivered_at 可空——无会话 → JSON null；时间出口 UTC 归一（见 handler）。
 // R-CONTRACT-9：既有 3 字段零删改，本字段为唯一获准的既有响应扩展。
@@ -118,6 +137,9 @@ func addAllowlistHandler(svc *allowlist.Service) http.HandlerFunc {
 		switch {
 		case req.SenderDeviceID == "":
 			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "sender_device_id is required", nil)
+			return
+		case !validDeviceIDCharset(req.SenderDeviceID):
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "sender_device_id contains invalid characters", nil)
 			return
 		case !validateFingerprint(req.PublicKeyFingerprint):
 			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "public_key_fingerprint must be 64 lowercase hex characters", nil)

@@ -37,6 +37,30 @@ func TestValidateFingerprint(t *testing.T) {
 	}
 }
 
+// TestValidDeviceIDCharset U-M1-04 终审评估 #14：设备号进 DELETE 路由段，`/` 等
+// 路由段字符致「可增不可删」——字符集钉死生成域 [A-Za-z0-9_-]。
+func TestValidDeviceIDCharset(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"dev prefix form", "dev_A7og9UZBvtowqDWJ6bCErg", true},
+		{"bare alnum", "abcXYZ012", true},
+		{"underscore dash", "a_b-c", true},
+		{"slash", "dev_x/dev_y", false},
+		{"space", "dev x", false},
+		{"dot", "dev.x", false},
+		{"percent", "dev%2Fx", false},
+		{"empty", "", false},
+	}
+	for _, tc := range cases {
+		if got := validDeviceIDCharset(tc.in); got != tc.want {
+			t.Errorf("validDeviceIDCharset(%q) [%s] = %v, want %v", tc.in, tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestWriteRateLimited 429 RATE_LIMITED 信封形状：details.retry_after_seconds
 // 为 int 秒（契约 §2.2；向上取整防 <1s 序列化成 0）。
 func TestWriteRateLimited(t *testing.T) {
