@@ -177,11 +177,11 @@ func reportPathBranch(state string) (from, to string, migrate, ok bool) {
 
 // ReportPath 落一次链路 path 上报（R-I2 签名与事务语义；§7 时序 2 的服务端一半，
 // 双当事方均可上报——Q4 后写覆盖）。事务内：读行 → Q5 分支 → 条件 UPDATE（状态与
-// path_type/path_measured_mbps/path_selected_reason 同语句；mbps/reason 为 nil 不
-// 覆盖对应列）→ 真迁移才写 transfer_events（成对口径；transferring 仅列更新不稀释
-// 「事件行数 = 迁移次数」）。返回迁移后行与旧 path_type（NULL 归一空串，供口径②
-// prevPathType 判定）。条件 UPDATE 0 行 → 事务内重查定态：行消失 ErrNotFound、
-// 并发败者 ErrConflict（恰一迁移一冲突，集成测试 -race 钉死）。
+// path_type/path_measured_mbps/path_selected_reason 同语句；mbps/reason 为 nil 经
+// COALESCE 保留原列值，不覆盖）→ 真迁移才写 transfer_events（成对口径；transferring
+// 仅列更新不稀释「事件行数 = 迁移次数」）。返回迁移后行与旧 path_type（NULL 归一
+// 空串，供口径② prevPathType 判定）。条件 UPDATE 0 行 → 事务内重查定态：行消失
+// ErrNotFound、并发败者 ErrConflict（恰一迁移一冲突，集成测试 -race 钉死）。
 func (s *Service) ReportPath(ctx context.Context, sessionID, pathType string, mbps, reason *string, now time.Time) (Record, string, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -223,10 +223,15 @@ func (s *Service) ReportPath(ctx context.Context, sessionID, pathType string, mb
 		reasonVal = *reason
 	}
 	// pause_reason 恒写 NULL：恢复迁移顺带清暂停原因（Transition paused→transferring
-	// 同口径）；connecting/transferring 本无暂停原因，写 NULL 为无害幂等
+	// 同口径）；connecting/transferring 本无暂停原因，写 NULL 为无害幂等。
+	// path_measured_mbps/path_selected_reason 走 COALESCE：mbps/reason 为 nil 时
+	// 保留原列值（plan §4「可空（不覆盖对应列）」——直接赋值会把非空列抹成 NULL，
+	// 同文件 Transition 的 COALESCE($5, accepted_at) 现成正解）
 	updated, err := scanRecord(tx.QueryRow(ctx,
 		`UPDATE sessions SET state = $2, pause_reason = NULL, path_type = $3,
-		        path_measured_mbps = $4, path_selected_reason = $5, last_activity_at = $6
+		        path_measured_mbps = COALESCE($4, path_measured_mbps),
+		        path_selected_reason = COALESCE($5, path_selected_reason),
+		        last_activity_at = $6
 		  WHERE session_id = $1 AND state = $7 RETURNING `+recCols,
 		sessionID, to, pathType, mbpsVal, reasonVal, now, from))
 	if errors.Is(err, pgx.ErrNoRows) {

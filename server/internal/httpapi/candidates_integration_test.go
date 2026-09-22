@@ -123,6 +123,18 @@ func expectCandidates(t *testing.T, got []candidates.Candidate, want ...candidat
 	}
 }
 
+// expectNoFrame 非阻塞断言帧通道为空（M2，审查门 2026-09-22）：400 腿的零转发
+// 结构性保证 = handler 各校验出口不调 Hub.Send，此处补显式观测面；非阻塞 select
+// 免 sleep（GC5）。
+func expectNoFrame(t *testing.T, frames chan string) {
+	t.Helper()
+	select {
+	case raw := <-frames:
+		t.Fatalf("不应有转发帧, got %s", raw)
+	default:
+	}
+}
+
 // TestCandidatesFullChainConnectingToTransferring 全链（brief ⑤-1）：temp 全链至
 // accepted → sender POST candidates → 200 {} + 对端收 connect.candidates（kept 原文）
 // + GET state=connecting（accepted→connecting 触发点）→ POST path → 200
@@ -301,9 +313,11 @@ func TestPathAndCandidatesNegativeMatrix(t *testing.T) {
 	stranger := fx.register("neg-stranger")
 	plain, _ := fx.sessCreateKey(receiver)
 	rConn := fx.sessConnect(receiver)
-	_, _ = collectFrames(t, rConn)
+	rFrames, _ := collectFrames(t, rConn)
 
 	sid := fx.sessPairPending(sender, plain)
+	// 消费 /pair 的 pair.request 帧：后续 400 腿的「零转发」断言以通道空为判据（M2）
+	receiveFrame(t, rFrames)
 	// pending + GET candidates → 200 空列表（GET 全状态可拉，当事方即可）
 	code, raw := fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sid+"/candidates", receiver.token, nil)
 	if code != http.StatusOK {
@@ -354,6 +368,7 @@ func TestPathAndCandidatesNegativeMatrix(t *testing.T) {
 	if len(fields) != 1 || fields[0] != "candidates" {
 		t.Fatalf("fields = %v, want [candidates]", m["details"])
 	}
+	expectNoFrame(t, rFrames) // shape 400 零转发腿（R-I3，结构性保证 + 显式断言）
 	overCap := make([]any, candidates.MaxCandidatesPerParty+1)
 	for i := range overCap {
 		overCap[i] = candEntry("lan", fmt.Sprintf("192.168.3.%d", i+1), i+1, 1)
@@ -366,6 +381,7 @@ func TestPathAndCandidatesNegativeMatrix(t *testing.T) {
 	if got := sessDecode(t, raw)["error"]; got != "VALIDATION_FAILED" {
 		t.Fatalf("error = %v, want VALIDATION_FAILED", got)
 	}
+	expectNoFrame(t, rFrames) // 超限 400 零转发腿（R-I3，同上）
 	if got := metricsCounter(t, fx, mNameGhost) - ghostBefore; got != 0 {
 		t.Fatalf("ghost delta = %v, want 0（400 零计数）", got)
 	}
@@ -403,8 +419,11 @@ func TestPathAndCandidatesNegativeMatrix(t *testing.T) {
 	}
 
 	// pending 会话上的 resume-state：bitmap 超限先于状态门槛（B4 校验落点）→ 400；
-	// 合法 bitmap + pending → 409（状态门槛其余态拒绝）
-	sid2 := fx.sessPairPending(sender, plain)
+	// 合法 bitmap + pending → 409（状态门槛其余态拒绝）。sid2 须用新密钥（F2，审查门
+	// 2026-09-22）：首个 temp 密钥已在本会话 accept 时 ConsumeByKeyID 烧毁，同 plain
+	// 再 pair 必 409 KEY_ALREADY_USED
+	plain2, _ := fx.sessCreateKey(receiver)
+	sid2 := fx.sessPairPending(sender, plain2)
 	fx.sessResetIPBucket()
 	bigRanges := make([][2]uint64, MaxResumeBitmapRanges+1)
 	for i := range bigRanges {
@@ -706,8 +725,9 @@ func TestCandidatesClearedAfterDrop(t *testing.T) {
 	if m := sessDecode(t, raw); len(m) != 1 {
 		t.Fatalf("get body = %v, want exactly {candidates:[...]}", m)
 	}
-	// expired：transferring→expired 为既有边（直调迁移，sweeper 同桶谓词）
-	sessTransition(t, fx, sid, session.StateAccepted, session.StateConnecting)
+	// expired：connecting→transferring→expired 为既有边（直调迁移，sweeper 同桶
+	// 谓词）。首级 accepted→connecting 已由上面的 POST candidates 完成（F3，审查门
+	// 2026-09-22：重走该级必 ErrConflict）
 	sessTransition(t, fx, sid, session.StateConnecting, session.StateTransferring)
 	sessTransition(t, fx, sid, session.StateTransferring, session.StateExpired)
 	fx.cands.Drop(sid) // Task 4 接线前的等价模拟（§7 时序 5）

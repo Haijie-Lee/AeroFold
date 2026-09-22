@@ -434,14 +434,22 @@ func pathHandler(d sessionDeps) http.HandlerFunc {
 		if !ok {
 			return // 404 不计数（candidates 同口径）
 		}
-		// path_type 必填且 ∈ 5 值；selected_reason 携带时须 ∈ 5 值；measured_mbps
-		// 携带时须非负（实测吞吐无负值，负向 400 防脏列）
-		if !pathTypes[req.PathType] ||
-			(req.SelectedReason != nil && !pathReasons[*req.SelectedReason]) ||
-			(req.MeasuredMbps != nil && *req.MeasuredMbps < 0) {
+		// 字段级校验按冒犯字段报 details.fields（修 M1，审查门 2026-09-22）：
+		// path_type 必填五值；selected_reason 携带时须 ∈ 5 值；measured_mbps 携带时
+		// 须非负（实测吞吐无负值，负向 400 防脏列）
+		badField := ""
+		switch {
+		case !pathTypes[req.PathType]:
+			badField = "path_type"
+		case req.SelectedReason != nil && !pathReasons[*req.SelectedReason]:
+			badField = "selected_reason"
+		case req.MeasuredMbps != nil && *req.MeasuredMbps < 0:
+			badField = "measured_mbps"
+		}
+		if badField != "" {
 			d.recordIPFailure(r, now)
 			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "path validation failed",
-				map[string]any{"fields": []string{"path_type"}})
+				map[string]any{"fields": []string{badField}})
 			return
 		}
 		var mbps *string
