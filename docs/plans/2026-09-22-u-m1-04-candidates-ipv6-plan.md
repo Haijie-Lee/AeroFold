@@ -76,7 +76,7 @@
 
 ## §5 常量与命名（唯一出处）
 
-- `MaxCandidatesPerParty = 24`（httpapi/candidates.go）
+- `MaxCandidatesPerParty = 24`（**internal/candidates/store.go 导出——终审勘误**：v2 写 httpapi/candidates.go，实落 store.go；累计上限由 Store.Add 内聚执行、依赖方向 httpapi→candidates 不可逆，单批校验引同常量保持单一事实源）
 - `MaxResumeBitmapRanges = 4096`（httpapi/sessions.go；B4 校验落点 = Task 3 ②）
 - 过滤规则常量：GUA `2000::/3`、Teredo `2001::/32`、6to4 `2002::/16`、RFC1918 三段（internal/candidates/net.go 表驱动 + 每条一测；ISATAP 豁免注释登记）
 - `file_` ID 前缀（internal/files.NewID，R-M3）
@@ -166,3 +166,10 @@ internal/obs:
 - 声部 A（plan-reviewer，agent_c5ff5bb9）：3 Critical（C1 resume.state 实在 :2136 含 verified_ok——v1 误判漏列；C2 POST files 实在 :2031——v1 假前提裁掉；C3 Task4 测试与 GET 门槛矛盾）+ 8 Important（I1 引用锚/SRS 不一致漏登、I2 ReportPath 载体缺失、I3 时序双缺陷、I4 lan-ULA 两读、I5 装配面无人认领、I6 500-推送矛盾、I7 限流维度逃逸句、I8 Add 签名断链）+ 9 Minor。全部采纳：C1→Q3 更正+载荷补键；C2→Q8 域增 POST files 端点（Task 1 ⑤）；C3→GET 全状态可拉；I1→A5 登记；I2→§6 ReportPath+Task 3 ②；I3→§7 时序重排+kept==0 裁定；I4→Q6 单一规则；I5→Task 1 ③ 装配步骤；I6→Q8 时序钉死+风险表改写；I7→§4 限流行；I8→Add 三返回值；M1-M9 全落（去重键/InputFile/file_ 前缀/INTERNAL_ERROR 入清单/判例引用更正/gofmt -l ./ISATAP 豁免/counter 差值断言/file_id 不查表登记）。
 - 声部 B（voice-b r1，agent_b9026cef）：5 Important + 2 Minor。全部采纳：B1→Q11 ipv6_enabled 服务端化 + A6 提案；B2→§7 时序 2 按 Q5 分行（并入 R-I2 ReportPath 设计）；B3→口径②计数条件 prevPathType 判定；B4→bitmap_ranges 校验落点 Task 3 ② + 测试；B5→§7 时序 1 重排（并入 R-I3，CountGhostFiltered 调用步显式化）；B6→sender resume-state 404；B7→files.Service 独立定案。
 - 零残留自检：§1 承诺五项（Trickle/上限24/ipv6_enabled 过滤/幽灵过滤/双口径埋点）× Task 落点逐一对应；REVISION A1-A7 与正文实现项一一对应；挂起⑩（含 :2031 端点更正）⑭ 均有兑现步骤。
+
+## §13 终审登记（fresh agent，agent_28cf3e85，2026-09-22）
+
+- **verdict: ✅ Approved**——0 Critical/Important；7 项遗留（a-g）全部 accept-defer（files 双 INSERT 体重复 / sweeper 测试 goroutine 收口整洁项 / teardown SASL 日志噪声 / measured_mbps 上界 / resume-state file_id 不查表 / §5 落点勘误（已改 §5）/ F-B 双调度断言无漏洞——行锁串行化钉死恰一次迁移）。
+- **Minor-①（M2 backlog 登记）**：connecting 态会话无超时桶（Sweep 仅 pending/transferring/paused 三桶）——报过候选停在 connecting 的会话不入终态、候选缓存不 Drop（量级 ≤48 条/会话，与挂起⑨「重启丢失」同源，GET 语义内非违约；终态清理链本身完整）。connecting/accepted idle 桶属 SRS 超时表层裁决 → M2 backlog。
+- **Minor-②（R-I3 例外注记）**：累计超限 400 可遗留 ghost 计数（CountGhostFiltered 按 §7-1 步序先于 Add；单批 400 先于一切副作用零计数——两形态分离：R-I3 括号句的「400 零计数」仅指单批 400）。语义无害（被剔条目确已过滤）；M2 若严格化可将计数移至 Add 之后。
+- 完成闸 CI run 35728611433 @ 240a662 三 job 全绿（本登记仅文档，不触发 CI 复跑）。
