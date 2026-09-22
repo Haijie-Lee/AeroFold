@@ -184,7 +184,7 @@ func (s *Service) SetUploadID(ctx context.Context, fileID string, uploadID *stri
 }
 
 // SetUploadIDAndReset Create 专用：upload_id=$2 + transferred_bytes=0 同 UPDATE
-//（Q13 复创语义——201 Upload-Offset: 0 与库内一致）。WHERE upload_id IS NULL 守卫
+// （Q13 复创语义——201 Upload-Offset: 0 与库内一致）。WHERE upload_id IS NULL 守卫
 // 并发双 Create（R8 缓解落点：竞态败者 0 行受影响 → ErrConflict，不覆盖胜者 id）。
 func (s *Service) SetUploadIDAndReset(ctx context.Context, fileID, uploadID string) error {
 	tag, err := s.DB.Exec(ctx,
@@ -203,7 +203,7 @@ func (s *Service) SetUploadIDAndReset(ctx context.Context, fileID, uploadID stri
 // state 'pending'→'transferring' 同条件 UPDATE（Q13 触发点——首片推进时文件行
 // 随迁，两态均属 SRS files.state 五值闭集、CHECK 兜底；已 transferring 行幂等
 // 保持）。WHERE upload_id IS NOT NULL：upload 已 DELETE 的迟到 PATCH 静默失效
-//（0 行 → ErrConflict，脏计量不落库——R8 条件 UPDATE 同族）。
+// （0 行 → ErrConflict，脏计量不落库——R8 条件 UPDATE 同族）。
 func (s *Service) AdvanceOffset(ctx context.Context, fileID string, newOffset int64) error {
 	tag, err := s.DB.Exec(ctx,
 		`UPDATE files SET transferred_bytes = $2,

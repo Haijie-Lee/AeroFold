@@ -351,7 +351,7 @@ func TestTusPatchExceedsSize(t *testing.T) {
 }
 
 // TestTusRecreateResetsOffset 复创重置全链（Q13）：Create→Patch(300)→DELETE
-//（upload_id 置 NULL，file.state 不动、transferred_bytes 不清）→复创（同 UPDATE
+// （upload_id 置 NULL，file.state 不动、transferred_bytes 不清）→复创（同 UPDATE
 // 置 transferred_bytes=0）→复 Patch 从 0 对账。
 func TestTusRecreateResetsOffset(t *testing.T) {
 	svc, pool := newTus(t)

@@ -55,7 +55,7 @@ var (
 func createGate(state string) bool { return state == session.StateTransferring }
 
 // signalGate Q10 状态门 Patch/Head/Delete 共享半边：transferring|paused
-//（§9 矩阵列 2-4；paused 会话的续传/查偏移/取消合法）。
+// （§9 矩阵列 2-4；paused 会话的续传/查偏移/取消合法）。
 func signalGate(state string) bool {
 	return state == session.StateTransferring || state == session.StatePaused
 }
@@ -119,9 +119,9 @@ func (s *Service) sessionState(ctx context.Context, sessionID string) (string, e
 
 // Create 绑定上传资源（§7 Create 时序逐字）：ByIDForParty（404 面）→ sender 专属
 // 比对（receiver → 404 不泄露存在性）→ SessionID 一致（400）→ uploadLength==Size
-//（409）→ session 门 transferring（409）→ file.state 门 ∈{pending, transferring}
-//（409——多文件会话中已终态的文件禁复创）→ 已绑定 409 → NewID → SetUploadIDAndReset
-//（upload_id 回填 + transferred_bytes=0 同 UPDATE——Q13 复创语义；并发双 Create
+// （409）→ session 门 transferring（409）→ file.state 门 ∈{pending, transferring}
+// （409——多文件会话中已终态的文件禁复创）→ 已绑定 409 → NewID → SetUploadIDAndReset
+// （upload_id 回填 + transferred_bytes=0 同 UPDATE——Q13 复创语义；并发双 Create
 // 守卫 0 行 → 409）。now 形参按 plan §6 签名逐字保留——files 表无时间列，无落点。
 func (s *Service) Create(ctx context.Context, deviceID, sessionID, fileID string, uploadLength int64, now time.Time) (string, error) {
 	_ = now // 见函数注释：SRS files schema 无时间列，形参为 plan §6 签名逐字保留
@@ -163,7 +163,7 @@ func (s *Service) Create(ctx context.Context, deviceID, sessionID, fileID string
 
 // readPatchBody 丢弃计数 PATCH body（M1 零数据面——Q1：服务端不落字节流只记账）。
 // LimitReader 上界 MaxPatchBytes+1 多读 1 字节探测超界：恰 64 MiB 合法、+1 拒
-//（R3 两格；ErrTooLarge → 413）。io.Copy 到 io.Discard——Service 层不触
+// （R3 两格；ErrTooLarge → 413）。io.Copy 到 io.Discard——Service 层不触
 // http.ResponseWriter，w 由 handler 持有（plan §7 Patch 注释逐字）。
 func readPatchBody(body io.Reader) (int64, error) {
 	n, err := io.Copy(io.Discard, io.LimitReader(body, MaxPatchBytes+1))
@@ -177,7 +177,7 @@ func readPatchBody(body io.Reader) (int64, error) {
 }
 
 // Patch 推进偏移（§7 Patch 时序逐字）：ByUploadID（404 面）→ sender 专属比对
-//（receiver → 404）→ 状态门 transferring|paused（409）→ 偏移对账（reqOffset !=
+// （receiver → 404）→ 状态门 transferring|paused（409）→ 偏移对账（reqOffset !=
 // 当前偏移 → ErrOffsetMismatch/409 UPLOAD_OFFSET_MISMATCH）→ 丢弃计数 → 单次
 // 64 MiB 上界（413）→ 累计上界 old+n > Size（413——Upload-Length 已锁 size，超传
 // 即脏计量）→ AdvanceOffset（迟到 PATCH 撞已 DELETE 的 upload → 0 行 → 409）。

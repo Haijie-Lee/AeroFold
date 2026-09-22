@@ -49,7 +49,7 @@ func TestConstants(t *testing.T) {
 }
 
 // constReader 生成 remaining 字节且零预分配——64 MiB 两格不实际占内存
-//（LimitReader 只读到界即停，界外字节永不产生）。
+// （LimitReader 只读到界即停，界外字节永不产生）。
 type constReader struct{ remaining int64 }
 
 func (r *constReader) Read(p []byte) (int, error) {
@@ -84,9 +84,9 @@ func TestReadPatchBody(t *testing.T) {
 
 // TestStateGateMatrix §9 状态门矩阵 52 格全表（13 态 × Create/Patch/Head/Delete），
 // 期望逐字 §9 表：Create 仅 transferring；Patch/Head/Delete 仅 transferring+paused
-//（Q10 全量展开，无一例外）。true = 放行（Service nil err 面），false = ErrConflict
-//（409 SESSION_STATE_CONFLICT 面）。状态字面值一律引 session 包 13 态常量
-//（合法态字面值源，禁手抄字符串）。
+// （Q10 全量展开，无一例外）。true = 放行（Service nil err 面），false = ErrConflict
+// （409 SESSION_STATE_CONFLICT 面）。状态字面值一律引 session 包 13 态常量
+// （合法态字面值源，禁手抄字符串）。
 func TestStateGateMatrix(t *testing.T) {
 	states := []struct {
 		name                     string
