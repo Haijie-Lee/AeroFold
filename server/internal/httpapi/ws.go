@@ -281,14 +281,20 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 		// 仅库上浮的 text/binary 计入判定（服务端 ping / 客户端 pong 由库内部处理不上浮）
 		inbound := clock.Now().UTC()
 		lastInbound.Store(inbound.UnixNano())
-		if err := d.Presence.Touch(ctx, deviceID, inbound); err != nil {
-			// 不关连接：Redis 抖动只损失本次刷新，后续帧重试；判定靠本地定时器兜底
-			slog.Warn("ws presence touch failed", "device_id", deviceID, "err", err)
-		}
+		// 顺序契约：先 Stop+重挂离线定时器，后 Touch（判例 CI 35721927117 / ECS 复现
+		// 2026-09-22）：Touch 的 Redis 键值变化是集成测试的同步点（waitPresenceValue），
+		// 重挂必须先于它落盘——原序 Touch→重挂下，读循环 goroutine 被负载饿掉、于测试
+		// 的最终 fakeClock.Advance 中途才醒来重挂时，clock.Now() 已读到 Advance 终点，
+		// 45s 定时器挂到窗外永不触发，HB45 的 close 断言自旋 10s 假失败。语义不变：
+		// 重挂仍以当前时钟计 45s；Touch 失败不关连接、判定靠本地定时器兜底（原语义）。
 		tmu.Lock()
 		offline.Stop()
 		offline = clock.AfterFunc(presence.PresenceTTL, cleanup)
 		tmu.Unlock()
+		if err := d.Presence.Touch(ctx, deviceID, inbound); err != nil {
+			// 不关连接：Redis 抖动只损失本次刷新，后续帧重试；判定靠本地定时器兜底
+			slog.Warn("ws presence touch failed", "device_id", deviceID, "err", err)
+		}
 		if kind == ws.MessageText {
 			var m struct {
 				Type string `json:"type"`

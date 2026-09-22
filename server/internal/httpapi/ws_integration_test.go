@@ -353,7 +353,12 @@ func sendFrame(t *testing.T, conn *ws.Conn, v any) {
 	}
 }
 
-// authConnect 走完 challenge → 拨号 → 首帧签名 → 鉴权成功侧证（presence 键存在）。
+// authConnect 走完 challenge → 拨号 → 首帧签名 → 鉴权成功双侧证（presence 键存在
+// **且** hub 注册完成）。双同步点缺一不可（判例 CI 35721927117 / ECS 复现
+// 2026-09-22）：presence 键在 wsServe 的 Connect 内先落（Redis SET 先于其 PG UPDATE
+// 与 Hub.Add）——只等键时，高负载下服务端可能仍停在 Connect 的 PG 写上、Hub.Add
+// 未执行，后续依赖「订阅推送可达该连接」的断言在无注册出站上落空（WL 用例 online
+// 帧 delivered=0 → receivePresence 自旋 10s 假失败）。
 // 纪律：键存在先于读循环武装定时器，故随后以 1s 推进 + device.online + 键值比对
 // 作为「读循环已武装且处理入站」的最终同步点（见各用例）。
 func (fx *wsFixture) authConnect(t *testing.T, k wsItKey, deviceID string) *ws.Conn {
@@ -366,6 +371,7 @@ func (fx *wsFixture) authConnect(t *testing.T, k wsItKey, deviceID string) *ws.C
 	conn := fx.dialWSIt(t)
 	sendFrame(t, conn, wsAuthFrame{DeviceID: deviceID, Nonce: nonce, Signature: k.sign(t, nonce)})
 	fx.waitPresenceKey(t, deviceID)
+	spinUntil(t, func() bool { return fx.hub.Online(deviceID) }) // Hub.Add 完成侧证
 	return conn
 }
 

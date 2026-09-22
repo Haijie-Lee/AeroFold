@@ -214,6 +214,11 @@ func (fx *pairFixture) count(sql string, args ...any) int {
 // ---- WS 辅助（接收端在线 + 信令投递断言；拨号路径 = /api/v1/ws） ----
 
 // connectWS 走完 challenge → 拨号 → 首帧签名，自旋等待 presence 键（鉴权成功侧证）。
+// 每拨号唯一 XFF（U-M1-02 判例，公式同 wsFixture.dialWSIt / sessConnect——本助手曾漏
+// 改此处）：WS 升级请求缺省不带 XFF，clientIP 落 RemoteAddr=127.0.0.1，全进程 WS 鉴权
+// 共享同一 IP 维限流桶（IPLimit 20/60s）；多轮回放 60s 窗口跨轮累积触顶后有效鉴权被
+// 4401 拒杀，connectWS 的 presence 自旋 10s 假失败（ECS 复现 2026-09-22：连续多轮
+// ./... 回放下 127.0.0.1 桶每轮 +4 行/拨号位，窗口跨轮累积破 20）。
 func (fx *pairFixture) connectWS(dev pairDevice) *ws.Conn {
 	t := fx.t
 	code, ch := postJSON(t, fx.ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": dev.id})
@@ -221,7 +226,11 @@ func (fx *pairFixture) connectWS(dev pairDevice) *ws.Conn {
 	nonce := ch["nonce"].(string)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := ws.Dial(ctx, fx.ts.URL+"/api/v1/ws", nil)
+	conn, err := ws.Dial(ctx, fx.ts.URL+"/api/v1/ws", &ws.DialOptions{
+		HTTPHeader: http.Header{"X-Forwarded-For": []string{
+			fmt.Sprintf("198.51.100.%d", time.Now().UnixNano()%250+1),
+		}},
+	})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
