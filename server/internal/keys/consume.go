@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // VerifyPlaintext 定态不落笔：state 恒返回派生态；state∈{active,grace} → err=nil
@@ -70,4 +72,69 @@ func (s *Service) Consume(ctx context.Context, deviceID, plaintext string, now t
 		return state, keyID, cErr
 	}
 	return state, keyID, err
+}
+
+// ConsumeByKeyID 按 key_id 原子消耗（plan §6 :366-369 规格；Task 6 accept 路径前置
+// ——编排者裁定 A：会话行已持有 key_id，服务端零存明文（GC7），故无 plaintext 形参、
+// 无 Argon2 前置。谓词与 Consume 的条件 UPDATE 逐字一致（used/revoked 空判 + 未过期
+// + 宽限未滑出）；0 行 → 事务内重查该行定态返回对应 Err*（查无 → ErrNotFound），
+// 与 Consume 双花败者路径同构。成败皆同事务记审计（action="consume"，result=派生态
+// ——0 行路径 result=终态；对齐 Consume「成败皆记」口径）。
+func (s *Service) ConsumeByKeyID(ctx context.Context, keyID string, now time.Time, meta ActorMeta) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// RETURNING 附带 device_id/prefix/grace_expires_at：审计主体与 C3 detail 所需
+	//（Consume 由 resolve 副产物取得，本路径无明文改由 RETURNING 供）；grace 列
+	// 不被本 UPDATE 修改，RETURNING 值即消耗前派生态的输入
+	var ownerID, prefix string
+	var grace *time.Time
+	err = tx.QueryRow(ctx,
+		`UPDATE receive_keys SET used_at = $2
+		   WHERE key_id = $1 AND used_at IS NULL AND revoked_at IS NULL
+		     AND (grace_expires_at IS NULL OR grace_expires_at >= $2)
+		     AND expires_at >= $2
+		 RETURNING device_id, prefix, grace_expires_at`,
+		keyID, now).Scan(&ownerID, &prefix, &grace)
+	state := StateActive
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// 0 行：查无或终态翻转。read committed 下 UPDATE 已等并发写者提交，事务内
+		// 重查必见新版本——据以区分两种结果
+		var r Record
+		sErr := tx.QueryRow(ctx,
+			`SELECT `+recCols+` FROM receive_keys WHERE key_id = $1`, keyID).
+			Scan(&r.ID, &r.DeviceID, &r.Type, &r.Prefix, &r.ExpiresAt, &r.GraceExpiresAt,
+				&r.UsedAt, &r.RevokedAt, &r.RotatedFrom, &r.CreatedAt)
+		if errors.Is(sErr, pgx.ErrNoRows) {
+			// 查无此行：无 key 行可挂审计，只读拒绝（Consume 同判）
+			return ErrNotFound
+		}
+		if sErr != nil {
+			return sErr
+		}
+		state = State(r, now)
+		if stateErr(state) == nil {
+			// 不可达防御：0 行命中而定态仍可消费 = 谓词与派生口径漂移，绝不谎报成功
+			return errors.New("keys: consume-by-id update matched no rows while state consumable")
+		}
+		ownerID, prefix = r.DeviceID, r.Prefix
+	case err != nil:
+		return err
+	case grace != nil:
+		// 成功且带宽限列：now 未滑出（谓词保证）→ 派生 grace（对齐 State 优先级：
+		// 成功路径必非 revoked/used/expired）
+		state = StateGrace
+	}
+	// 成败皆记审计；ownerID = key 行属主（accept 仅 receiver 可达，actor 即属主）
+	if aErr := s.logKeyEvent(tx, meta, ownerID, keyID, "consume", state, map[string]any{"prefix": prefix}); aErr != nil {
+		return aErr
+	}
+	if cErr := tx.Commit(ctx); cErr != nil {
+		return cErr
+	}
+	return stateErr(state)
 }
