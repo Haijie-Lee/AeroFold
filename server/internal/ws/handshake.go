@@ -29,6 +29,10 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 // DialOptions 为库 DialOptions 的薄封装（仅暴露本项目所需字段）。
 type DialOptions struct {
 	HTTPHeader http.Header
+	// HTTPClient 透传库自定义客户端（wsprobe -insecure-tls 需带 InsecureSkipVerify
+	// 的 Transport 以支持 wss 自签场景）；nil = 库默认。仅增量字段，既有调用方
+	// 均为 nil 或键面量（conn_test / integration tests），编译契约不变。
+	HTTPClient *http.Client
 }
 
 // Dial 拨号 WS（http/https URL 由库按 ws/wss 解释）；
@@ -36,7 +40,7 @@ type DialOptions struct {
 func Dial(ctx context.Context, url string, opts *DialOptions) (*Conn, error) {
 	var libOpts *websocket.DialOptions
 	if opts != nil {
-		libOpts = &websocket.DialOptions{HTTPHeader: opts.HTTPHeader}
+		libOpts = &websocket.DialOptions{HTTPHeader: opts.HTTPHeader, HTTPClient: opts.HTTPClient}
 	}
 	c, _, err := websocket.Dial(ctx, url, libOpts)
 	if err != nil {
