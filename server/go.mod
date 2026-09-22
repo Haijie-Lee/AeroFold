@@ -3,6 +3,7 @@ module github.com/Haijie-Lee/AeroFold/server
 go 1.27.1
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/go-chi/chi/v5 v5.3.2
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/jackc/pgx/v5 v5.11.0
