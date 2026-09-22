@@ -112,7 +112,7 @@ func main() {
 		os.Exit(1)
 	}
 	// 优雅停机关闭连接（§9：srv.Shutdown 后 redis.Close()）；T1 阶段该值暂无路由消费点
-	defer redis.Close()
+	defer func() { _ = redis.Close() }()
 
 	// [T3] WS 装配（U-M1-03）：Hub + presence.Service + 时钟 → 挂 /api/v1/ws。
 	// OnPeerOffline 钩子的具体实现由 T6 注入（session.PauseByPeerOffline + 推送），

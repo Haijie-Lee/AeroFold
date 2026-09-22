@@ -167,7 +167,7 @@ func TestPingPong(t *testing.T) {
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		c.ReadMessage(ctx5(t)) // 无数据消息可读，仅在控制帧处理期间阻塞
+		_, _, _ = c.ReadMessage(ctx5(t)) // 无数据消息可读，仅在控制帧处理期间阻塞
 	}()
 	if err := <-pingErr; err != nil {
 		t.Fatalf("server WritePing: %v", err)
@@ -293,7 +293,7 @@ func TestHandshakeRejectsNonGET(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	// 核心断言：绝不含 101
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		t.Fatal("non-GET handshake switched protocols (101)")
@@ -320,7 +320,7 @@ func TestHandshakeRejectsOldVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Do: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		t.Fatal("old-version handshake switched protocols (101)")
 	}
