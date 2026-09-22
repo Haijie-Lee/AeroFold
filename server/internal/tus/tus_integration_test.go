@@ -389,12 +389,16 @@ func TestTusRecreateResetsOffset(t *testing.T) {
 	if id2 == id1 {
 		t.Fatalf("复创 id = %s 与旧 id 相同——NewID 随机源失效", id2)
 	}
-	gotUpload, _, transferred = itFileRow(t, pool, fileID)
-	if gotUpload == nil || *gotUpload != id2 || transferred != 0 {
-		t.Fatalf("复创后行 = (upload %v, transferred %d), want (%s, 0)——复创重置", gotUpload, transferred, id2)
+	gotUpload, gotState, transferred = itFileRow(t, pool, fileID)
+	if gotUpload == nil || *gotUpload != id2 || gotState != "transferring" || transferred != 0 {
+		t.Fatalf("复创后行 = (upload %v, state %s, transferred %d), want (%s, transferring, 0)——复创重置且 Create 不动 state（Q13）", gotUpload, gotState, transferred, id2)
 	}
 	if n, err := svc.Patch(ctx, sender, id2, 0, bytes.NewReader(make([]byte, 5)), itNow); err != nil || n != 5 {
 		t.Fatalf("复 Patch = (%d, %v), want (5, nil)——复创后从 0 对账", n, err)
+	}
+	// 复 Patch 后 post-state 行态钉：CASE ELSE 幂等保持 transferring + 复创从 0 对账落库
+	if gotUpload, gotState, transferred = itFileRow(t, pool, fileID); gotState != "transferring" || transferred != 5 {
+		t.Fatalf("复 Patch 后行 = (state %s, transferred %d), want (transferring, 5)", gotState, transferred)
 	}
 }
 

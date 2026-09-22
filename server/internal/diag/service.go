@@ -222,7 +222,7 @@ func (s *Service) Submit(ctx context.Context, deviceID string, in SubmitInput, n
 	var sum24h int64
 	if err := tx.QueryRow(ctx,
 		`SELECT COALESCE(SUM(probe_bytes_via_relay), 0) FROM link_checks
-		  WHERE device_id = $1 AND started_at > $2`,
+		  WHERE device_id = $1 AND started_at >= $2`,
 		deviceID, now.Add(-QuotaWindow)).Scan(&sum24h); err != nil {
 		return err
 	}

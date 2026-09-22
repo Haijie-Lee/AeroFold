@@ -57,6 +57,12 @@ func createUploadHandler(d tusDeps) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
+		// 字段在场校验（§4.1 错误行）：decodeJSON 对零值不报错，缺 session_id/
+		// file_id 会落进 Service 层 404/错配歧义——在场缺失就地 400 消歧
+		if req.SessionID == "" || req.FileID == "" {
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "session_id and file_id are required", nil)
+			return
+		}
 		// Upload-Length 头必填 ≥0（tus Creation 语义——Q2 裁定）：缺/非整数/负
 		// 同归 400 VALIDATION_FAILED
 		length, err := strconv.ParseInt(r.Header.Get("Upload-Length"), 10, 64)

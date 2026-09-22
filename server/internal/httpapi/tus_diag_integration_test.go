@@ -285,6 +285,11 @@ func TestTusReconciliationNegatives(t *testing.T) {
 	if code != http.StatusBadRequest || sessDecode(t, raw)["error"] != "VALIDATION_FAILED" {
 		t.Fatalf("create(no length) = %d (%s), want 400 VALIDATION_FAILED", code, raw)
 	}
+	// Create 缺 file_id → 400 VALIDATION_FAILED（§4.1 缺字段在场校验——终审修复）
+	code, _, raw = create(sender, sid, "", fmt.Sprintf("%d", size), true)
+	if code != http.StatusBadRequest || sessDecode(t, raw)["error"] != "VALIDATION_FAILED" {
+		t.Fatalf("create(no file_id) = %d (%s), want 400 VALIDATION_FAILED", code, raw)
+	}
 	// 正常创建推进到 4
 	code, hdr, raw := create(sender, sid, fileID, fmt.Sprintf("%d", size), true)
 	if code != http.StatusCreated {

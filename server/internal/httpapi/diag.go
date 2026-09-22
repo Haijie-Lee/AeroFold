@@ -139,7 +139,12 @@ func validateMbps(s string) (string, bool) {
 		return "", false
 	}
 	f, err := strconv.ParseFloat(t, 64)
-	if err != nil || f < 0 || f > 999999.99 {
+	if err != nil {
+		return "", false
+	}
+	// NaN 过 ParseFloat 且与任何值比较均 false → 上一版 `f < 0 || f > 上界` 双边界
+	// 短路放行；取反区间判定后 NaN 落 !(...) 捕获（FR-1 终审修复）
+	if !(f >= 0 && f <= 999999.99) {
 		return "", false
 	}
 	return t, true

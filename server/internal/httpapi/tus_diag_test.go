@@ -25,6 +25,7 @@ func TestValidateMbps(t *testing.T) {
 		{"1000000", false, ""},
 		{"999999.995", false, ""},
 		{"abc", false, ""},
+		{"NaN", false, ""}, // NaN 过 ParseFloat 且双比较均 false → 双边界短路放行缺口（FR-1 回归钉）
 		{"", false, ""},
 		{"  3.5  ", true, "3.5"},
 	}
