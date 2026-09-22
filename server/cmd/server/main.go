@@ -15,6 +15,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
+	"github.com/Haijie-Lee/AeroFold/server/internal/diag"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
@@ -24,6 +25,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
@@ -136,6 +138,12 @@ func main() {
 	// 客户端 Trickle 会重报
 	candStore := candidates.New()
 
+	// [U-M1-05 T3] diag/tus 装配：tus.NewService 双参注入（装配序在 files 之后——
+	// Files 字段依赖）；均由既有 DATABASE_URL 派生，无新 env。diagnostics 组与
+	// uploads 组挂载前置见 router.go Config 注释
+	diagSvc := diag.NewService(pool)
+	tusSvc := tus.NewService(pool, filesSvc)
+
 	// [T6] sweeper 装配（U-M1-03 T6；§9 分期）：OnPeerOffline 钩子在 router.go 装配处
 	// 注入（须与 Hub/Sessions 同源——钩子内直接引用二者）；清扫循环挂 rootCtx，
 	// shutdown 取消后 ticker 不再重挂（sweeper.StartSweeper 的 ctx 语义）
@@ -160,6 +168,7 @@ func main() {
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
 		Sessions: sessionSvc, Files: filesSvc, Candidates: candStore,
+		Diag: diagSvc, Tus: tusSvc,
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)

@@ -2,7 +2,9 @@
 //
 // 业务挂载位（后续单元追加，本单元零业务逻辑）：
 // /api/v1/devices（U-M1-02）、/api/v1/pair（U-M1-03）、/api/v1/sessions（U-M1-03）、
-// /api/v1/tus（U-M1-05）、/api/v1/diag（U-M1-05）、candidates 交换（U-M1-04）。
+// /api/v1/uploads（U-M1-05，Q2 裁定：创建行 = POST /uploads）、/api/v1/diag（U-M1-05）、
+// candidates 交换（U-M1-04）。GET /downloads/{file_id} M1 不挂载（Q3——挂载位随
+// 降级数据面单元落地追加）。
 package httpapi
 
 import (
@@ -18,6 +20,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
+	"github.com/Haijie-Lee/AeroFold/server/internal/diag"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
@@ -26,6 +29,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
@@ -62,6 +66,13 @@ type Config struct {
 	//（Q8 行为契约要求 /pair 必落 files 行，handler 不做 nil 容忍——缺席即缺一不挂）；
 	// sessions 组的 POST files 路由同以它为挂载前置（组内既有三路由不受影响）。
 	Files *files.Service
+	// Diag 链路体检信令服务（U-M1-05 T3）。diag 组挂载前置 = Pool+Signer+Diag
+	// 三者齐备（nil 容忍沿 devices 口径）；组内 POST 的 Limiter 缺席由 handler
+	// 侧 nil 跳过（A3 口径），不作为挂载前置。
+	Diag *diag.Service
+	// Tus tus 降级信令服务（U-M1-05 T3）。uploads 组挂载前置 = Pool+Signer+Tus
+	// 三者齐备（nil 容忍同口径）；组内零限流（Q11），无 Limiter 前置。
+	Tus *tus.Service
 	// Auditor 密钥审计写入器（Task 5 装配位；消费点见 Keys 注释）。
 	Auditor *audit.Logger
 	// Redis 客户端（U-M1-03 T1）。/api/v1/ws 挂载要求 Pool+Signer+Redis+Hub+Presence
@@ -233,6 +244,36 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			}
 			sr.Post("/{id}/path", pathHandler(sdeps))
 			sr.Post("/{id}/resume-state", resumeStateHandler(sdeps))
+		})
+	}
+
+	// uploads 组（U-M1-05 T3）：tus 1.0 降级信令四方法——POST /（Creation 语义，
+	// Q2 补契约缺口）与 PATCH/HEAD/DELETE /{upload_id}，全组挂 auth.Middleware
+	//（契约 :23 豁免表无 uploads 行）；零限流（Q11）。挂载前置 = Pool+Signer+Tus
+	// 三者齐备（nil 容忍沿 devices 口径）。GET /downloads/{file_id} M1 不挂载
+	//（Q3——恒错端点比不挂更误导；挂载位：随降级数据面单元落地追加）。
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Tus != nil {
+		r.Route("/api/v1/uploads", func(tr chi.Router) {
+			tr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			td := tusDeps{Tus: cfg.Tus}
+			tr.Post("/", createUploadHandler(td))
+			tr.Patch("/{upload_id}", postUploadPatchHandler(td))
+			tr.Head("/{upload_id}", headUploadHandler(td))
+			tr.Delete("/{upload_id}", deleteUploadHandler(td))
+		})
+	}
+
+	// diag 组（U-M1-05 T3）：体检信令三端点——POST /checks（Q5 双语义：发起/上报）、
+	// GET /checks/{id}（快照）、GET /policy，全组挂 auth.Middleware；POST 的 IP
+	// Check 在 handler 内前置（先于双分支 decode——Q11），GET 不限流（既有口径）。
+	// 挂载前置 = Pool+Signer+Diag 三者齐备（nil 容忍沿 devices 口径）。
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Diag != nil {
+		r.Route("/api/v1/diag", func(dr chi.Router) {
+			dr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			dd := diagDeps{Diag: cfg.Diag, Pool: cfg.Pool, Limiter: cfg.Limiter}
+			dr.Post("/checks", postDiagChecksHandler(dd))
+			dr.Get("/checks/{id}", getDiagCheckHandler(dd))
+			dr.Get("/policy", getDiagPolicyHandler(dd))
 		})
 	}
 

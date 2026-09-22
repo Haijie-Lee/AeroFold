@@ -10,7 +10,9 @@ import (
 )
 
 // TestHealthHandler 钉契约 §3.1 响应形状：200 + {version,time,capabilities}，
-// time 可被 RFC3339 解析（F8），capabilities 骨架期如实空数组。
+// time 可被 RFC3339 解析（F8），capabilities = 五个已上线能力值逐序逐字
+// （U-M1-05 §4.3 一次补全：pair/fixed_key/temp_key 为 U-M1-03 已上线未消费词表值，
+// tus_fallback/diag 为本单元上线；stun/relay 留 U-M1-06）。
 func TestHealthHandler(t *testing.T) {
 	rec := httptest.NewRecorder()
 	healthHandler("test-v1").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
@@ -32,8 +34,14 @@ func TestHealthHandler(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, body.Time); err != nil {
 		t.Errorf("time %q not RFC3339: %v", body.Time, err)
 	}
-	if body.Capabilities == nil || len(body.Capabilities) != 0 {
-		t.Errorf("capabilities = %v, want empty non-nil array (骨架期如实空)", body.Capabilities)
+	wantCaps := []string{"pair", "fixed_key", "temp_key", "tus_fallback", "diag"}
+	if len(body.Capabilities) != len(wantCaps) {
+		t.Fatalf("capabilities = %v, want %v", body.Capabilities, wantCaps)
+	}
+	for i := range wantCaps {
+		if body.Capabilities[i] != wantCaps[i] {
+			t.Errorf("capabilities[%d] = %q, want %q（词表逐序契约 :90）", i, body.Capabilities[i], wantCaps[i])
+		}
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json", ct)

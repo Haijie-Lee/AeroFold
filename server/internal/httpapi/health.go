@@ -20,9 +20,10 @@ func healthHandler(version string) http.HandlerFunc {
 		writeJSON(w, http.StatusOK, healthResponse{
 			Version: version,
 			Time:    time.Now().UTC().Format(time.RFC3339),
-			// capabilities 骨架期如实为空数组；后续单元随能力上线追加，
-			// 词表（pair/fixed_key/temp_key/tus_fallback/diag/stun/relay）见契约 :90。
-			Capabilities: []string{},
+			// capabilities 随能力上线追加，词表见契约 :90：U-M1-05 §4.3 一次补全
+			// 五个已上线值（pair/fixed_key/temp_key 为 U-M1-03 已上线未消费词表值，
+			// tus_fallback/diag 为本单元上线；stun/relay 留 U-M1-06）。
+			Capabilities: []string{"pair", "fixed_key", "temp_key", "tus_fallback", "diag"},
 		})
 	}
 }

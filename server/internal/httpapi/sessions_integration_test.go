@@ -33,6 +33,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
+	"github.com/Haijie-Lee/AeroFold/server/internal/diag"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
@@ -40,6 +41,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
@@ -102,15 +104,18 @@ func newSessFixture(t *testing.T) *sessFixture {
 	base := time.Now().UTC().Truncate(time.Second)
 	fc := newFakeClock(base)
 	candStore := candidates.New()
+	// filesSvc 单实例双注入（Files 与 Tus.Files 同源——tus 落库全程经 files 扩展方法）
+	filesSvc := &files.Service{DB: pool}
 	fx := &sessFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc, base: base,
 		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1), cands: candStore}
 	mux, err := NewRouter(Config{
 		Version: "sess-it", Pool: pool, Signer: signer,
 		Limiter: &ratelimit.Limiter{DB: pool}, Keys: keySvc,
 		Allowlist: &allowlist.Service{DB: pool}, Auditor: &audit.Logger{DB: pool},
-		Sessions: &session.Service{DB: pool}, Files: &files.Service{DB: pool},
+		Sessions: &session.Service{DB: pool}, Files: filesSvc,
 		Candidates: candStore,
-		Redis:      rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
+		Diag:       diag.NewService(pool), Tus: tus.NewService(pool, filesSvc),
+		Redis: rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
