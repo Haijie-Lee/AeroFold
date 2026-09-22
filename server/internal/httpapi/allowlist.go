@@ -22,6 +22,11 @@ type allowlistAddRequest struct {
 	PublicKeyFingerprint string `json:"public_key_fingerprint"`
 }
 
+// isLowerHexDigit 报告 c 是否为小写十六进制字符（0-9 / a-f）。
+func isLowerHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f'
+}
+
 // validateFingerprint 契约 :114「64 hex 小写」逐字校验：大写/混合大小写/非 hex/
 // 长度不符一律 false。不复用 hex.DecodeString——它放行大写，违契约。
 func validateFingerprint(s string) bool {
@@ -29,8 +34,7 @@ func validateFingerprint(s string) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if !isLowerHexDigit(s[i]) {
 			return false
 		}
 	}
