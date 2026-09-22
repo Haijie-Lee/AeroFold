@@ -9,8 +9,8 @@
 > C23 口径（:93）、FR-4.6a–4.6e（:249-254）、NFR-3.4/3.5（:398-399）、FR-7.1–7.3（:301-303）、§5.3 流程 A/B（:1533-1601）、§5.4 会话状态机（:1631-1665；边表 :1635-1662、图注 :1665）、§6.1.1 固定密钥四条件与使用记录（:1673-1690）、§6.1.2 防爆破限流表（:1725-1731，全局限流 = :1729）、§6.1.3 会话票据（:1737）、§6.3 安全设计（:1833-1851）、§6.4 数据模型 sessions/transfer_events（:1894-1920、:1993-2000）、§6.5 API 契约摘要（:2004-2103；/pair 请求示例 :2042-2055、prepare 响应 :2059-2068、RECEIVER_OFFLINE 示例 :2074-2079、pending 示例 :2084-2091）、§6.6 WebSocket 事件（:2104-2138）、§6.7 技术栈（:2140-2160，在线状态 = :2153，HTTP 框架 = :2155）、§7.1 部署形态（:2168）、§8.3 验收项 4（:2325）、附录 A（:2433-2434、:2495、:2506、:2509、:2514、:2526）。
 > 契约源：`.campaign/evidence/m0/u02-api-contract.md`（v1.0，规范源 R-CONTRACT-1）+ U-M1-02 plan REVISION v1.1。
 > 实测版本（2026-09-22 承接 U-M1-02，go 1.27.1）：chi/v5 v5.3.2、jwt/v5 v5.3.1、pgx/v5 v5.11.0、goose/v3 v3.28.0、x/crypto v0.57.0。
-> **新增依赖（本单元）**：`github.com/redis/go-redis/v9 v9.22.0` ← **占位：Task 1 执行 `预置依赖 v9.22.0（编排者 pre-staging 2026-09-22）**。
-> **新增依赖（本单元第二项，R-Q5 裁定）**：`github.com/coder/websocket v1.8.15` ← **占位：Task 2 执行 `预置依赖 v1.8.15（编排者 pre-staging 2026-09-22）；SRS §6.7 :2155 指定 nhooyr.io/websocket——该库已归档，coder/websocket 为其维护续作、API 兼容。**
+> **新增依赖（本单元）**：`github.com/redis/go-redis/v9 v9.22.0`（编排者 pre-staging 2026-09-22；Task 1 起 direct）。
+> **新增依赖（本单元第二项，R-Q5 裁定）**：`github.com/coder/websocket v1.8.15`（编排者 pre-staging 2026-09-22；Task 2 起 direct。SRS §6.7 :2155 指定 nhooyr.io/websocket——该库已归档，coder/websocket 为其维护续作、API 兼容）。
 > learnings 命中：`2026-09-22-plan-dictated-text-propagation.md` 规则 A/B/C/D/E/F/G/H 全应用（逐字串独立核查；负向断言；FAIL 分诊协议；commit 时点操作化；禁用绝对行号导航；数值链双向哨兵）。
 > **裁定输入落账（编排者 R1–R5，逐条在本 plan 有对应节）**：R1 Redis 引入 → §7 Redis 数据面 + Task 1/3；R2 Argon2 信号量 → Task 1（在 /pair 之前）；R3 consume temp 门 → §4 契约矩阵 + Task 5（SRS 明确定义，已写死）；R4 challenge-401 Record 复议 → §12 开放问题 Q3（默认路径已写死，任务不阻塞）；R5 WS 鉴权 → §4 + Task 3（契约/SRS 双侧明示「首帧设备签名」，非静默）。
 
