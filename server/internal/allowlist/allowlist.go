@@ -44,8 +44,9 @@ func (s *Service) List(ctx context.Context, ownerDeviceID, cursor string, limit 
 		query += ` AND (created_at, sender_device_id) < ($2, $3)`
 		args = append(args, at, id)
 	}
-	// 多取一行探测「还有下一页」，避免额外 count 查询（keys.List 同法）
-	query += ` ORDER BY created_at DESC, sender_device_id DESC LIMIT ` + strconv.Itoa(len(args)+1)
+	// 多取一行探测「还有下一页」，避免额外 count 查询（keys.List 同法）；
+	// LIMIT 必须走 $n 占位符——字面量会让 pgx 参数数校验报错且分页语义脱钩
+	query += ` ORDER BY created_at DESC, sender_device_id DESC LIMIT $` + strconv.Itoa(len(args)+1)
 	args = append(args, limit+1)
 
 	rows, err := s.DB.Query(ctx, query, args...)

@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,15 +50,6 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 	defer func() { _ = db.Close() }()
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate: %v", err)
-	}
-
-	// 限流状态复位（Task 6）：httptest 全部请求同源 127.0.0.1，IP 维计数若跨测试
-	// 共享，60s 窗口内连续用例会虚触发 20 次上限；每测试开头清空保证确定性
-	if _, err := pool.Exec(ctx, `DELETE FROM auth_attempts`); err != nil {
-		t.Fatalf("reset auth_attempts: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM lockouts`); err != nil {
-		t.Fatalf("reset lockouts: %v", err)
 	}
 
 	seed := make([]byte, 32)
@@ -106,13 +99,33 @@ func newDeviceKey(t *testing.T) deviceKey {
 	}
 }
 
+// testIPSeq postJSON 自动注入 XFF 主体的进程内递增序号（IP 维限流以首跳 XFF
+// 为主体，A2）：每请求唯一主体使任何测试的限流计数互不共享——`go test ./...`
+// 并行 package 二进制共用同一 DATABASE_URL 时亦无共享主体可互踩。
+var testIPSeq int64
+
+// nextTestIP 进程内唯一 TESTNET-2 地址（%250 防越段；即使回绕也无断言依赖
+// 自动主体桶——唯一依赖桶态的 TestIPLimitTriggers429 用显式固定主体）。
+func nextTestIP() string {
+	n := atomic.AddInt64(&testIPSeq, 1)
+	return "198.51.100." + strconv.Itoa(int(n)%250+1)
+}
+
+// postJSON 发 POST 并解码 JSON 响应；自动注入进程内唯一 XFF（见 testIPSeq），
+// 与 ratelimit_test 的 TESTNET-3 固定主体（203.0.113.x）天然隔离。
 func postJSON(t *testing.T, ts *httptest.Server, path string, body any) (int, map[string]any) {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	resp, err := ts.Client().Post(ts.URL+path, "application/json", bytes.NewReader(raw))
+	req, err := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", nextTestIP())
+	resp, err := ts.Client().Do(req)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}

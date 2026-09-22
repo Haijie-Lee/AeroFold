@@ -18,8 +18,9 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 )
 
-// postJSONAsIP 与 postJSON 同形，但以 X-Forwarded-For 指定限流主体（A2 取法：
-// 首跳优先）——IP 维测试用独立 IP 与其他用例隔离。
+// postJSONAsIP 与 postJSON 同形，但以 X-Forwarded-For 指定固定限流主体（A2 取法：
+// 首跳优先）——IP 维触发测试需要同桶累计；TESTNET-3 段与 postJSON 自动注入的
+// TESTNET-2 唯一主体（198.51.100.x）跨二进制天然隔离。
 func postJSONAsIP(t *testing.T, ts *httptest.Server, path string, body any, ip string) (int, map[string]any) {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -169,7 +170,7 @@ func TestIPLimitTriggers429(t *testing.T) {
 		t.Fatalf("retry_after_seconds = %v, want 60 (BackoffSteps top)", details["retry_after_seconds"])
 	}
 
-	// 其他 IP 主体不受该桶影响：默认源（无 XFF）挑战照常 200
+	// 其他 IP 主体不受该桶影响：postJSON 自动注入另一唯一主体，挑战照常 200
 	code, body = postJSON(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID})
 	expectCode(t, code, http.StatusOK, body)
 }
