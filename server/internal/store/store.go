@@ -67,12 +67,35 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	return p.pool.Begin(ctx)
 }
 
+// migrateAdvisoryLockKey 为迁移会话锁的固定 key（'a_m1'）。
+const migrateAdvisoryLockKey = 0x615F6D31 // 'a_m1'
+
 // Migrate 将嵌入迁移应用到 goose 版本位（幂等，可重复执行）。
 // 内部三步：SetDialect("postgres") → SetBaseFS(embedFS) → UpContext(ctx, db, MigrationsDir)。
-func Migrate(ctx context.Context, db *sql.DB) error {
+// goose v3 默认无会话锁（WithSessionLocker 为 opt-in 且未启用），并行包集成测试
+// 二进制并发首迁存在竞态——UpContext 前先在专用连接取 pg_advisory_lock 串行化
+// （终审 E 项），Migrate 签名不变。
+func Migrate(ctx context.Context, db *sql.DB) (err error) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		return err
 	}
 	goose.SetBaseFS(migrationsFS)
+	// 会话级锁须同连接释放：sql.Conn.Close 只归还池不清锁，故 unlock 在 defer 中
+	// 显式执行且用 WithoutCancel——ctx 已超时/取消时仍要把锁解掉再关连接
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrateAdvisoryLockKey); err != nil {
+		// 取锁失败（cancel/超时/连接失败）返回错误而非静默继续，否则并发首迁仍撞车
+		return err
+	}
+	defer func() {
+		if _, uErr := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrateAdvisoryLockKey); uErr != nil && err == nil {
+			// 迁移成功但 unlock 失败仍要暴露：锁残留会卡死下一次 Migrate
+			err = uErr
+		}
+	}()
 	return goose.UpContext(ctx, db, MigrationsDir)
 }

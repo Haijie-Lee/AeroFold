@@ -56,7 +56,13 @@ func (s *Service) Consume(ctx context.Context, deviceID, plaintext string, now t
 			}
 		}
 	}
-	// 成败皆审计（裁定）；终态拒绝路径无伴随业务写，审计随本事务独立提交
+	// 成败皆审计（裁定）；终态拒绝路径无伴随业务写，审计随本事务独立提交。
+	// 但 resolve 的基础设施错误（pgx 断连等）既非 nil 又非终态哨兵，无 state/keyID
+	// 可挂——此时在审计前直接返回，避免落 key_id=''/state='' 的空审计行（终审 D 项）；
+	// 双花败者经事务内重定态返回 ErrUsed 等哨兵，不受此守卫影响，照常记审计
+	if err != nil && !errors.Is(err, ErrUsed) && !errors.Is(err, ErrRevoked) && !errors.Is(err, ErrExpired) {
+		return state, keyID, err
+	}
 	if aErr := s.logKeyEvent(tx, meta, deviceID, keyID, "consume", state, map[string]any{"prefix": prefix}); aErr != nil {
 		return state, keyID, aErr
 	}

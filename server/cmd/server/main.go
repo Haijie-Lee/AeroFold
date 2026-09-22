@@ -59,8 +59,11 @@ func main() {
 		logger.Error("database stdlib handle init failed", "err", err)
 		os.Exit(1)
 	}
-	// forward-only 迁移幂等：goose 逐版本应用嵌入 SQL，重启重复执行为空操作
-	if err := store.Migrate(context.Background(), migDB); err != nil {
+	// forward-only 迁移幂等：goose 逐版本应用嵌入 SQL，重启重复执行为空操作。
+	// 30s 有界：DB 不可达时启动失败退出而非无限挂起（终审 F 项）
+	migCtx, migCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer migCancel()
+	if err := store.Migrate(migCtx, migDB); err != nil {
 		logger.Error("database migrate failed", "err", err)
 		os.Exit(1)
 	}

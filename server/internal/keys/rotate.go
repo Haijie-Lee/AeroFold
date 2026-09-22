@@ -89,8 +89,14 @@ func (s *Service) Rotate(ctx context.Context, deviceID, keyID string, immediate 
 		newID, deviceID, newType, keyHash, plaintext[:prefixChars], newTTL, now, expiresAt, keyID); err != nil {
 		return "", "", err
 	}
-	// 审计主体挂被轮换的旧 key_id（URL 引用的对象），新钥经 detail 关联；F7 同事务
-	if err := s.logKeyEvent(tx, meta, deviceID, keyID, action, StateActive,
+	// 审计主体挂被轮换的旧 key_id（URL 引用的对象），新钥经 detail 关联；F7 同事务。
+	// result 记旧 key 的真实事后态而非硬编码 StateActive：immediate 已吊销、宽限仍在
+	// grace（终审 C 项）；action 字面与 detail 参数不变
+	result := StateGrace
+	if immediate {
+		result = StateRevoked
+	}
+	if err := s.logKeyEvent(tx, meta, deviceID, keyID, action, result,
 		map[string]any{"prefix": plaintext[:prefixChars], "new_key_id": newID}); err != nil {
 		return "", "", err
 	}

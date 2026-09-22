@@ -6,6 +6,7 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
 // postJSONAsIP 与 postJSON 同形，但以 X-Forwarded-For 指定固定限流主体（A2 取法：
@@ -50,6 +52,21 @@ func wrongSig(t *testing.T, k deviceKey, nonce string) string {
 	t.Helper()
 	bogus := ed25519.Sign(k.priv, []byte(auth.CanonicalNoncePrefix+"wrong:"+nonce))
 	return base64.StdEncoding.EncodeToString(bogus)
+}
+
+// cleanupIPSubject 按 IP 主体清限流表（auth_attempts/lockouts 均无外键）：
+// TestIPLimitTriggers429 用固定主体，跨运行残留会使 IP 桶计数虚高（终审 B 项）。
+func cleanupIPSubject(t *testing.T, pool *store.Pool, ip string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx,
+		`DELETE FROM auth_attempts WHERE subject_kind = 'ip' AND subject = $1`, ip); err != nil {
+		t.Logf("cleanup auth_attempts: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`DELETE FROM lockouts WHERE subject_kind = 'ip' AND subject = $1`, ip); err != nil {
+		t.Logf("cleanup lockouts: %v", err)
+	}
 }
 
 // challenge 换一个新 nonce（成功挑战计入 IP 维；device 维不受挑战影响）。
@@ -155,6 +172,8 @@ func TestIPLimitTriggers429(t *testing.T) {
 	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
 
 	const ip = "203.0.113.66"
+	// 固定主体跨运行清理：残留计数会让下一运行的 21 次触发点漂移（终审 B 项）
+	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
 	for i := 0; i < 20; i++ {
 		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID}, ip)
 		if code != http.StatusOK {

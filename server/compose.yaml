@@ -36,7 +36,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aerofold_dev}
       POSTGRES_DB: ${POSTGRES_DB:-aerofold}
     ports:
-      - "5432:5432" # CI integration job 直连；远端部署前 5432 空闲核对见部署附录
+      - "127.0.0.1:5432:5432" # 仅绑 loopback（终审 A 项）；CI integration job 经 runner 本机直连；远端部署前 5432 空闲核对见部署附录
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
