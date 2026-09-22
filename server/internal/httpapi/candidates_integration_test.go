@@ -559,7 +559,7 @@ func TestGhostBatchFilteredAndCounted(t *testing.T) {
 	ghostBefore := metricsCounter(t, fx, mNameGhost)
 	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
 		map[string]any{"candidates": []any{
-			candEntry("ipv6", "2001:0:9c0:ffff:1", 1, 1),   // Teredo 2001::/32
+			candEntry("ipv6", "2001:0:9c0:ffff::1", 1, 1),  // Teredo 2001::/32（F-A，CI 35721927117：原样例五组无 :: 属非法字面量，shape 400 系服务端正确行为——测试数据改合法地址）
 			candEntry("ipv6", "2002:c000:201::1", 1, 1),    // 6to4 2002::/16
 			candEntry("ipv6", "fd00::1", 1, 1),             // ULA fc00::/7（非 GUA）
 			candEntry("ipv6", "fe80::1", 1, 1),             // 链路本地 fe80::/10

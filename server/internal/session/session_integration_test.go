@@ -679,9 +679,12 @@ func TestReportPathBranchesTransactional(t *testing.T) {
 	}
 }
 
-// TestReportPathConcurrentExactlyOneMigrates 并发双 ReportPath 恰一迁移一
-// ErrConflict（Task 3 ②，-race 下跑）：条件 UPDATE 的 state 谓词 = 乐观锁，
-// 事件恰 +1、path_type 由胜者独写。
+// TestReportPathConcurrentExactlyOneMigrates 并发双 ReportPath 恰一次迁移
+// （Task 3 ②，-race 下跑）：迁移次数由条件 UPDATE 的 state 谓词钉死——事件恰
+// 3 行（accepted/connecting/connecting→transferring），并发后写者不落事件。
+// 败者结局随**读行时序**两态（F-B，CI 35721927117 分诊）：初始读行早于胜者提交
+// → 条件 UPDATE 0 行 → ErrConflict（ok=1, conflict=1）；晚于胜者提交 → 读到
+// transferring → 走「仅列更新」分支合法成功（ok=2, conflict=0）。断言接受双调度。
 func TestReportPathConcurrentExactlyOneMigrates(t *testing.T) {
 	svc, pool := newService(t)
 	sender, receiver := itDevice(t, pool), itDevice(t, pool)
@@ -713,16 +716,20 @@ func TestReportPathConcurrentExactlyOneMigrates(t *testing.T) {
 				t.Fatalf("round %d 意外错误: %v", round, err)
 			}
 		}
-		if okCount != 1 || conflictCount != 1 {
-			t.Fatalf("round %d: ok=%d conflict=%d, want 恰一迁移一 ErrConflict", round, okCount, conflictCount)
+		// 双调度判据（F-B）：冲突 (1,1) 与「仅列更新接棒」(2,0) 均合法，其余组合拒绝；
+		// 不变量 = 事件恰 3 行 + state=transferring + path_type 恒 ipv6（迁移胜者与
+		// 接棒后写者同值，列断言两调度通用）
+		if !(okCount == 1 && conflictCount == 1) && !(okCount == 2 && conflictCount == 0) {
+			t.Fatalf("round %d: ok=%d conflict=%d, want (1,1) 或 (2,0) 两种合法调度之一", round, okCount, conflictCount)
 		}
 		state, pathType, _, _, _ := itPathRow(t, pool, rec.ID)
 		if state != session.StateTransferring || pathType != "ipv6" {
 			t.Fatalf("round %d 行不符: state=%s path=%s", round, state, pathType)
 		}
-		// 事件 = 3 次迁移（accepted/connecting/胜者的 connecting→transferring），败者零写
+		// 事件 = 3 次迁移（accepted/connecting/胜者的 connecting→transferring）：
+		// 冲突败者零写，「仅列更新」接棒者同样零事件（migrate=false）
 		if evs := itEvents(t, pool, rec.ID); len(evs) != 3 {
-			t.Fatalf("round %d 事件 = %d 行, want 3（胜者独写）", round, len(evs))
+			t.Fatalf("round %d 事件 = %d 行, want 3（恰一次迁移）", round, len(evs))
 		}
 	}
 }
