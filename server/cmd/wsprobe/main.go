@@ -25,7 +25,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
-// wsWriteTimeout 单帧写出的有界超时（对齐 httpapi.wsOpTimeout 口径）。
+// wsWriteTimeout 单帧写出的有界超时（对齐 ws.OpTimeout 口径）。
 const wsWriteTimeout = 5 * time.Second
 
 func main() {
