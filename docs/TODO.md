@@ -1,0 +1,6 @@
+# TODO — 跨里程碑排期项（coding-forge 评估 loop「TODO」档落盘；plan-forge 工序 1 选材消费）
+
+| 日期 | 条目 | 触发条件 | 状态 |
+|---|---|---|---|
+| 2026-09-22 | resume-state `file_id` M1 纯转发不查表（来源 U-M1-04 plan §4 + §12 M9）：M2 收紧为查 files 表校验归属 + 契约负例 | M2 断点续传/resume 语义单元 plan 设计时 | open |
+| 2026-09-22 | connecting 态会话无超时桶（Sweep 仅 pending/transferring/paused 三桶，滞留 connecting 会话候选缓存不 Drop，≤48 条/会话；来源 U-M1-04 plan §13 Minor-①） | M2 会话超时表层设计（SRS 裁决归属）时 | open |

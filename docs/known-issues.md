@@ -9,3 +9,16 @@
 | KI-001 | 2026-09-22 | 2026-09-21-ui-handoff-integration-plan / 终审 | `docs/AeroFold-需求规格与技术架构报告.html` 仍为 **v0.5**，而同目录 SRS 已升至 **v0.8**；`README.md` 导览行将「SRS **v0.8**」与「可视化报告 HTML」并排陈列，易被读作同版【2026-09-22 关闭】SRS 升 v0.9 后已重跑生成脚本，报告 HTML 与 SRS 同版（v0.9）。 | 其他 | 下次需要对外展示 SRS 时；或 M2 启动前整理 docs/ 基线时 | closed |
 | KI-002 | 2026-09-22 | 2026-09-21-ui-handoff-integration-plan / 终审 | `docs/build_report.py:5` 的 `BASE = r"C:\Users\Administrator\WorkBuddy\2026-09-20-19-14-14"` 硬编码**已不存在的路径** → 报告生成脚本当前不可运行，故 KI-001 无法直接靠重跑脚本消解【2026-09-22 关闭】BASE 改为 os.path.dirname(os.path.abspath(__file__))，脚本可在仓库内运行。 | 其他 | 处置 KI-001 时（需先修 BASE 才能重生成报告） | closed |
 | KI-003 | 2026-09-22 | 2026-09-22-srs-v09-registry-and-latency-plan / 阶段 5 独立审查 | `docs/designs/web-ui/index.html` 与 `hifi.html` 的 KPI 卡内引用 `NFR-3.4` 处仍写「判定延迟 ≤ 15 s」，而 SRS v0.9 已统一为 **≤ 45 s**。本轮**有意不回改**原件（sha256 是收编时点原物哈希，改则溯源清单失真），改为在该目录 `README.md` 追加**勘误指针**处置 | 其他 | 设计稿需要重新交付 / 再生成时；或 M2 启动前整理 docs 基线时 | open |
+| KI-004 | 2026-09-22 | U-M1-02 终审 deferred（评估 #6） | `device_auth_challenges` 无生产回收，行随注册/挑战单调累积（数据膨胀）；低成本修法 = Consume 成功后同事务 DELETE + 过期行清扫 | 数据 | M5 压测/表膨胀治理批（与 auth_attempts/lockouts 膨胀同批处置） | open |
+| KI-005 | 2026-09-22 | U-M1-02 计划强制（评估 #7） | NonceStore Issue/Consume 用 `context.Background()`，不随请求取消（nonce.go:57/:70；plan 锁定签名无 ctx） | 其他 | auth 包签名重开轮（审计/信封重构）时传入请求 ctx | open |
+| KI-006 | 2026-09-22 | U-M1-02 计划强制（评估 #10） | `Config.Auditor` 收而不用——keys 审计实际在 Service 内同事务（F7），router.go 死装配字段 | 其他 | U-M1-06 装配轮：审计消费面仍缺则删字段（随 plan 权威修订） | open |
+| KI-007 | 2026-09-22 | U-M1-02 执行引入（评估 #11） | rotate handler 响应回读直挖 `svc.DB` 绕过 Service 抽象（keys.go:207-213；读回本为不复刻 ttl 规则，零行为缺陷） | 分层 | keys Service 扩读面（新端点/批量读）时抽 GetByKeyID 收编 | open |
+| KI-008 | 2026-09-22 | U-M1-02/U-M1-03 R4 复议维持（评估 #13） | challenge 401 与 token 验签前三分支 401 不 Record——IP 维限流计数盲区（devices.go:273/285/294），垃圾请求不计锁可无限打 DB | 限流 | U-M1-06 公网暴露前限流面复核：三分支补 Record(false)+断言更新 | open |
+| KI-009 | 2026-09-22 | U-M1-03（评估 #17） | TestNewInvalidAddr 触发 go-redis stderr 噪声（断言全 PASS，测试输出卫生） | 测试 | go-redis 升级或 redisc.New 增 logger 注入时静音 | open |
+| KI-010 | 2026-09-22 | U-M1-03（评估 #20） | `session.Create` 空 keyID 写侧不归 NULL——空串被 FK 拒→500 非静默；生产两入口恒非空无触发路径（防御缺口） | 其他 | session.Create 新增调用方或 keyID 可空来源出现时先归 NULL | open |
+| KI-011 | 2026-09-22 | U-M1-03 计划强制（评估 #21） | pair `recordSuccess` 先于 `Sessions.Create`（plan 校验序 8) 字面，两轮终审复核维持）——副作用 500 时 receiver/IP 桶计数虚高 | 限流 | pair 校验序重构/限流口径再裁定时把 Record 挪到副作用全成后 | open |
+| KI-012 | 2026-09-22 | U-M1-04 终审 a（评估 #22） | files `CreateForSession`/`UpsertMetadata` 双 INSERT 体逐字重复（service.go:59-74/88-103；DRY，批 ≤9 无性能面） | 其他 | files 第三调用方出现或 files 表扩列时抽私有 insertBatch | open |
+| KI-013 | 2026-09-22 | U-M1-04 终审 b（评估 #24） | sweeper 测试 goroutine 无 t.Cleanup 收口（泄漏但跨 fixture 无共享、ECS 12 轮证实休眠无害） | 测试 | sweeper 测试 fixture 重构（引入共享态/并行化）时补 | open |
+| KI-014 | 2026-09-22 | U-M1-04 终审 c（评估 #25） | teardown `pool.Close` 先于迟到连接 cleanup 的 SASL 错误日志噪声（无断言影响） | 测试 | teardown 助手重构或 CI 日志降噪轮处理 | open |
+| KI-015 | 2026-09-22 | U-M1-04 终审 d（评估 #28） | `measured_mbps` 无上界：≥10^6 撞 NUMERIC(8,2) → 500（安全失败无脏写；sessions.go:447 仅校验非负） | 契约 | M2 path/resume 契约负例集补全时加上界 400（badField=measured_mbps） | open |
+| KI-016 | 2026-09-22 | U-M1-04 终审 Minor-②（评估 #31） | 累计超限 400 可遗留 ghost 过滤计数（CountGhostFiltered 按 §7-1 步序先于 Add；单批 400 零计数——两形态分离已注记 U-M1-04 plan §13，语义无害） | 埋点 | M2 埋点严格化（计数移 Add 之后）或指标对账时 | open |
