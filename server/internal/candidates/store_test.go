@@ -54,6 +54,24 @@ func TestStoreAddCap24(t *testing.T) {
 	}
 }
 
+// TestStoreAddFirstBatchOverCap 首批超限（Ruling 2026-09-22，U-M1-04 Task 3 范围
+// 增量）：空 party 直提 25 条新键 → ErrTooMany——上限判定不得因 ps==nil 短路放行
+// （held 兜 0；handler 单批 1-24 校验失效或绕过 handler 直调 Store 时仍须拦截），
+// 且拒绝路径零副作用（对端可见恒 0）。
+func TestStoreAddFirstBatchOverCap(t *testing.T) {
+	s := New()
+	added, fv, err := s.Add("s", "a", genUnique("10.7.", MaxCandidatesPerParty+1))
+	if !errors.Is(err, ErrTooMany) {
+		t.Fatalf("首批 %d 条 err = %v, want ErrTooMany", MaxCandidatesPerParty+1, err)
+	}
+	if added != 0 || fv {
+		t.Errorf("超限返回 (%d, %v), want (0, false)", added, fv)
+	}
+	if got := len(s.Peer("s", "b")); got != 0 {
+		t.Errorf("拒绝后对端可见 = %d, want 0（零副作用）", got)
+	}
+}
+
 // TestStoreDedupKeepsFirst 去重键 = type+ip+port，重复保留首条（R-M1）：
 // 同键仅 priority 变化视重复；同 ip 改 type/port 为新键。
 func TestStoreDedupKeepsFirst(t *testing.T) {

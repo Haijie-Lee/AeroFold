@@ -109,10 +109,16 @@ func (s *Store) Add(sessionID, partyID string, batch []Candidate) (added int, fi
 	if len(fresh) == 0 {
 		return 0, false, nil
 	}
-	if ps != nil && len(ps.list)+len(fresh) > MaxCandidatesPerParty {
+	// 上限判定不做 ps==nil 短路（Ruling 2026-09-22，U-M1-04 Task 3 范围增量）：
+	// held 兜 0——首批即超限同样整批拒绝，防 handler 单批校验失效时 Store 层失守
+	held := 0
+	if ps != nil {
+		held = len(ps.list)
+	}
+	if held+len(fresh) > MaxCandidatesPerParty {
 		// 错误消息不含候选值（Q6 slog 红线同源：地址不入日志面）
 		return 0, false, fmt.Errorf("%w: held %d + batch %d > cap %d",
-			ErrTooMany, len(ps.list), len(fresh), MaxCandidatesPerParty)
+			ErrTooMany, held, len(fresh), MaxCandidatesPerParty)
 	}
 
 	if ps == nil {

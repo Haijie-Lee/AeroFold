@@ -121,6 +121,38 @@ func TestCanIllegalEdges(t *testing.T) {
 	}
 }
 
+// TestReportPathBranchMatrix POST path 状态门槛的 Q5 分支决策矩阵（Task 3 ②）：
+// 三活态各 (from,to,migrate) 逐格钉死——connecting→transferring 迁移、transferring
+// 仅列更新（无迁移）、paused→transferring 迁移（FR-4.6e 触发点）；accepted 无
+// accepted→transferring 边（未报候选不得建链完成）、pending 与终态与其余活态
+// 一律 ok=false（handler 层 409）。
+func TestReportPathBranchMatrix(t *testing.T) {
+	cases := []struct {
+		state               string
+		wantFrom, wantTo    string
+		wantMigrate, wantOK bool
+	}{
+		{StateConnecting, StateConnecting, StateTransferring, true, true},
+		{StateTransferring, StateTransferring, StateTransferring, false, true},
+		{StatePaused, StatePaused, StateTransferring, true, true},
+		{StateAccepted, "", "", false, false},
+		{StatePending, "", "", false, false},
+		{StateExpired, "", "", false, false}, // 终态
+		{StateCompleted, "", "", false, false},
+		{StateRelayVerifying, "", "", false, false},
+		{StateAwaitingConsent, "", "", false, false},
+		{StateVerifying, "", "", false, false},
+		{"no_such_state", "", "", false, false},
+	}
+	for _, tc := range cases {
+		from, to, migrate, ok := reportPathBranch(tc.state)
+		if from != tc.wantFrom || to != tc.wantTo || migrate != tc.wantMigrate || ok != tc.wantOK {
+			t.Errorf("reportPathBranch(%q) = (%q, %q, %v, %v), want (%q, %q, %v, %v)",
+				tc.state, from, to, migrate, ok, tc.wantFrom, tc.wantTo, tc.wantMigrate, tc.wantOK)
+		}
+	}
+}
+
 // TestTerminal 五终态真、八活态与拼写负向假。
 func TestTerminal(t *testing.T) {
 	for _, s := range []string{StateCompleted, StateRejected, StateFailed, StateExpired, StateAbandoned} {

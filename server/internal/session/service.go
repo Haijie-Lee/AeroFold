@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -155,6 +156,107 @@ func (s *Service) Transition(ctx context.Context, sessionID, from, to, pauseReas
 		return Record{}, err
 	}
 	return rec, nil
+}
+
+// reportPathBranch POST path 状态门槛的 Q5 分支决策（纯函数，state_test 表驱动钉死）：
+// connecting→transferring（迁移）/ transferring（仅列更新，无迁移无事件）/
+// paused→transferring（迁移，FR-4.6e 触发点）；accepted 无 accepted→transferring
+// 边（未报候选不得建链完成），pending、终态与其余活态一律 ok=false。
+func reportPathBranch(state string) (from, to string, migrate, ok bool) {
+	switch state {
+	case StateConnecting:
+		return StateConnecting, StateTransferring, true, true
+	case StateTransferring:
+		return StateTransferring, StateTransferring, false, true
+	case StatePaused:
+		return StatePaused, StateTransferring, true, true
+	default:
+		return "", "", false, false
+	}
+}
+
+// ReportPath 落一次链路 path 上报（R-I2 签名与事务语义；§7 时序 2 的服务端一半，
+// 双当事方均可上报——Q4 后写覆盖）。事务内：读行 → Q5 分支 → 条件 UPDATE（状态与
+// path_type/path_measured_mbps/path_selected_reason 同语句；mbps/reason 为 nil 不
+// 覆盖对应列）→ 真迁移才写 transfer_events（成对口径；transferring 仅列更新不稀释
+// 「事件行数 = 迁移次数」）。返回迁移后行与旧 path_type（NULL 归一空串，供口径②
+// prevPathType 判定）。条件 UPDATE 0 行 → 事务内重查定态：行消失 ErrNotFound、
+// 并发败者 ErrConflict（恰一迁移一冲突，集成测试 -race 钉死）。
+func (s *Service) ReportPath(ctx context.Context, sessionID, pathType string, mbps, reason *string, now time.Time) (Record, string, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return Record{}, "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rec, err := scanRecord(tx.QueryRow(ctx,
+		`SELECT `+recCols+` FROM sessions WHERE session_id = $1`, sessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Record{}, "", ErrNotFound
+	}
+	if err != nil {
+		return Record{}, "", err
+	}
+	from, to, migrate, ok := reportPathBranch(rec.State)
+	if !ok {
+		return Record{}, "", fmt.Errorf("%w: state %q does not accept path report", ErrConflict, rec.State)
+	}
+	// 旧 path_type 单列补读：复用 scanRecord 投影免十五列扫描面双维护（两读同事务，
+	// 正确性由条件 UPDATE 的 state 谓词兜底，不依赖快照一致性）
+	var prev *string
+	if err := tx.QueryRow(ctx,
+		`SELECT path_type FROM sessions WHERE session_id = $1`, sessionID).Scan(&prev); err != nil {
+		return Record{}, "", err
+	}
+	// pgx v5.11 numeric 编码面只收 float64/int64（pgtype/numeric.go PlanEncode 无
+	// string 分支）——mbps 串须 ParseFloat 还原；解析失败属契约破坏（handler 已
+	// 保证数值形态），按 500 级错误上抛
+	var mbpsVal, reasonVal any
+	if mbps != nil {
+		f, perr := strconv.ParseFloat(*mbps, 64)
+		if perr != nil {
+			return Record{}, "", fmt.Errorf("session: parse measured_mbps %q: %w", *mbps, perr)
+		}
+		mbpsVal = f
+	}
+	if reason != nil {
+		reasonVal = *reason
+	}
+	// pause_reason 恒写 NULL：恢复迁移顺带清暂停原因（Transition paused→transferring
+	// 同口径）；connecting/transferring 本无暂停原因，写 NULL 为无害幂等
+	updated, err := scanRecord(tx.QueryRow(ctx,
+		`UPDATE sessions SET state = $2, pause_reason = NULL, path_type = $3,
+		        path_measured_mbps = $4, path_selected_reason = $5, last_activity_at = $6
+		  WHERE session_id = $1 AND state = $7 RETURNING `+recCols,
+		sessionID, to, pathType, mbpsVal, reasonVal, now, from))
+	if errors.Is(err, pgx.ErrNoRows) {
+		// 条件 UPDATE 0 行：并发败者或行不存在。read committed 下 UPDATE 会等
+		// 并发写者提交后才判定，事务内重查必见新版本——据以区分两种错误
+		if _, qErr := scanRecord(tx.QueryRow(ctx,
+			`SELECT `+recCols+` FROM sessions WHERE session_id = $1`, sessionID)); errors.Is(qErr, pgx.ErrNoRows) {
+			return Record{}, "", ErrNotFound
+		} else if qErr != nil {
+			return Record{}, "", qErr
+		}
+		return Record{}, "", fmt.Errorf("%w: session %s no longer in state %q", ErrConflict, sessionID, from)
+	}
+	if err != nil {
+		return Record{}, "", err
+	}
+	if migrate {
+		// 仅真迁移落事件（reason 空串：path 上报无暂停/拒绝语义，A6 三键恒在）
+		if err := insertStateEvent(ctx, tx, sessionID, from, to, "", now); err != nil {
+			return Record{}, "", err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Record{}, "", err
+	}
+	prevType := ""
+	if prev != nil {
+		prevType = *prev
+	}
+	return updated, prevType, nil
 }
 
 // PauseByPeerOffline 仅把该接收端 state='transferring' 的会话迁到 paused（边 16 的

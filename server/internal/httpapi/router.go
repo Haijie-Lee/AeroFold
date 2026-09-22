@@ -17,6 +17,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
@@ -53,6 +54,10 @@ type Config struct {
 	// Keys+Allowlist+Sessions+Presence+Hub 七者齐备（§9 挂载表，缺一不挂，nil 容忍
 	// 沿用既有口径）。
 	Sessions *session.Service
+	// Candidates 候选进程内存储（U-M1-04 T3 装配）。sessions 组内 candidates
+	// POST/GET 双路由以它为挂载前置（Files 同判例——组内既有路由不受影响）；
+	// path/resume-state 不消费它。
+	Candidates *candidates.Store
 	// Files 文件元数据服务（U-M1-04 T1，R-I5 装配面）。pair 组挂载前置追加其一
 	//（Q8 行为契约要求 /pair 必落 files 行，handler 不做 nil 容忍——缺席即缺一不挂）；
 	// sessions 组的 POST files 路由同以它为挂载前置（组内既有三路由不受影响）。
@@ -203,13 +208,14 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		r.Route("/api/v1/sessions", func(sr chi.Router) {
 			sr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
 			sdeps := sessionDeps{
-				Pool:     cfg.Pool,
-				Sessions: cfg.Sessions,
-				Keys:     cfg.Keys,
-				Presence: cfg.Presence,
-				Hub:      cfg.Hub,
-				Limiter:  cfg.Limiter,
-				Files:    cfg.Files,
+				Pool:       cfg.Pool,
+				Sessions:   cfg.Sessions,
+				Keys:       cfg.Keys,
+				Presence:   cfg.Presence,
+				Hub:        cfg.Hub,
+				Limiter:    cfg.Limiter,
+				Files:      cfg.Files,
+				Candidates: cfg.Candidates,
 			}
 			sr.Get("/{id}", getSessionHandler(sdeps))
 			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
@@ -219,6 +225,14 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			if cfg.Files != nil {
 				sr.Post("/{id}/files", filesUpsertHandler(sdeps))
 			}
+			// candidates POST/GET（U-M1-04 T3）：Candidates 缺席不挂双路由（Files
+			// 同判例）；path/resume-state 依赖均为组级前置，随组挂载
+			if cfg.Candidates != nil {
+				sr.Post("/{id}/candidates", postCandidatesHandler(sdeps))
+				sr.Get("/{id}/candidates", getCandidatesHandler(sdeps))
+			}
+			sr.Post("/{id}/path", pathHandler(sdeps))
+			sr.Post("/{id}/resume-state", resumeStateHandler(sdeps))
 		})
 	}
 

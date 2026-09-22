@@ -14,6 +14,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
@@ -130,6 +131,11 @@ func main() {
 	// 端点共用；无新 env，由既有 DATABASE_URL 派生（与 Limiter/allowlist 同口径）
 	filesSvc := &files.Service{DB: pool}
 
+	// [U-M1-04 T3] 候选进程内存储装配（Q1）：candidates POST/GET 双路由消费；
+	// 进程内形态局限（重启丢失、多实例不可用）与挂起⑨同源——候选是瞬态转发数据，
+	// 客户端 Trickle 会重报
+	candStore := candidates.New()
+
 	// [T6] sweeper 装配（U-M1-03 T6；§9 分期）：OnPeerOffline 钩子在 router.go 装配处
 	// 注入（须与 Hub/Sessions 同源——钩子内直接引用二者）；清扫循环挂 rootCtx，
 	// shutdown 取消后 ticker 不再重挂（sweeper.StartSweeper 的 ctx 语义）
@@ -148,7 +154,7 @@ func main() {
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
-		Sessions: sessionSvc, Files: filesSvc,
+		Sessions: sessionSvc, Files: filesSvc, Candidates: candStore,
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)

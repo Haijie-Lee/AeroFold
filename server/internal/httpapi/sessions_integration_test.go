@@ -32,6 +32,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
@@ -49,14 +50,15 @@ var sessIPSeq atomic.Int32
 // sessFixture 会话集成测试栈：NewRouter 全量装配（devices/pair/sessions/allowlist/
 // receive/ws 六组同挂——§9 挂载表前置全数满足 → OnPeerOffline 真钩子就位）。
 type sessFixture struct {
-	t    *testing.T
-	ts   *httptest.Server
-	pool *store.Pool
-	rdb  *redisc.Client
-	hub  *ws.Hub
-	fc   *fakeClock
-	base time.Time // fc 原点：各用例期望值以此为锚（不用包级 wsItBase——fixture 每用例新建）
-	ip   string
+	t     *testing.T
+	ts    *httptest.Server
+	pool  *store.Pool
+	rdb   *redisc.Client
+	hub   *ws.Hub
+	fc    *fakeClock
+	base  time.Time // fc 原点：各用例期望值以此为锚（不用包级 wsItBase——fixture 每用例新建）
+	ip    string
+	cands *candidates.Store // candidates 双路由消费同一实例（U-M1-04 T3；终态清理用例直调 Drop）
 }
 
 func newSessFixture(t *testing.T) *sessFixture {
@@ -99,14 +101,16 @@ func newSessFixture(t *testing.T) *sessFixture {
 	hub := ws.NewHub()
 	base := time.Now().UTC().Truncate(time.Second)
 	fc := newFakeClock(base)
+	candStore := candidates.New()
 	fx := &sessFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc, base: base,
-		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1)}
+		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1), cands: candStore}
 	mux, err := NewRouter(Config{
 		Version: "sess-it", Pool: pool, Signer: signer,
 		Limiter: &ratelimit.Limiter{DB: pool}, Keys: keySvc,
 		Allowlist: &allowlist.Service{DB: pool}, Auditor: &audit.Logger{DB: pool},
 		Sessions: &session.Service{DB: pool}, Files: &files.Service{DB: pool},
-		Redis: rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
+		Candidates: candStore,
+		Redis:      rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)

@@ -576,3 +576,153 @@ func TestRejectWritesEndedAt(t *testing.T) {
 		t.Fatalf("事件 = %+v, want reason=busy", evs)
 	}
 }
+
+// ---- ReportPath（U-M1-04 Task 3 ②，R-I2 事务语义） ----
+
+// itPathRow 读会话行 path_* 投影（mbps 以 ::text 归一 NUMERIC(8,2) 文本形态断言）。
+func itPathRow(t *testing.T, pool *store.Pool, id string) (state, pathType string, mbps, reason *string, pause *string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(),
+		`SELECT state, COALESCE(path_type, ''), path_measured_mbps::text, path_selected_reason, pause_reason
+		   FROM sessions WHERE session_id = $1`, id).
+		Scan(&state, &pathType, &mbps, &reason, &pause); err != nil {
+		t.Fatalf("path row %s: %v", id, err)
+	}
+	return
+}
+
+// TestReportPathBranchesTransactional Q5 分支的事务语义（Task 3 ② 集成面）：
+// connecting→transferring 迁移+事件+三列落库；transferring 再报仅列更新（prevPathType
+// 回读旧值、事件零新增）；nil mbps/reason 不覆盖列（NULL 不覆盖非空列语义）；
+// paused→transferring 迁移（FR-4.6e 触发点）顺带清 pause_reason；accepted/pending/
+// 终态 ErrConflict、查无 ErrNotFound。
+func TestReportPathBranchesTransactional(t *testing.T) {
+	svc, pool := newService(t)
+	sender, receiver := itDevice(t, pool), itDevice(t, pool)
+	keyID := itKey(t, pool, receiver)
+	ctx := context.Background()
+
+	rec := mustCreate(t, svc, sender, receiver, keyID)
+	rec = mustTo(t, svc, rec, session.StateAccepted, 1)
+	rec = mustTo(t, svc, rec, session.StateConnecting, 2)
+
+	// ① connecting → transferring：迁移 + 事件 + 三列同语句落库 + prevPathType 为空串
+	mbps, reason := "42.5", "fastest"
+	upd, prev, err := svc.ReportPath(ctx, rec.ID, "ipv6", &mbps, &reason, itNow.Add(10*time.Second))
+	if err != nil || upd.State != session.StateTransferring || prev != "" {
+		t.Fatalf("① ReportPath = (%+v, %q, %v), want (transferring, \"\", nil)", upd, prev, err)
+	}
+	state, pathType, gotMbps, gotReason, _ := itPathRow(t, pool, rec.ID)
+	if state != session.StateTransferring || pathType != "ipv6" || gotMbps == nil || *gotMbps != "42.50" || gotReason == nil || *gotReason != "fastest" {
+		t.Fatalf("① 行不符: state=%s path=%s mbps=%v reason=%v", state, pathType, gotMbps, gotReason)
+	}
+	if evs := itEvents(t, pool, rec.ID); len(evs) != 3 || evs[2].from != session.StateConnecting || evs[2].to != session.StateTransferring {
+		t.Fatalf("① 事件 = %+v, want 3 行且末笔 connecting->transferring", evs)
+	}
+
+	// ② transferring 再报：仅列更新（后写覆盖）、无迁移无新事件、prevPathType=ipv6
+	mbps2, reason2 := "99.25", "relay_faster_than_direct"
+	upd2, prev2, err := svc.ReportPath(ctx, rec.ID, "lan", &mbps2, &reason2, itNow.Add(11*time.Second))
+	if err != nil || upd2.State != session.StateTransferring || prev2 != "ipv6" {
+		t.Fatalf("② ReportPath = (%+v, %q, %v), want (transferring, ipv6, nil)", upd2, prev2, err)
+	}
+	if _, pathType, gotMbps, gotReason, _ := itPathRow(t, pool, rec.ID); pathType != "lan" || gotMbps == nil || *gotMbps != "99.25" || gotReason == nil || *gotReason != "relay_faster_than_direct" {
+		t.Fatalf("② 列更新不符: path=%s mbps=%v reason=%v", pathType, gotMbps, gotReason)
+	}
+	if evs := itEvents(t, pool, rec.ID); len(evs) != 3 {
+		t.Fatalf("② 事件 = %d 行, want 3（仅列更新不落事件）", len(evs))
+	}
+
+	// ③ nil mbps/reason：path_type 覆盖为 relay、mbps/reason 保留原值（NULL 不覆盖）
+	upd3, prev3, err := svc.ReportPath(ctx, rec.ID, "relay", nil, nil, itNow.Add(12*time.Second))
+	if err != nil || upd3.State != session.StateTransferring || prev3 != "lan" {
+		t.Fatalf("③ ReportPath = (%+v, %q, %v), want (transferring, lan, nil)", upd3, prev3, err)
+	}
+	if _, pathType, gotMbps, gotReason, _ := itPathRow(t, pool, rec.ID); pathType != "relay" || gotMbps == nil || *gotMbps != "99.25" || gotReason == nil || *gotReason != "relay_faster_than_direct" {
+		t.Fatalf("③ nil 不覆盖不符: path=%s mbps=%v reason=%v", pathType, gotMbps, gotReason)
+	}
+
+	// ④ paused → transferring：迁移 + 事件 + pause_reason 顺带清空（Transition 同口径）
+	paused := mustTo(t, svc, upd3, session.StatePaused, 13)
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET pause_reason = 'peer_offline' WHERE session_id = $1`, paused.ID); err != nil { // 模拟 FR-4.6d 落因
+		t.Fatalf("set pause_reason: %v", err)
+	}
+	upd4, prev4, err := svc.ReportPath(ctx, rec.ID, "tcp_punch", nil, nil, itNow.Add(14*time.Second))
+	if err != nil || upd4.State != session.StateTransferring || prev4 != "relay" {
+		t.Fatalf("④ ReportPath = (%+v, %q, %v), want (transferring, relay, nil)", upd4, prev4, err)
+	}
+	if state, _, _, _, pause := itPathRow(t, pool, rec.ID); state != session.StateTransferring || pause != nil {
+		t.Fatalf("④ 恢复不符: state=%s pause=%v, want transferring + NULL pause", state, pause)
+	}
+	if evs := itEvents(t, pool, rec.ID); len(evs) != 5 || evs[4].from != session.StatePaused || evs[4].to != session.StateTransferring {
+		t.Fatalf("④ 事件 = %+v, want 5 行且末笔 paused->transferring", evs)
+	}
+
+	// ⑤ 冲突与查无：accepted/pending/终态 ErrConflict；未知 id ErrNotFound
+	acc := mustCreate(t, svc, sender, receiver, keyID)
+	acc = mustTo(t, svc, acc, session.StateAccepted, 1)
+	pend := mustCreate(t, svc, sender, receiver, keyID)
+	rejected := mustTo(t, svc, mustCreate(t, svc, sender, receiver, keyID), session.StateRejected, 1)
+	for _, tc := range []struct {
+		name string
+		id   string
+		want error
+	}{
+		{"accepted", acc.ID, session.ErrConflict},
+		{"pending", pend.ID, session.ErrConflict},
+		{"terminal", rejected.ID, session.ErrConflict},
+		{"missing", "sess_does_not_exist", session.ErrNotFound},
+	} {
+		if _, _, err := svc.ReportPath(ctx, tc.id, "lan", nil, nil, itNow); !errors.Is(err, tc.want) {
+			t.Fatalf("⑤ %s err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestReportPathConcurrentExactlyOneMigrates 并发双 ReportPath 恰一迁移一
+// ErrConflict（Task 3 ②，-race 下跑）：条件 UPDATE 的 state 谓词 = 乐观锁，
+// 事件恰 +1、path_type 由胜者独写。
+func TestReportPathConcurrentExactlyOneMigrates(t *testing.T) {
+	svc, pool := newService(t)
+	sender, receiver := itDevice(t, pool), itDevice(t, pool)
+	keyID := itKey(t, pool, receiver)
+
+	for round := 0; round < 5; round++ {
+		rec := mustCreate(t, svc, sender, receiver, keyID)
+		rec = mustTo(t, svc, rec, session.StateAccepted, 1)
+		rec = mustTo(t, svc, rec, session.StateConnecting, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				mbps := "10.5"
+				_, _, errs[i] = svc.ReportPath(context.Background(), rec.ID, "ipv6", &mbps, nil, itNow)
+			}(i)
+		}
+		wg.Wait()
+		okCount, conflictCount := 0, 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				okCount++
+			case errors.Is(err, session.ErrConflict):
+				conflictCount++
+			default:
+				t.Fatalf("round %d 意外错误: %v", round, err)
+			}
+		}
+		if okCount != 1 || conflictCount != 1 {
+			t.Fatalf("round %d: ok=%d conflict=%d, want 恰一迁移一 ErrConflict", round, okCount, conflictCount)
+		}
+		state, pathType, _, _, _ := itPathRow(t, pool, rec.ID)
+		if state != session.StateTransferring || pathType != "ipv6" {
+			t.Fatalf("round %d 行不符: state=%s path=%s", round, state, pathType)
+		}
+		// 事件 = 3 次迁移（accepted/connecting/胜者的 connecting→transferring），败者零写
+		if evs := itEvents(t, pool, rec.ID); len(evs) != 3 {
+			t.Fatalf("round %d 事件 = %d 行, want 3（胜者独写）", round, len(evs))
+		}
+	}
+}

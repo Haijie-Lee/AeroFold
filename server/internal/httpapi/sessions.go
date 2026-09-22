@@ -12,12 +12,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
+	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
@@ -48,9 +51,34 @@ type sessionDeps struct {
 	// handler 的注入面按 pairDeps.Files 同构补齐）。nil 容忍：缺席时仅不挂
 	// POST files 路由（router.go），组内既有三路由不受影响。
 	Files *files.Service
+	// Candidates 候选进程内存储（U-M1-04 Task 3 装配；candidates POST/GET 双路由
+	// 消费，path/resume-state 不消费）。nil 容忍沿 Files 判例：缺席时仅不挂
+	// candidates 双路由（router.go），组内既有路由不受影响。
+	Candidates *candidates.Store
 }
 
 // ---- 出站 WS 载荷（§4 出站事件逐字表键名） ----
+
+// eventResumeState resume.state 出站事件名（SRS §6.6 :2136 逐字，R-CONTRACT-2；
+// v1 误判「§6.6 漏列」已撤销——R-C1）。
+const eventResumeState = "resume.state"
+
+// MaxResumeBitmapRanges resume-state bitmap_ranges 长度防炸上界（plan §5 常量表
+// 唯一出处；REVISION v1.3 A3——SRS 静默，B4 校验落点）。
+const MaxResumeBitmapRanges = 4096
+
+// pathTypes / pathReasons POST path 枚举闭集：path_type 五值 = :1901 列注释 +
+// 0002 迁移列注释逐字（A5：SRS :2025 旧词 udp_punch 与 :1901 ipv4_punch 内部
+// 不一致，按已建迁移取 ipv4_punch）；selected_reason 五值 = §4 端点表逐字。
+var (
+	pathTypes = map[string]bool{
+		"lan": true, "ipv4_punch": true, "tcp_punch": true, "ipv6": true, "relay": true,
+	}
+	pathReasons = map[string]bool{
+		"fastest": true, "relay_faster_than_direct": true, "strict_direct": true,
+		"health_prior": true, "only_available": true,
+	}
+)
 
 // pairAcceptedEvent pair.accepted 载荷：candidates 恒存在为空数组（A8④：键名取契约
 // §4.2 的 candidates；由 U-M1-04 填充），空切片（非 nil）保证序列化为 []。
@@ -335,4 +363,263 @@ func validateUpsertFiles(fs []files.InputFile) bool {
 		}
 	}
 	return true
+}
+
+// ---- path / resume-state（U-M1-04 Task 3 ③） ----
+
+// pathReportRequest POST path 请求体（§4 端点表逐字键名）。MeasuredMbps 以 float64
+// 承接 JSON 数值——pgx numeric 编码面不收裸 string，经 FormatFloat 归一十进制串
+// 传 ReportPath（session 包内 ParseFloat 还原，往返无损）；SelectedReason 指针承
+// 「可空、NULL 不覆盖」三态。
+type pathReportRequest struct {
+	PathType       string   `json:"path_type"`
+	MeasuredMbps   *float64 `json:"measured_mbps"`
+	SelectedReason *string  `json:"selected_reason"`
+}
+
+// pathStateResponse POST path 响应（§4 端点表逐字：恰 {"state"} 一键）。
+type pathStateResponse struct {
+	State string `json:"state"`
+}
+
+// resumeStateRequest POST resume-state 请求体（SRS :2136 四键逐字）。bitmap_ranges
+// 为 [idx,crc32c] 二元组数组；file_id M1 不查表校验（纯转发语义，M2 收紧登记）。
+type resumeStateRequest struct {
+	FileID           string      `json:"file_id"`
+	ContiguousOffset int64       `json:"contiguous_offset"`
+	BitmapRanges     [][2]uint64 `json:"bitmap_ranges"`
+	VerifiedOK       bool        `json:"verified_ok"`
+}
+
+// resumeStateEvent resume.state 载荷（:2136 四键逐字 + 服务端转发补 session_id
+// ——REVISION v1.3 A1 修正式）。
+type resumeStateEvent struct {
+	SessionID        string      `json:"session_id"`
+	FileID           string      `json:"file_id"`
+	ContiguousOffset int64       `json:"contiguous_offset"`
+	BitmapRanges     [][2]uint64 `json:"bitmap_ranges"`
+	VerifiedOK       bool        `json:"verified_ok"`
+}
+
+// pathHandler POST /api/v1/sessions/{id}/path（§7 时序 2）：IP Check 前置 → decode
+// → party → 字段校验 → ReportPath（Q5 分支在 session 包事务内，R-I2）→ 口径②
+// 计数（Q7/R-B3：本次 ipv6 且旧值非 ipv6）→ Record → 200 {"state"}。双当事方均
+// 可上报（Q4 后写覆盖——成本归因以最终值为准）。
+func pathHandler(d sessionDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		deviceID, ok := authedDeviceID(w, r)
+		if !ok {
+			return
+		}
+		now := time.Now().UTC()
+		// IP 维 Check 前置（R-I7；429 拒绝即失败出口 → Record(IP,false)）
+		if d.Limiter != nil {
+			allowed, retryAfter, err := d.Limiter.Check(r.Context(), ratelimit.KindIP, clientIP(r), now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				d.recordIPFailure(r, now)
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
+		var req pathReportRequest
+		if !decodeJSON(w, r, &req) {
+			d.recordIPFailure(r, now)
+			return
+		}
+		rec, ok := partyOr404(w, r, d, chi.URLParam(r, "id"), deviceID)
+		if !ok {
+			return // 404 不计数（candidates 同口径）
+		}
+		// path_type 必填且 ∈ 5 值；selected_reason 携带时须 ∈ 5 值；measured_mbps
+		// 携带时须非负（实测吞吐无负值，负向 400 防脏列）
+		if !pathTypes[req.PathType] ||
+			(req.SelectedReason != nil && !pathReasons[*req.SelectedReason]) ||
+			(req.MeasuredMbps != nil && *req.MeasuredMbps < 0) {
+			d.recordIPFailure(r, now)
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "path validation failed",
+				map[string]any{"fields": []string{"path_type"}})
+			return
+		}
+		var mbps *string
+		if req.MeasuredMbps != nil {
+			// 最短十进制串（-1 精度）往返 ParseFloat 无损；NUMERIC(8,2) 舍入由列约束承担
+			s := strconv.FormatFloat(*req.MeasuredMbps, 'f', -1, 64)
+			mbps = &s
+		}
+		next, prev, err := d.Sessions.ReportPath(r.Context(), rec.ID, req.PathType, mbps, req.SelectedReason, now)
+		if errors.Is(err, session.ErrConflict) {
+			d.recordIPFailure(r, now)
+			writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not accept path report", nil)
+			return
+		}
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil)
+			return
+		}
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		// 口径②「入站实际可达」（Q7/R-B3）：本次 path_type=ipv6 且旧值非 ipv6 才
+		// 计数——近似会话级去重（病态翻转多计已登记 plan §10，落库事实可 SQL 裁决）
+		if req.PathType == "ipv6" && prev != "ipv6" {
+			obs.CountIPv6Established()
+		}
+		if !d.recordIPSuccess(w, r, now) {
+			return
+		}
+		writeJSON(w, http.StatusOK, pathStateResponse{State: next.State})
+	}
+}
+
+// resumeStateHandler POST /api/v1/sessions/{id}/resume-state（FR-4.6e 触发点，
+// §7 时序 3）：IP Check 前置 → decode → receiver 专属（sender/非当事方同 404 不
+// 泄露，B6/R-B6）→ receiver 维 Check（R-M5：对齐 pairHandler KindReceiver 口径）
+// → bitmap_ranges 上限（B4）→ 状态门槛 → 仅 paused 迁移 → 转发 sender → Record
+// （receiver + IP 双维）→ 200 {}。connecting/transferring 仅转发不迁移（Q5 逐字）。
+func resumeStateHandler(d sessionDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		deviceID, ok := authedDeviceID(w, r)
+		if !ok {
+			return
+		}
+		now := time.Now().UTC()
+		if d.Limiter != nil {
+			allowed, retryAfter, err := d.Limiter.Check(r.Context(), ratelimit.KindIP, clientIP(r), now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				d.recordIPFailure(r, now)
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
+		var req resumeStateRequest
+		if !decodeJSON(w, r, &req) {
+			d.recordIPFailure(r, now)
+			return
+		}
+		rec, ok := partyOr404(w, r, d, chi.URLParam(r, "id"), deviceID)
+		if !ok {
+			return // 404 不计数（candidates 同口径）
+		}
+		// receiver 专属：角色不符的同当事方亦 404——先当事方后角色（accept 判例）
+		if rec.ReceiverDeviceID != deviceID {
+			writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil)
+			return
+		}
+		// receiver 维 Check：归属已确定，拒绝出口双维留痕（pair 第 3) 步在归属未定
+		// 时只计 IP 维，此处归属已定故用 recordReceiverFailure——R-M5 口径的落地差异）
+		if d.Limiter != nil {
+			allowed, retryAfter, err := d.Limiter.Check(r.Context(), ratelimit.KindReceiver, deviceID, now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				d.recordReceiverFailure(r, deviceID, now)
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
+		// bitmap_ranges 上限（B4）：先于状态门槛——400 类校验全部先于迁移副作用
+		//（R-I3 同源排序纪律）
+		if len(req.BitmapRanges) > MaxResumeBitmapRanges {
+			d.recordReceiverFailure(r, deviceID, now)
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "bitmap_ranges validation failed",
+				map[string]any{"fields": []string{"bitmap_ranges"}})
+			return
+		}
+		// 状态门槛（Q5）：paused/transferring/connecting 可报，其余 409
+		switch rec.State {
+		case session.StatePaused, session.StateTransferring, session.StateConnecting:
+		default:
+			d.recordReceiverFailure(r, deviceID, now)
+			writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not accept resume report", nil)
+			return
+		}
+		// 仅 paused 迁移（conflict 409；恢复顺带清 pause_reason——Transition 同语义）
+		if rec.State == session.StatePaused {
+			if _, err := d.Sessions.Transition(r.Context(), rec.ID, session.StatePaused, session.StateTransferring, "", "", now); err != nil {
+				if errors.Is(err, session.ErrConflict) || errors.Is(err, session.ErrTransition) {
+					d.recordReceiverFailure(r, deviceID, now)
+					writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "session is not paused", nil)
+					return
+				}
+				if errors.Is(err, session.ErrNotFound) {
+					writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil)
+					return
+				}
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+		}
+		// 落库后转发发送端（accept 推送同序）；0 投递记 warn（hub 注释承诺）
+		if n := d.Hub.Send(rec.SenderDeviceID, eventResumeState, resumeStateEvent{
+			SessionID:        rec.ID,
+			FileID:           req.FileID,
+			ContiguousOffset: req.ContiguousOffset,
+			BitmapRanges:     req.BitmapRanges,
+			VerifiedOK:       req.VerifiedOK,
+		}); n == 0 {
+			slog.Warn("session event delivered to 0 connections", "event", eventResumeState, "session_id", rec.ID)
+		}
+		// 成功 Record：receiver 维 + IP 维（计数通道故障不静默放行）
+		if d.Limiter != nil {
+			if err := d.Limiter.Record(r.Context(), ratelimit.KindReceiver, deviceID, true, now); err != nil {
+				slog.Error("session limiter record failed", "kind", ratelimit.KindReceiver, "err", err)
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !d.recordIPSuccess(w, r, now) {
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+// ---- 限流留痕助手（sessionDeps 版，pair.go pairDeps 同名同口径） ----
+
+// recordIPSuccess sessions 组 POST 端点的 IP 维成功留痕（pair recordSuccess 单维
+// 版）：Record 先于成功响应，计数通道故障不静默放行（→500）。
+func (d sessionDeps) recordIPSuccess(w http.ResponseWriter, r *http.Request, now time.Time) bool {
+	if d.Limiter == nil {
+		return true
+	}
+	if err := d.Limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), true, now); err != nil {
+		slog.Error("session limiter record failed", "kind", ratelimit.KindIP, "err", err)
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+		return false
+	}
+	return true
+}
+
+// recordIPFailure IP 维失败留痕（decode 400 / Check 拒绝 / 业务 400·409 出口共用）；
+// 留痕失败降级为日志：拒绝判定已成立，不因计数通道故障改写业务响应（pair 同口径）。
+func (d sessionDeps) recordIPFailure(r *http.Request, now time.Time) {
+	if d.Limiter == nil {
+		return
+	}
+	if err := d.Limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), false, now); err != nil {
+		slog.Error("session limiter record failed", "kind", ratelimit.KindIP, "err", err)
+	}
+}
+
+// recordReceiverFailure 归属已确定的失败出口：IP + receiver 双维落（pair
+// recordReceiverFailure 同构；bitmap 400 / 状态 409 / Check 拒绝共用）。
+func (d sessionDeps) recordReceiverFailure(r *http.Request, receiverID string, now time.Time) {
+	d.recordIPFailure(r, now)
+	if d.Limiter == nil {
+		return
+	}
+	if err := d.Limiter.Record(r.Context(), ratelimit.KindReceiver, receiverID, false, now); err != nil {
+		slog.Error("session limiter record failed", "kind", ratelimit.KindReceiver, "err", err)
+	}
 }
