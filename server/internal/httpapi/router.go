@@ -17,6 +17,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
@@ -52,6 +53,10 @@ type Config struct {
 	// Keys+Allowlist+Sessions+Presence+Hub 七者齐备（§9 挂载表，缺一不挂，nil 容忍
 	// 沿用既有口径）。
 	Sessions *session.Service
+	// Files 文件元数据服务（U-M1-04 T1，R-I5 装配面）。pair 组挂载前置追加其一
+	//（Q8 行为契约要求 /pair 必落 files 行，handler 不做 nil 容忍——缺席即缺一不挂）；
+	// sessions 组的 POST files 路由同以它为挂载前置（组内既有三路由不受影响）。
+	Files *files.Service
 	// Auditor 密钥审计写入器（Task 5 装配位；消费点见 Keys 注释）。
 	Auditor *audit.Logger
 	// Redis 客户端（U-M1-03 T1）。/api/v1/ws 挂载要求 Pool+Signer+Redis+Hub+Presence
@@ -168,9 +173,10 @@ func NewRouter(cfg Config) (http.Handler, error) {
 
 	// pair 组（U-M1-03 T5）：端点表 Bearer 列——POST /prepare（预检，不下发凭证不
 	// 消耗密钥）与 POST /（/api/v1/pair 本体，409 二次在线校验）；挂载前置 =
-	// Pool+Signer+Keys+Allowlist+Sessions+Presence+Hub 七者齐备（§9 挂载表，缺一不挂）
+	// Pool+Signer+Keys+Allowlist+Sessions+Presence+Hub+Files 八者齐备（§9 挂载表 +
+	// U-M1-04 R-I5 追加 Files，缺一不挂——Q8 要求 /pair 必落 files 行）
 	if cfg.Pool != nil && cfg.Signer != nil && cfg.Keys != nil && cfg.Allowlist != nil &&
-		cfg.Sessions != nil && cfg.Presence != nil && cfg.Hub != nil {
+		cfg.Sessions != nil && cfg.Presence != nil && cfg.Hub != nil && cfg.Files != nil {
 		r.Route("/api/v1/pair", func(pr chi.Router) {
 			pr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
 			deps := pairDeps{
@@ -181,6 +187,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				Presence:  cfg.Presence,
 				Hub:       cfg.Hub,
 				Limiter:   cfg.Limiter,
+				Files:     cfg.Files,
 			}
 			pr.Post("/prepare", pairPrepareHandler(deps))
 			pr.Post("/", pairHandler(deps))
@@ -202,10 +209,16 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				Presence: cfg.Presence,
 				Hub:      cfg.Hub,
 				Limiter:  cfg.Limiter,
+				Files:    cfg.Files,
 			}
 			sr.Get("/{id}", getSessionHandler(sdeps))
 			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
 			sr.Post("/{id}/reject", rejectSessionHandler(sdeps))
+			// POST files（U-M1-04 R-C2）：Files 缺席不挂本路由（devices 组 presence
+			// 子组先例——组内追加路由以自身依赖为挂载前置，不影响既有三路由）
+			if cfg.Files != nil {
+				sr.Post("/{id}/files", filesUpsertHandler(sdeps))
+			}
 		})
 	}
 

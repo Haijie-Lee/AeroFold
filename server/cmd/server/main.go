@@ -14,6 +14,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
@@ -125,6 +126,10 @@ func main() {
 	//（OnPeerOffline 钩子注入与 sweeper 启动属 T6）
 	sessionSvc := &session.Service{DB: pool}
 
+	// [U-M1-04 T1] files 元数据装配（R-I5）：/pair 落 files 行（Q8）与 POST files
+	// 端点共用；无新 env，由既有 DATABASE_URL 派生（与 Limiter/allowlist 同口径）
+	filesSvc := &files.Service{DB: pool}
+
 	// [T6] sweeper 装配（U-M1-03 T6；§9 分期）：OnPeerOffline 钩子在 router.go 装配处
 	// 注入（须与 Hub/Sessions 同源——钩子内直接引用二者）；清扫循环挂 rootCtx，
 	// shutdown 取消后 ticker 不再重挂（sweeper.StartSweeper 的 ctx 语义）
@@ -143,7 +148,7 @@ func main() {
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
-		Sessions: sessionSvc,
+		Sessions: sessionSvc, Files: filesSvc,
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)

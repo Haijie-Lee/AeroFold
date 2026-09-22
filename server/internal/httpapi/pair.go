@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
+	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
@@ -36,7 +37,7 @@ const (
 )
 
 // pairDeps 配对端点聚合注入（plan §6 逐字；字段全 nil 容忍——挂载前置校验在
-// router.go 按 §9 挂载表执行，Limiter 之外的缺项缺一不挂）。
+// router.go 按 §9 挂载表执行，Limiter 之外的缺项缺一不挂；Files 例外见其注释）。
 type pairDeps struct {
 	Pool      *store.Pool
 	Keys      *keys.Service
@@ -45,6 +46,10 @@ type pairDeps struct {
 	Presence  *presence.Service
 	Hub       *ws.Hub
 	Limiter   *ratelimit.Limiter
+	// Files 文件元数据服务（U-M1-04 R-I5 装配面）。唯一不做 nil 容忍的成员：
+	// Q8 行为契约要求 /pair 必落 files 行，静默跳过属违约，故 router.go 将其
+	// 列入 pair 组挂载前置（缺一不挂）。
+	Files *files.Service
 }
 
 // ---- 请求体（§4 请求体矩阵逐字字段名） ----
@@ -266,6 +271,14 @@ func pairHandler(d pairDeps) http.HandlerFunc {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
 		}
+		// Q8（I6 裁定）：files 行落库是 /pair 的不可逆副作用，排在 Subscribe/Send
+		// 推送之前——失败 → 500 且不推送（接收端未获通知由发送端 GET /sessions/{id}
+		// 对账或重建会话兜底，plan 风险表行 1）；会话行已建不回滚（U-M1-03 accept
+		// Consume 判例同序）。fixed 直通与 temp pending 两路径同 Behavior。
+		if err := d.Files.CreateForSession(r.Context(), rec.ID, toInputFiles(req.Files), now); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
 		// R-PRESENCE-SUB 双点之二；落库后推送（brief「落库后推送」顺序逐字）
 		d.Hub.Subscribe(sender, target.deviceID)
 
@@ -471,6 +484,16 @@ func validatePairFiles(files []pairFile) (int64, bool) {
 		total += f.Size
 	}
 	return total, true
+}
+
+// toInputFiles pair 请求体文件项 → files.Service 输入（R-M2 形状转换，字段逐一对应；
+// 调用前置 = validatePairFiles 已通过）。
+func toInputFiles(fs []pairFile) []files.InputFile {
+	out := make([]files.InputFile, len(fs))
+	for i, f := range fs {
+		out[i] = files.InputFile{RelPath: f.RelPath, Size: f.Size, Hash: f.Hash}
+	}
+	return out
 }
 
 // recordSuccess 校验序第 8) 步：receiver 维成功留痕 + IP 维；失败 → 500（对齐

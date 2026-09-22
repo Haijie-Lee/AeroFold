@@ -32,6 +32,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
@@ -104,8 +105,8 @@ func newSessFixture(t *testing.T) *sessFixture {
 		Version: "sess-it", Pool: pool, Signer: signer,
 		Limiter: &ratelimit.Limiter{DB: pool}, Keys: keySvc,
 		Allowlist: &allowlist.Service{DB: pool}, Auditor: &audit.Logger{DB: pool},
-		Sessions: &session.Service{DB: pool},
-		Redis:    rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
+		Sessions: &session.Service{DB: pool}, Files: &files.Service{DB: pool},
+		Redis: rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)

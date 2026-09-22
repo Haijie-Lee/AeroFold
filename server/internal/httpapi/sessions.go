@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
@@ -43,6 +44,10 @@ type sessionDeps struct {
 	Presence *presence.Service
 	Hub      *ws.Hub
 	Limiter  *ratelimit.Limiter
+	// Files 文件元数据服务（U-M1-04 R-C2 装配；plan §6 未列本字段——POST files
+	// handler 的注入面按 pairDeps.Files 同构补齐）。nil 容忍：缺席时仅不挂
+	// POST files 路由（router.go），组内既有三路由不受影响。
+	Files *files.Service
 }
 
 // ---- 出站 WS 载荷（§4 出站事件逐字表键名） ----
@@ -95,6 +100,12 @@ type rejectSessionRequest struct {
 
 // maxRejectReason reason 长度上限（契约 §3.6 :130 逐字 256）。
 const maxRejectReason = 256
+
+// filesUpsertRequest POST /{id}/files 请求体（plan §4 端点表 R-C2 行逐字键名；
+// 条目形状复用 files.InputFile 的 json 标签——与 /pair files[] 同构，R-M2）。
+type filesUpsertRequest struct {
+	Files []files.InputFile `json:"files"`
+}
 
 // newSessionResponse Record → A5 投影（时间出口 UTC 归一集中此处，处理器零散格式化）。
 func newSessionResponse(rec session.Record) sessionResponse {
@@ -268,4 +279,60 @@ func rejectSessionHandler(d sessionDeps) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, struct{}{})
 	}
+}
+
+// filesUpsertHandler POST /api/v1/sessions/{id}/files（plan R-C2 认领；§7 时序 4
+// 逐字：decode → party → 状态门槛 → 批量与字段校验 → UpsertMetadata → 200 {}）。
+// 元数据声明端点：直连路径下仅登记元数据、数据不经此接口（SRS §6.5 端点表
+// POST /sessions/{id}/files 行锚点词「声明文件元数据」），故无 WS 推送；
+// 状态门槛 = accepted/connecting/transferring（plan §4 表「元数据声明」行逐字），
+// 其余（含 pending 与终态）→ 409。
+func filesUpsertHandler(d sessionDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		deviceID, ok := authedDeviceID(w, r)
+		if !ok {
+			return
+		}
+		var req filesUpsertRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		rec, ok := partyOr404(w, r, d, chi.URLParam(r, "id"), deviceID)
+		if !ok {
+			return
+		}
+		// 状态门槛先于字段校验（brief 步骤⑤顺序逐字）；与 accept 同判：门槛外
+		// 不做任何写副作用
+		switch rec.State {
+		case session.StateAccepted, session.StateConnecting, session.StateTransferring:
+		default:
+			writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not allow file metadata declaration", nil)
+			return
+		}
+		if !validateUpsertFiles(req.Files) {
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "files validation failed",
+				map[string]any{"fields": []string{"files"}})
+			return
+		}
+		if err := d.Files.UpsertMetadata(r.Context(), rec.ID, req.Files); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+// validateUpsertFiles POST files 请求体校验：1 ≤ len ≤ MaxBatchFiles(9)、rel_path
+// 非空且 ≤1024 字符、size > 0——口径与 pair.go validatePairFiles 逐字对齐
+// （同一 R-M2 形状；上限复用 MaxBatchFiles 常量，plan §4「MaxBatchFiles 复用」）。
+func validateUpsertFiles(fs []files.InputFile) bool {
+	if len(fs) < 1 || len(fs) > MaxBatchFiles {
+		return false
+	}
+	for _, f := range fs {
+		if f.RelPath == "" || len(f.RelPath) > 1024 || f.Size <= 0 {
+			return false
+		}
+	}
+	return true
 }

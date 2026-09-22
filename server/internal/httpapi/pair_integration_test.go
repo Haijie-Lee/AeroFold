@@ -29,6 +29,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/files"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
@@ -91,8 +92,8 @@ func newPairServer(t *testing.T) *pairFixture {
 		Version: "pair-it", Pool: pool, Signer: signer,
 		Limiter: &ratelimit.Limiter{DB: pool}, Keys: keySvc,
 		Allowlist: &allowlist.Service{DB: pool}, Auditor: &audit.Logger{DB: pool},
-		Sessions: &session.Service{DB: pool},
-		Redis:    rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: fx.hub,
+		Sessions: &session.Service{DB: pool}, Files: &files.Service{DB: pool},
+		Redis: rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: fx.hub,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
