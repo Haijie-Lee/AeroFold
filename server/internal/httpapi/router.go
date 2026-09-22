@@ -6,7 +6,10 @@
 package httpapi
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -83,6 +86,15 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		nonces := &auth.NonceStore{DB: cfg.Pool}
 		r.Route("/api/v1/devices", func(dr chi.Router) {
 			mountDevicesRoutes(dr, cfg.Pool, nonces, cfg.Signer, cfg.Limiter)
+			// presence 子组（U-M1-03 追加派工，§9「既有组内追加」行）：GET /{id}/presence
+			// 挂同一 auth.Middleware；Presence 缺席不挂（nil 容忍沿用既有口径）。
+			// 不扩 mountDevicesRoutes 签名——避免波及其既有调用点（ws_integration_test）
+			if cfg.Presence != nil {
+				dr.Group(func(pr chi.Router) {
+					pr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+					pr.Get("/{id}/presence", devicePresenceHandler(cfg.Presence, cfg.Limiter))
+				})
+			}
 		})
 	}
 
@@ -95,7 +107,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			clock = ws.NewRealClock()
 		}
 		nonces := &auth.NonceStore{DB: cfg.Pool}
-		r.Get("/api/v1/ws", wsHandler(wsDeps{
+		deps := wsDeps{
 			Pool:     cfg.Pool,
 			Signer:   cfg.Signer,
 			Nonces:   nonces,
@@ -103,7 +115,31 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			Hub:      cfg.Hub,
 			Limiter:  cfg.Limiter,
 			Clock:    clock,
-		}))
+		}
+		// FR-4.6d 接线（Task 6 步骤③ brief 逐字）：接收端离线判定 → 其 transferring
+		// 会话迁移 paused（pause_reason='peer_offline'）→ 向发送端推 transfer.paused。
+		// 错误只记日志不 panic——离线清理路径不得因 DB 抖动崩连接 goroutine；钩子在
+		// hub.Remove 之后调用（ws.go 清理序），此时接收端连接已移除、Send 给 sender
+		// 走的是另一条连接。Sessions 缺席（T3 独立装配）→ 保持 nil 跳过
+		if cfg.Sessions != nil {
+			deps.OnPeerOffline = func(ctx context.Context, deviceID string, lastSeen time.Time) {
+				recs, err := cfg.Sessions.PauseByPeerOffline(ctx, deviceID, clock.Now())
+				if err != nil {
+					slog.Error("ws peer offline pause failed", "device_id", deviceID, "err", err)
+					return
+				}
+				for _, rec := range recs {
+					if n := cfg.Hub.Send(rec.SenderDeviceID, eventTransferPaused, transferPausedEvent{
+						SessionID: rec.ID,
+						Reason:    pausedReasonOffline,
+					}); n == 0 {
+						slog.Warn("session event delivered to 0 connections",
+							"event", eventTransferPaused, "session_id", rec.ID)
+					}
+				}
+			}
+		}
+		r.Get("/api/v1/ws", wsHandler(deps))
 	}
 
 	// receive/keys 组（Task 5）：端点表 Bearer 列——全部挂同一 auth.Middleware 之下，
@@ -148,6 +184,28 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			}
 			pr.Post("/prepare", pairPrepareHandler(deps))
 			pr.Post("/", pairHandler(deps))
+		})
+	}
+
+	// sessions 组（U-M1-03 T6）：端点表 Bearer 列——GET/{id}（当事方可见）与
+	// POST accept/reject（receiver 专属）同挂 auth.Middleware 之下；挂载前置 =
+	// Pool+Signer+Sessions+Keys+Hub+Presence 六者齐备（§9 挂载表，缺一不挂，
+	// nil 容忍沿用既有口径）
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Sessions != nil && cfg.Keys != nil &&
+		cfg.Hub != nil && cfg.Presence != nil {
+		r.Route("/api/v1/sessions", func(sr chi.Router) {
+			sr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			sdeps := sessionDeps{
+				Pool:     cfg.Pool,
+				Sessions: cfg.Sessions,
+				Keys:     cfg.Keys,
+				Presence: cfg.Presence,
+				Hub:      cfg.Hub,
+				Limiter:  cfg.Limiter,
+			}
+			sr.Get("/{id}", getSessionHandler(sdeps))
+			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
+			sr.Post("/{id}/reject", rejectSessionHandler(sdeps))
 		})
 	}
 

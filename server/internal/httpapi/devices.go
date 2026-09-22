@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
@@ -341,4 +342,59 @@ func mountDevicesRoutes(r chi.Router, pool *store.Pool, nonces *auth.NonceStore,
 		mr.Patch("/me", patchMeHandler(pool))
 		mr.Delete("/me", deleteMeHandler(pool))
 	})
+}
+
+// devicePresenceResponse 形状钉自端点表（:124 逐字三键）：恰
+// {"device_id","online","last_seen_at"}；last_seen_at 可空（RFC3339 UTC 出口纪律）。
+type devicePresenceResponse struct {
+	DeviceID   string  `json:"device_id"`
+	Online     bool    `json:"online"`
+	LastSeenAt *string `json:"last_seen_at"`
+}
+
+// devicePresenceHandler GET /api/v1/devices/{id}/presence（U-M1-03 追加派工：plan §4
+// 端点表 :124 + R-PAIR-STATUS-404）。限流对齐 challengeHandler 口径：IP 维 Check 业务
+// 前置（429 携 retry_after_seconds）、成功路径 Record(ok=true)、Record 失败 500 不放行、
+// Limiter nil 跳过（A3）。R-PAIR-STATUS-404：未知 device_id 不查存在性——presence.Status
+// 的 Redis 未命中回退 devices.last_seen_at，行查无返回 (false, nil, nil)，恰为响应的
+// online:false + last_seen_at:null；device_id 回显路径参数原样。
+// plan §6 签名为单参 (p *presence.Service)：IP 维限流是端点表错误列要求（追加派工
+// 明确「对齐 challenge 端点口径」），limiter 形参为该矛盾的补充，偏差随报告登记。
+func devicePresenceHandler(p *presence.Service, limiter *ratelimit.Limiter) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := authedDeviceID(w, r); !ok {
+			return
+		}
+		now := time.Now().UTC()
+		if limiter != nil {
+			allowed, retryAfter, err := limiter.Check(r.Context(), ratelimit.KindIP, clientIP(r), now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
+		deviceID := chi.URLParam(r, "id")
+		online, lastSeen, err := p.Status(r.Context(), deviceID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		if limiter != nil {
+			if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), true, now); err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+		}
+		resp := devicePresenceResponse{DeviceID: deviceID, Online: online}
+		if lastSeen != nil {
+			// parked 指针：pgx 回程 time 落 time.Local，出口必须 UTC 归一（me.go 同注释）
+			utc := lastSeen.UTC().Format(time.RFC3339)
+			resp.LastSeenAt = &utc
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
 }

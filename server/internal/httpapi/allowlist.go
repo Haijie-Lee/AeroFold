@@ -41,11 +41,14 @@ func validateFingerprint(s string) bool {
 	return true
 }
 
-// allowlistEntry 形状钉自端点表：恰 3 字段；created_at 出口 UTC 归一（见 handler）。
+// allowlistEntry 形状钉自端点表（U-M1-02 3 字段）+ A7 增量（挂起⑧兑现，REVISION v1.2
+// 提案表）：last_delivered_at 可空——无会话 → JSON null；时间出口 UTC 归一（见 handler）。
+// R-CONTRACT-9：既有 3 字段零删改，本字段为唯一获准的既有响应扩展。
 type allowlistEntry struct {
-	SenderDeviceID string `json:"sender_device_id"`
-	Fingerprint    string `json:"fingerprint"`
-	CreatedAt      string `json:"created_at"`
+	SenderDeviceID  string  `json:"sender_device_id"`
+	Fingerprint     string  `json:"fingerprint"`
+	CreatedAt       string  `json:"created_at"`
+	LastDeliveredAt *string `json:"last_delivered_at"`
 }
 
 type allowlistListResponse struct {
@@ -85,11 +88,16 @@ func listAllowlistHandler(svc *allowlist.Service) http.HandlerFunc {
 		for _, e := range entries {
 			// parked 指针：pgx v5.11 从 timestamptz 扫出的 time 落 time.Local，
 			// 出口必须 .UTC().Format(RFC3339)，否则非 UTC 主机输出 +08:00 违约 §2.4
-			items = append(items, allowlistEntry{
+			item := allowlistEntry{
 				SenderDeviceID: e.SenderDeviceID,
 				Fingerprint:    e.Fingerprint,
 				CreatedAt:      e.CreatedAt.UTC().Format(time.RFC3339),
-			})
+			}
+			if e.LastDeliveredAt != nil {
+				utc := e.LastDeliveredAt.UTC().Format(time.RFC3339)
+				item.LastDeliveredAt = &utc
+			}
+			items = append(items, item)
 		}
 		writeJSON(w, http.StatusOK, allowlistListResponse{Entries: items, Cursor: cursor})
 	}

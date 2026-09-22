@@ -19,11 +19,15 @@ import (
 // ErrMalformedCursor 游标缺逗号或时间戳非法时统一返回（errors.Is 可判）。
 var ErrMalformedCursor = errors.New("allowlist: malformed cursor")
 
-// Entry 为白名单行投影（plan 逐字）；created_at 出口由 HTTP 层做 UTC 归一。
+// Entry 为白名单行投影（plan 逐字 + A7 增量）；created_at 出口由 HTTP 层做 UTC 归一。
+// LastDeliveredAt 为挂起⑧兑现（plan Task 6 步骤④/A7：该发送端→本设备最近一次建会话
+// 时刻；无会话 → nil → JSON null）——U-M1-02 既有字段零删改，唯一获准的形状扩展
+// （R-CONTRACT-9）。
 type Entry struct {
-	SenderDeviceID string
-	Fingerprint    string
-	CreatedAt      time.Time
+	SenderDeviceID  string
+	Fingerprint     string
+	CreatedAt       time.Time
+	LastDeliveredAt *time.Time
 }
 
 // Service 白名单服务（plan 逐字）。
@@ -32,9 +36,17 @@ type Service struct{ DB *store.Pool }
 // List 按 keyset 游标返回本设备的白名单（新→旧），cursor 形态
 // `<created_at RFC3339Nano>,<sender_device_id>`（与 keys.List 同口径）；
 // limit 钳制（缺省 50、上限 200）经 clampLimit 单一出处，超出钳制不报错。
+// A7（挂起⑧兑现）：各条目附 last_delivered_at = 该发送端→本设备最近一次建会话的
+// created_at（相关子查询聚合——LEFT JOIN+GROUP BY 的等价形，保住既有 keyset 分页
+// 的 WHERE/ORDER/LIMIT 形态不被 GROUP BY 打散；无会话 → NULL → JSON null）。
 func (s *Service) List(ctx context.Context, ownerDeviceID, cursor string, limit int) ([]Entry, string, error) {
 	limit = clampLimit(limit)
-	query := `SELECT sender_device_id, fingerprint, created_at FROM sender_allowlist WHERE owner_device_id = $1`
+	query := `SELECT al.sender_device_id, al.fingerprint, al.created_at,
+	                 (SELECT max(s.created_at) FROM sessions s
+	                   WHERE s.receiver_device_id = al.owner_device_id
+	                     AND s.sender_device_id = al.sender_device_id) AS last_delivered_at
+	            FROM sender_allowlist al
+	           WHERE al.owner_device_id = $1`
 	args := []any{ownerDeviceID}
 	if cursor != "" {
 		at, id, err := decodeCursor(cursor)
@@ -57,7 +69,7 @@ func (s *Service) List(ctx context.Context, ownerDeviceID, cursor string, limit 
 	entries := make([]Entry, 0, limit+1)
 	for rows.Next() {
 		var e Entry
-		if err := rows.Scan(&e.SenderDeviceID, &e.Fingerprint, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.SenderDeviceID, &e.Fingerprint, &e.CreatedAt, &e.LastDeliveredAt); err != nil {
 			return nil, "", err
 		}
 		entries = append(entries, e)

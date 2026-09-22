@@ -50,7 +50,9 @@ func TestAllowlistCRUDAndAllows(t *testing.T) {
 		t.Errorf("POST body = %v, want {}", body)
 	}
 
-	// GET：形状逐字（恰 3 字段）+ created_at Z 后缀（pgx timestamptz 回程必须 UTC 出口）
+	// GET：形状逐字（U-M1-02 恰 3 字段 + A7 增量 last_delivered_at = 恰 4 字段——规则 E
+	// 分解：仅追加第 4 字段断言，原 3 字段断言逐条保留）+ created_at Z 后缀
+	//（pgx timestamptz 回程必须 UTC 出口）
 	code, body = authedJSON(t, ts, http.MethodGet, "/api/v1/allowlist", token, "")
 	expectCode(t, code, http.StatusOK, body)
 	entries, _ := body["entries"].([]any)
@@ -58,8 +60,8 @@ func TestAllowlistCRUDAndAllows(t *testing.T) {
 		t.Fatalf("entries = %v, want exactly 1", body["entries"])
 	}
 	e := entries[0].(map[string]any)
-	if len(e) != 3 {
-		t.Errorf("entry fields = %v, want exactly 3", e)
+	if len(e) != 4 {
+		t.Errorf("entry fields = %v, want exactly 4 (3 legacy + last_delivered_at)", e)
 	}
 	if e["sender_device_id"] != sender {
 		t.Errorf("sender_device_id = %v, want %v", e["sender_device_id"], sender)
@@ -73,6 +75,13 @@ func TestAllowlistCRUDAndAllows(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, createdAt); err != nil {
 		t.Errorf("created_at %q not RFC3339: %v", createdAt, err)
+	}
+	// A7：键恒存在（本 owner 无任何会话 → 值必须为 null——键缺席才是违约）
+	if _, ok := e["last_delivered_at"]; !ok {
+		t.Errorf("last_delivered_at key missing: %v", e)
+	}
+	if e["last_delivered_at"] != nil {
+		t.Errorf("last_delivered_at = %v, want null (no sessions for owner)", e["last_delivered_at"])
 	}
 
 	// Allows（U-M1-03 消费面，直连 Service 验证）

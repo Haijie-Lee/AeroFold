@@ -125,6 +125,20 @@ func main() {
 	//（OnPeerOffline 钩子注入与 sweeper 启动属 T6）
 	sessionSvc := &session.Service{DB: pool}
 
+	// [T6] sweeper 装配（U-M1-03 T6；§9 分期）：OnPeerOffline 钩子在 router.go 装配处
+	// 注入（须与 Hub/Sessions 同源——钩子内直接引用二者）；清扫循环挂 rootCtx，
+	// shutdown 取消后 ticker 不再重挂（sweeper.StartSweeper 的 ctx 语义）
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+	go httpapi.StartSweeper(rootCtx, httpapi.SessionDeps{
+		Pool:     pool,
+		Sessions: sessionSvc,
+		Keys:     keySvc,
+		Presence: presenceSvc,
+		Hub:      hub,
+		Limiter:  limiter,
+	}, wsClock)
+
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
@@ -153,6 +167,7 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
+	rootCancel() // 先停 sweeper ticker（在途一轮见 ctx 已取消即空转返回），再排空连接
 
 	// Compose stop / 滚动升级依赖 graceful shutdown（SRS §7.3：服务端可随时重启）。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
