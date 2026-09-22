@@ -160,6 +160,8 @@
 | `ws.OutboundBuffer` | `500` | 契约 §4.1 :174 补发窗（【假设·验证=待】，本单元回验） |
 | `ws.MaxMessageBytes` | `1 << 20`（1 MiB） | 本 plan 裁定（SRS 静默；入站消息上限，超出 close 1009） |
 | `ws.CloseAuthFailed` / `ws.CloseHeartbeatTimeout` | `4401` / `1001` | 契约 §1 :26（4401 逐字）/ RFC 6455 going away（A1） |
+| `ws.CloseInternalError` | `1011` | RFC 6455 internal error（C2 裁定入账：鉴权成功后基础设施失败路径） |
+| `ws.OpTimeout` | `5 * time.Second` | C2 裁定入账：内部 I/O 操作超时（与 coder/websocket Close 内部 5s 同口径；redisc.New Ping 5s 先例） |
 | `session.ConfirmTimeout` | `120 * time.Second` | 附录 A `confirm_timeout_seconds = 120`（:2506）+ SRS 响应示例 :2089 |
 | `session.IdleTimeout` | `30 * time.Minute` | 附录 A `session_idle_timeout_minutes = 30`（:2514）；对应 `transferring → expired`（:1657「空闲超时」） |
 | `session.AbandonedRetention` | `7 * 24 * time.Hour` | C21 :91 + 附录 A `abandoned_retention_days = 7`（:2509） |
@@ -262,7 +264,7 @@ func (o *Outbound) Seq() uint64
 type Hub struct{ /* mu; conns map[string]map[*Outbound]struct{}; subs map[string]map[string]struct{} */ }
 func NewHub() *Hub
 func (h *Hub) Add(deviceID string, o *Outbound)
-func (h *Hub) Remove(deviceID string, o *Outbound) // 同时清理该设备作为 watcher 的全部订阅
+func (h *Hub) Remove(deviceID string, o *Outbound) // 该设备最后一条连接移除时，清理其作为 watcher 的全部订阅（C1 裁定：多连接不误清不泄漏；Task 3 实现注释同口径）
 func (h *Hub) Send(deviceID, eventType string, payload any) int          // 本机投递，返回投递连接数
 func (h *Hub) Subscribe(watcher, target string)
 func (h *Hub) NotifyPresence(target string, online bool, lastSeen time.Time) int // 推 device.presence 给 target 的订阅者
@@ -466,7 +468,7 @@ var MaxConcurrentVerify = 4                                   // Task 1 落地�
      - 鉴权失败矩阵（错签 / 重放 nonce / 伪造 device_id / `fakeClock.Advance(AuthTimeout)` 未发首帧——**fakeClock 推进，不真等 10 s**）→ 全部 close 4401（负向：断言**未**收到任何信封帧）；
      - 45 s 判定：连接建立 → `fakeClock.Advance(PresenceTTL)` → 断言 close 1001 + Redis 键被删 + `devices.last_seen_at` = 最后入站时刻 + 订阅者收到 `device.presence{online:false}` + **`OnPeerOffline` 钩子被调用恰 1 次且参数 = (deviceID, lastInbound)**（计数闭包，零 sleep）；
      - 正常关闭路径：客户端主动 close → 同一清理函数执行（`sync.Once` 幂等）→ 断言钩子恰 1 次（**不**因 close 与 timer 双触发而调 2 次）；
-     - 心跳刷新：`Advance(HeartbeatInterval)` 前先发一帧 → 再 `Advance(PresenceTTL - 1s)` → 断言仍在线（不误杀）；
+     - 心跳刷新：`Advance(HeartbeatInterval)` → 发一帧（lastInbound=t0+15s）→ 再 `Advance(PresenceTTL - 1s)`（累计 t0+59s < lastInbound+45s=t0+60s）→ 断言仍在线（不误杀；步序自洽化更正——原字面「Advance 前发帧」合计必触发与断言矛盾，审查 Minor-5 裁定）；
      - 出站事件白名单负向：收集所有收到帧的 `type` → 断言 ⊆ 7 事件集合（规则 H）。
 - Interfaces Consumes：`ws.*`、`presence.Service`、`redisc.Client`、`auth.NonceStore`、`ratelimit.Limiter`；Produces：`/api/v1/ws`、`hub`、`Outbound`、`Config` 四字段（`Redis/Presence/Hub/Clock`）、`wsDeps.OnPeerOffline` 钩子（实现由 Task 6 注入）。
 - 验证期望：`go test ./internal/ws/ ./internal/presence/ -count=1` 全绿（无 tag）；`go test -tags=integration ./internal/httpapi/ ./internal/presence/ -count=1` 全 PASS；`go test -race -tags=integration ./internal/httpapi/ -count=1` 干净。commit `feat(server): WS 端点、Hub 与 45 s 在线判定（Redis presence 接线）`。
