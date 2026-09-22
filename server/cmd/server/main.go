@@ -17,9 +17,11 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
 // version 由构建注入：go build -ldflags "-X main.version=<tag>"；默认 dev。
@@ -111,9 +113,17 @@ func main() {
 	// 优雅停机关闭连接（§9：srv.Shutdown 后 redis.Close()）；T1 阶段该值暂无路由消费点
 	defer redis.Close()
 
+	// [T3] WS 装配（U-M1-03）：Hub + presence.Service + 时钟 → 挂 /api/v1/ws。
+	// OnPeerOffline 钩子的具体实现由 T6 注入（session.PauseByPeerOffline + 推送），
+	// T3 不反向依赖 session 包（任务序解耦）；[T4]/[T5]/[T6] 装配位见 §9 分期表。
+	hub := ws.NewHub()
+	presenceSvc := &presence.Service{Redis: redis, DB: pool}
+	wsClock := ws.NewRealClock()
+
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
+		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)

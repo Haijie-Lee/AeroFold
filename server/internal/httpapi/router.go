@@ -16,8 +16,11 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
+	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
 // Config 携带路由装配所需注入项。
@@ -43,6 +46,16 @@ type Config struct {
 	Allowlist *allowlist.Service
 	// Auditor 密钥审计写入器（Task 5 装配位；消费点见 Keys 注释）。
 	Auditor *audit.Logger
+	// Redis 客户端（U-M1-03 T1）。/api/v1/ws 挂载要求 Pool+Signer+Redis+Hub+Presence
+	// 五者齐备（§9 挂载表，缺一不挂，nil 容忍口径沿用 devices 组）。
+	Redis *redisc.Client
+	// Presence 在线状态服务（U-M1-03 T3）。
+	Presence *presence.Service
+	// Hub 进程内连接注册表与订阅表（U-M1-03 T3）。
+	Hub *ws.Hub
+	// Clock 注入时钟（U-M1-03 T3；R-CONTRACT-5：全部定时判定经注入时钟）。
+	// nil → ws.NewRealClock()（生产由 main.go 显式装配，测试可注入 fakeClock）。
+	Clock ws.Clock
 }
 
 func NewRouter(cfg Config) (http.Handler, error) {
@@ -66,6 +79,26 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		r.Route("/api/v1/devices", func(dr chi.Router) {
 			mountDevicesRoutes(dr, cfg.Pool, nonces, cfg.Signer, cfg.Limiter)
 		})
+	}
+
+	// WS 组（Task 3）：升级后首帧设备签名鉴权。挂载前置 = Pool+Signer+Redis+Hub+Presence
+	// 五者齐备（§9 挂载表；Signer 为「服务端完整装配」信号——WS 鉴权本身不走 JWT）；
+	// Clock nil → NewRealClock（R-CONTRACT-5 的生产时间源）
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Redis != nil && cfg.Hub != nil && cfg.Presence != nil {
+		clock := cfg.Clock
+		if clock == nil {
+			clock = ws.NewRealClock()
+		}
+		nonces := &auth.NonceStore{DB: cfg.Pool}
+		r.Get("/api/v1/ws", wsHandler(wsDeps{
+			Pool:     cfg.Pool,
+			Signer:   cfg.Signer,
+			Nonces:   nonces,
+			Presence: cfg.Presence,
+			Hub:      cfg.Hub,
+			Limiter:  cfg.Limiter,
+			Clock:    clock,
+		}))
 	}
 
 	// receive/keys 组（Task 5）：端点表 Bearer 列——全部挂同一 auth.Middleware 之下，
