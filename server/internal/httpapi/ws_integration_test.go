@@ -35,14 +35,14 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
-// wsItBase 整秒截断：与 PG timestamptz 微秒精度对齐（相等断言免截断换算），
-// 且与 challenge 的真实时钟 nonce 有效期（120s）保持同日邻近，Consume 条件恒真。
-var wsItBase = time.Now().UTC().Truncate(time.Second)
-
-// at 期望时刻的 RFC3339Nano 串（presence 键值与信封 last_seen_at 的逐字比对基准）。
-func at(off time.Duration) time.Time { return wsItBase.Add(off) }
-
-func atStr(off time.Duration) string { return at(off).Format(time.RFC3339Nano) }
+// at 期望时刻（presence 键值与信封 last_seen_at 的逐字比对基准）：锚点 = fixture 的
+// fakeClock 原点，每用例取真实当前时刻整秒截断——与 PG timestamptz 微秒精度对齐
+// （相等断言免截断换算），且与 challenge 的真实时钟 nonce 有效期（120s）同日邻近。
+// 判例（CI 35692818841 根因②）：曾用进程级冻结原点 wsItBase，wsAuthenticate 的
+// SetReadDeadline(fakeNow+AuthTimeout) 在真实时间越过「进程启动+10s」后恒在过去——
+// 首帧 ReadMessage 立即 DeadlineExceeded，有效凭据被 EOF 拒杀、presence 键永不写
+// 入，晚于该边界的用例（CleanupOnce/Refresh/Whitelist）在 waitPresenceKey 自旋 10s
+// 假失败。sessions fixture（「不用包级 wsItBase」注释）同判例。
 
 // fakeClock 测试时钟：Advance 同步按到期时刻升序触发到期定时器（回调内重挂参与
 // 同轮判定）；与真实时钟的异步触发不同，同步换取断言的确定性时序。
@@ -120,6 +120,7 @@ type wsFixture struct {
 	rdb  *redisc.Client
 	hub  *ws.Hub
 	fc   *fakeClock
+	base time.Time // fc 原点：每用例真实当前时刻（期望值锚点，见 at 注释）
 
 	hookMu    sync.Mutex
 	hookCalls []wsHookCall
@@ -186,8 +187,9 @@ func newWSFixture(t *testing.T) *wsFixture {
 	}
 	limiter := &ratelimit.Limiter{DB: pool}
 	hub := ws.NewHub()
-	fc := newFakeClock(wsItBase)
-	fx := &wsFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc}
+	base := time.Now().UTC().Truncate(time.Second) // 每用例原点：见 wsFixture.base 注释
+	fc := newFakeClock(base)
+	fx := &wsFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc, base: base}
 	deps := wsDeps{
 		Pool: pool, Signer: signer,
 		Nonces:   &auth.NonceStore{DB: pool},
@@ -275,11 +277,20 @@ func (fx *wsFixture) registerDevice(t *testing.T, k wsItKey, name string) string
 // dialWSIt 拨号 WS（5s 真实上限仅防悬挂，非等待窗口）。路径必须显式拼接：
 // handler 挂在 /api/v1/ws，裸 base URL 会命中 404（coder/websocket Dial 不补路径，
 // 实测：裸 URL → expected 101 but got 404）。
+// 每拨号唯一 XFF（U-M1-02 判例：每测试唯一限流主体；公式同 postIt）：WS 升级请求
+// 缺省不带 XFF，clientIP 落 RemoteAddr=127.0.0.1——全进程 WS 鉴权共享同一 IP 维限流
+// 桶，连续两轮 -count=1 跑同一持久 DB 时 60s 窗口跨轮累积触 IPLimit(20)，有效鉴权
+// 被 4401 拒杀（waitPresenceKey 自旋假失败；sessions_integration_test 的 WS 拨号
+// 同判例带 XFF）。
 func (fx *wsFixture) dialWSIt(t *testing.T) *ws.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := ws.Dial(ctx, fx.ts.URL+"/api/v1/ws", nil)
+	conn, err := ws.Dial(ctx, fx.ts.URL+"/api/v1/ws", &ws.DialOptions{
+		HTTPHeader: http.Header{"X-Forwarded-For": []string{
+			fmt.Sprintf("198.51.100.%d", time.Now().UnixNano()%250+1),
+		}},
+	})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -300,6 +311,11 @@ func spinUntil(t *testing.T, cond func() bool) {
 		runtime.Gosched()
 	}
 }
+
+// at 期望时刻（fixture.base 锚点）；atStr 为其 RFC3339Nano 串。
+func (fx *wsFixture) at(off time.Duration) time.Time { return fx.base.Add(off) }
+
+func (fx *wsFixture) atStr(off time.Duration) string { return fx.at(off).Format(time.RFC3339Nano) }
 
 // presenceValue 读 presence 键原始值（不存在返回 ""）。
 func (fx *wsFixture) presenceValue(t *testing.T, deviceID string) string {
@@ -440,14 +456,14 @@ func TestWSAuthSuccessPresenceKey(t *testing.T) {
 	if ttl <= 0 || ttl > presence.PresenceTTL {
 		t.Fatalf("presence TTL = %v, want (0, %v]", ttl, presence.PresenceTTL)
 	}
-	if got := fx.presenceValue(t, dev); got != atStr(0) {
-		t.Fatalf("presence value = %q, want %q（Connect 写鉴权时刻）", got, atStr(0))
+	if got := fx.presenceValue(t, dev); got != fx.atStr(0) {
+		t.Fatalf("presence value = %q, want %q（Connect 写鉴权时刻）", got, fx.atStr(0))
 	}
 
 	// 推进过鉴权窗口：连接未关（读循环随后仍能处理帧）即窗口定时器已停
 	fx.fc.Advance(ws.AuthTimeout)
 	sendFrame(t, conn, map[string]any{"type": "device.online"})
-	fx.waitPresenceValue(t, dev, atStr(ws.AuthTimeout))
+	fx.waitPresenceValue(t, dev, fx.atStr(ws.AuthTimeout))
 }
 
 // TestWSAuthFailureMatrix 步骤⑤-②：错签 / 重放 nonce / 伪造 device_id / 窗口超时
@@ -512,20 +528,22 @@ func TestWSAuthFailureMatrix(t *testing.T) {
 		k := newWSItKey(t)
 		_ = fx.registerDevice(t, k, "ws-silent")
 		conn := fx.dialWSIt(t)
-		// WritePing 阻塞等 pong ⇒ 服务端必已进入首帧 ReadMessage（窗口定时器已武装），
-		// 消除「Advance 早于定时器注册」竞态，零 sleep
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := conn.WritePing(ctx); err != nil {
-			t.Fatalf("WritePing sync: %v", err)
-		}
-		// 先入读（自动应答关闭握手）再推进：close4401 的握手即时完成，Advance 不被
-		// 库内 5s 关闭等待拖住
+		// 先入读再 WritePing（CI 35692818841 根因①）：库 v1.8.15 的 Ping 阻塞等对端
+		// pong，而 pong 只在本端并发 Read 内被解析（conn_test.go 同实证）——读循环未
+		// 启动则 WritePing 死等至 5s ctx 超时假失败；读循环同时承担 close4401 的自动
+		// 应答握手，Advance 不被库内关闭等待拖住
 		readErr := make(chan error, 1)
 		go func() {
 			_, _, err := conn.ReadMessage(context.Background())
 			readErr <- err
 		}()
+		// WritePing 返回（pong 到手）⇒ 服务端必已进入首帧 ReadMessage（窗口定时器已
+		// 武装），消除「Advance 早于定时器注册」竞态，零 sleep
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := conn.WritePing(ctx); err != nil {
+			t.Fatalf("WritePing sync: %v", err)
+		}
 		fx.fc.Advance(ws.AuthTimeout)
 		err := <-readErr
 		if err == nil {
@@ -574,17 +592,17 @@ func TestWSHeartbeatTimeout45s(t *testing.T) {
 	_, tErr := collectFrames(t, tConn)
 
 	// T 上线推送（T0 时刻，信封 last_seen_at=T0）
-	receivePresence(t, wFrames, target, true, at(0))
+	receivePresence(t, wFrames, target, true, fx.at(0))
 
 	// T 的入站帧推进 lastInbound 到 T1（键值同步 = 读循环已处理并重挂定时器）
 	fx.fc.Advance(time.Second)
 	sendFrame(t, tConn, map[string]any{"type": "device.online"})
-	fx.waitPresenceValue(t, target, atStr(time.Second))
+	fx.waitPresenceValue(t, target, fx.atStr(time.Second))
 
 	// W 的入站帧把 W 自身的判定点推到 T2+45，使其在 T 触发时仍存活可收推送
 	fx.fc.Advance(time.Second)
 	sendFrame(t, wConn, map[string]any{"type": "device.online"})
-	fx.waitPresenceValue(t, watcher, atStr(2*time.Second))
+	fx.waitPresenceValue(t, watcher, fx.atStr(2*time.Second))
 
 	// 45 s 判定：T1+45 到点（W 的 T2+45 差 1 s 不触发）
 	fx.fc.Advance(presence.PresenceTTL - time.Second)
@@ -614,16 +632,16 @@ func TestWSHeartbeatTimeout45s(t *testing.T) {
 		`SELECT last_seen_at FROM devices WHERE device_id = $1`, target).Scan(&seen); err != nil {
 		t.Fatalf("query last_seen_at: %v", err)
 	}
-	if !seen.Equal(at(time.Second)) {
-		t.Fatalf("last_seen_at = %v, want %v", seen, at(time.Second))
+	if !seen.Equal(fx.at(time.Second)) {
+		t.Fatalf("last_seen_at = %v, want %v", seen, fx.at(time.Second))
 	}
 	// 订阅者收到 device.presence{online:false}，last_seen_at = 最后入站
-	receivePresence(t, wFrames, target, false, at(time.Second))
+	receivePresence(t, wFrames, target, false, fx.at(time.Second))
 	// OnPeerOffline 钩子：恰 1 次且参数 = (target, T1)
 	spinUntil(t, func() bool { return len(fx.hookCallsFor(target)) == 1 })
 	calls := fx.hookCallsFor(target)
-	if !calls[0].lastSeen.Equal(at(time.Second)) {
-		t.Fatalf("hook lastSeen = %v, want %v", calls[0].lastSeen, at(time.Second))
+	if !calls[0].lastSeen.Equal(fx.at(time.Second)) {
+		t.Fatalf("hook lastSeen = %v, want %v", calls[0].lastSeen, fx.at(time.Second))
 	}
 	if n := len(fx.hookCallsFor(watcher)); n != 0 {
 		t.Fatalf("watcher hook calls = %d, want 0（其判定点未到）", n)
@@ -654,8 +672,8 @@ func TestWSClientCloseCleanupOnce(t *testing.T) {
 		`SELECT last_seen_at FROM devices WHERE device_id = $1`, dev).Scan(&seen); err != nil {
 		t.Fatalf("query last_seen_at: %v", err)
 	}
-	if !seen.Equal(at(0)) {
-		t.Fatalf("last_seen_at = %v, want %v", seen, at(0))
+	if !seen.Equal(fx.at(0)) {
+		t.Fatalf("last_seen_at = %v, want %v", seen, fx.at(0))
 	}
 
 	// 双触发不重复：离线定时器已被清理 Stop，推进满窗口钩子计数不变
@@ -685,12 +703,12 @@ func TestWSHeartbeatRefreshKeepsOnline(t *testing.T) {
 
 	// T0+15 入站帧刷新判定点至 T0+60
 	sendFrame(t, conn, map[string]any{"type": "device.online"})
-	fx.waitPresenceValue(t, dev, atStr(presence.HeartbeatInterval))
+	fx.waitPresenceValue(t, dev, fx.atStr(presence.HeartbeatInterval))
 
 	// 再推进 PresenceTTL-1s：距最后入站 44s < 45s，不判定离线
 	fx.fc.Advance(presence.PresenceTTL - time.Second)
 	sendFrame(t, conn, map[string]any{"type": "device.online"})
-	fx.waitPresenceValue(t, dev, atStr(presence.HeartbeatInterval+presence.PresenceTTL-time.Second))
+	fx.waitPresenceValue(t, dev, fx.atStr(presence.HeartbeatInterval+presence.PresenceTTL-time.Second))
 
 	if got := fx.presenceValue(t, dev); got == "" {
 		t.Fatal("presence key must still exist (not killed)")
@@ -722,7 +740,7 @@ func TestWSOutboundEventWhitelistNegative(t *testing.T) {
 	// 自造事件名入站：必须被忽略且不关连接（T 随后仍能收发、判定照常）
 	sendFrame(t, tConn, map[string]any{"type": "pair.gossip", "x": 1})
 	sendFrame(t, tConn, map[string]any{"type": "device.online"})
-	fx.waitPresenceValue(t, target, atStr(0))
+	fx.waitPresenceValue(t, target, fx.atStr(0))
 
 	// 客户端关闭 → 离线推送抵达订阅者
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -730,8 +748,8 @@ func TestWSOutboundEventWhitelistNegative(t *testing.T) {
 	if err := tConn.WriteClose(ctx, 1000, "bye"); err != nil {
 		t.Fatalf("target close: %v", err)
 	}
-	receivePresence(t, wFrames, target, true, at(0))
-	receivePresence(t, wFrames, target, false, at(0))
+	receivePresence(t, wFrames, target, true, fx.at(0))
+	receivePresence(t, wFrames, target, false, fx.at(0))
 
 	// 负向清点：非阻塞耗尽剩余帧（此刻应恰为空），逐帧对照白名单
 	for {
