@@ -53,6 +53,7 @@
 - ⑬ presence 指标（在线设备数 gauge，FR-7.3 看板）→ 触发器 = 看板/压测单元。
 - ⑭ `transfer_events.file_id` 的外键约束 → 触发器 = U-M1-04 建 `files` 表后由 0003 迁移补 FK。
 - ⑮ prefix 全局扫描的候选行数上界（Argon2 放大面）→ 触发器 = 压测单元（Q12）。
+- ⑯ Hub 订阅表对「REST-only watcher」（仅经 /pair/prepare//pair Subscribe、从未持 WS 连接）无回收路径，长期运行单调增长（终审 Minor；M1 <500 设备可忽略；生命周期口径系 R-PRESENCE-SUB 逐字属 plan 级缺口）→ 触发器 = 水平扩展落地/压测单元（可与挂起⑨合并处置）。
 
 **前提清单**：① 单实例部署（SRS §7.1 初期形态）；② PG 时间一律 UTC，Redis 值一律 RFC3339Nano UTC；③ 本机 Windows 无 Docker——本地只跑无 tag 单测，集成测试（需 PG+Redis）在 CI 与 ecs-prod；④ `AEROFOLD_*` 与 `DATABASE_URL` 装配语义沿用 U-M1-02（本单元新增 `REDIS_ADDR`/`REDIS_PASSWORD`）；⑤ 客户端在 M1 阶段不存在——所有「客户端上报」类触发点（connect/transfer/resume）由 curl 或 `cmd/wsprobe` 扮演。
 
@@ -74,6 +75,7 @@
 > - **R-Q7（撤销原裁定）**：原『宽容边集』裁定前提被声部 A 证伪——SRS 图注 :1665 无『恢复时需重新经过 connecting』句（grep 实证零命中，起草者误引）。边集 = SRS 边表 :1635-1662 的 **23 条转移逐字**（终态行不计边、Can 恒 false）；`paused → connecting` 边不存在。
 > - **R-Q1/R-Q3/R-Q4/R-Q6/R-Q8/R-Q9/R-Q10/R-Q11/R-Q12**：全部采纳起草默认——进程内 Hub（触发器=水平扩展挂起⑨）；challenge-401 不收紧（IP 维已全计数）；WS 仅设备签名（首帧）；无鉴权成功回执帧；`/pair` 的 device_id 不参与判定（M1 收口物理回写）；客户端暂停缺口登记（触发器=M2 暂停 UI，挂起⑪）；`last_seen_at` 置信封 `details`；WS Origin 不校验（设备签名鉴权）；prefix 4 字符上界接受（触发器=压测挂起⑮，逃逸 4→6 字符）。
 > - **R-REV12**：REVISION v1.2 提案 **A1-A9 全部放行**（内容 = 各行默认路径；A2 鉴权成功回执帧明确**不实现**；A9 = 编排更正注记，会话边集按 SRS 边表 23 条转移逐字）。物理回写 M1 收口。
+> - **终审（fresh agent，agent_a9207a11）**：✅ Approved；0 Critical/Important + 2 Minor——C2 常量落位已按 §5 名上移 internal/ws（本 commit）；Hub 订阅 REST-only 回收登记挂起⑯。7 条 deferred minors 全部 accept-defer（1 stderr 噪声 / 2 REDIS_ADDR 双值实为 main+compose 分工正确 / 3 SetReadDeadline 注释 / 4 Create 空 keyID 无触发路径 / 5 recordSuccess 先于 Create 系 plan 字面序 / 6 A7 复合索引随压测 / 7 wsOpTimeout 注入化随 flake 观测）；4 微偏差全部核对一致。
 > - **R4 复议结论（Q3）**：challenge 401 维持不 Record（IP 维已全计数）；`/pair` 失败路径 Record 属端点自身语义（见 Task 5 校验序失败出口），两者不冲突。
 
 ## §3 Review Focus（≤5，本单元最易错面）

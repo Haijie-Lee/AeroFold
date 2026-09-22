@@ -28,15 +28,6 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
-// wsOpTimeout 升级后路径（关闭握手/DB 清理/钩子）的有界操作上限（非契约数值，§5 表
-// 无此值）：与 redisc.New 的 PING 探活 5s 同口径先例；r.Context() 在客户端断开即取消，
-// 清理路径的 PG/Redis 写必须用脱离请求的背景上下文承载，超时在此收口。
-const wsOpTimeout = 5 * time.Second
-
-// closeInternalError 鉴权成功后的基础设施失败用码（RFC 6455 7.4.1 标准码，非契约业务码，
-// 与 A1 对 1001 的登记同精神）；契约仅登记 4401/1001 两个应用层码，此路径不在其列。
-const closeInternalError = 1011
-
 // deviceOnlineEvent 入站事件名（SRS §6.6 逐字，R-CONTRACT-2）。
 const deviceOnlineEvent = "device.online"
 
@@ -93,7 +84,7 @@ func wsHandler(d wsDeps) http.HandlerFunc {
 // 任一步失败 → WriteClose(CloseAuthFailed, "auth failed") 并返回（统一码防探测）。
 func wsAuthenticate(conn *ws.Conn, r *http.Request, d wsDeps, clock ws.Clock) (deviceID string, lastSeq uint64, now time.Time, ok bool) {
 	close4401 := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), wsOpTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), ws.OpTimeout)
 		defer cancel()
 		_ = conn.WriteClose(ctx, ws.CloseAuthFailed, "auth failed")
 	}
@@ -219,7 +210,7 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 			}
 			tmu.Unlock()
 			// 客户端断开时 r.Context() 已取消：清理的 PG/Redis 写用背景有界上下文
-			cctx, cancel := context.WithTimeout(context.Background(), wsOpTimeout)
+			cctx, cancel := context.WithTimeout(context.Background(), ws.OpTimeout)
 			defer cancel()
 			lastSeen := time.Unix(0, lastInbound.Load()).UTC()
 			if err := d.Presence.Disconnect(cctx, deviceID, lastSeen); err != nil {
@@ -241,7 +232,7 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 
 	if err := d.Presence.Connect(ctx, deviceID, now); err != nil {
 		slog.Error("ws presence connect failed", "device_id", deviceID, "err", err)
-		closeWithCode(conn, closeInternalError, "internal error")
+		closeWithCode(conn, ws.CloseInternalError, "internal error")
 		return
 	}
 	d.Hub.Add(deviceID, outbound)
@@ -265,7 +256,7 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 	// 写失败并自终止（Once 幂等，无泄漏面）
 	var pingFn func()
 	pingFn = func() {
-		pctx, cancel := context.WithTimeout(context.Background(), wsOpTimeout)
+		pctx, cancel := context.WithTimeout(context.Background(), ws.OpTimeout)
 		defer cancel()
 		if err := conn.WritePing(pctx); err != nil {
 			cleanup()
@@ -313,7 +304,7 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 
 // closeWithCode 有界关闭（升级后失败路径）。
 func closeWithCode(conn *ws.Conn, code int, reason string) {
-	ctx, cancel := context.WithTimeout(context.Background(), wsOpTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), ws.OpTimeout)
 	defer cancel()
 	_ = conn.WriteClose(ctx, code, reason)
 }

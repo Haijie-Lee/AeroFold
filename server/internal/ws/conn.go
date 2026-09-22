@@ -27,6 +27,12 @@ const (
 	MaxMessageBytes       = 1 << 20          // 读限接线点（SetReadLimit）
 	CloseAuthFailed       = 4401             // 应用层 close code：首帧鉴权失败
 	CloseHeartbeatTimeout = 1001             // 应用层 close code：心跳超时（Task 3）
+	// 应用层 close code：鉴权成功后的基础设施失败路径（plan §5 C2 裁定入账）。
+	// RFC 6455 7.4.1 标准码，非契约业务码（与 1001 的登记同精神：契约仅登记 4401/1001，此路径不在其列）
+	CloseInternalError = 1011
+	// 升级后路径（关闭握手/DB 清理/钩子）的内部 I/O 操作有界上限（plan §5 C2 裁定入账）：
+	// 5s 与库 Close 内部超时同口径；redisc.New 的 PING 探活 5s 为先例
+	OpTimeout = 5 * time.Second
 )
 
 // Conn 是库 *websocket.Conn 的薄封装。
