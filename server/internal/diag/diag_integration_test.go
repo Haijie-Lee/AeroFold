@@ -65,14 +65,19 @@ func itDevice(t *testing.T, pool *store.Pool) string {
 		deviceID, keyRaw, hex.EncodeToString(fp[:])); err != nil {
 		t.Fatalf("insert device: %v", err)
 	}
-	// 先 link_checks（FK 指向本设备）后 devices——Cleanup LIFO 恰满足
+	// 设备行清理注册（LIFO 晚执行）：link_checks.device_id/peer_device_id FK 指向
+	// 本表，依赖行（itStart 后注册）先删，本清理才不撞 23503；删除失败经 t.Errorf
+	// 上浮——静默丢错会留死数据且无人知晓
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM devices WHERE device_id = $1`, deviceID)
+		if _, err := pool.Exec(ctx, `DELETE FROM devices WHERE device_id = $1`, deviceID); err != nil {
+			t.Errorf("cleanup device %s: %v", deviceID, err)
+		}
 	})
 	return deviceID
 }
 
-// itStart 发起一单体检并返回 check_id（Seed 侧写，断言归各测试本体）。
+// itStart 发起一单体检并返回 check_id（Seed 侧写，断言归各测试本体）。同事务外
+// 的行副作用在此注册清理（后注册 → LIFO 先跑，先于 itDevice 的 devices 清理）。
 func itStart(t *testing.T, svc *diag.Service, deviceID, peerID string) string {
 	t.Helper()
 	res, err := svc.Start(context.Background(), deviceID,
@@ -80,6 +85,11 @@ func itStart(t *testing.T, svc *diag.Service, deviceID, peerID string) string {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	t.Cleanup(func() {
+		if _, err := svc.DB.Exec(context.Background(), `DELETE FROM link_checks WHERE check_id = $1`, res.CheckID); err != nil {
+			t.Errorf("cleanup link_checks %s: %v", res.CheckID, err)
+		}
+	})
 	return res.CheckID
 }
 
