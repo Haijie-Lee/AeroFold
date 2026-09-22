@@ -289,7 +289,7 @@ func pairHandler(d pairDeps) http.HandlerFunc {
 
 		fullFiles := make([]wsFileFull, len(req.Files))
 		for i, f := range req.Files {
-			fullFiles[i] = wsFileFull{RelPath: f.RelPath, Size: f.Size, Hash: f.Hash}
+			fullFiles[i] = wsFileFull(f)
 		}
 		if n := d.Hub.Send(target.deviceID, eventPairRequest, pairRequestEvent{
 			SessionID: rec.ID,

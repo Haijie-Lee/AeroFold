@@ -163,7 +163,7 @@ func fetchChallenge(api, device string) string {
 	if err != nil {
 		fatal("challenge: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var cr struct {
 		Nonce string `json:"nonce"`
 	}
