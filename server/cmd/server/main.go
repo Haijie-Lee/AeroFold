@@ -18,6 +18,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
+	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -97,6 +98,18 @@ func main() {
 	// Limiter/allowlist 装配（Task 6）：均由既有 DATABASE_URL 派生，无新 env（plan A3）
 	limiter := &ratelimit.Limiter{DB: pool}
 	allowSvc := &allowlist.Service{DB: pool}
+
+	// [T1] Redis 装配（U-M1-03 R1）：REDIS_ADDR/REDIS_PASSWORD → redisc.New（建连+PING 5s 有界），
+	// 装配失败 = 启动退出（编排 R1 硬要求，与 DATABASE_URL/pepper 同口径）。REDIS_ADDR 默认
+	// redis:6379 由 compose env 供（§9 装配分期）；本任务只装配 Redis——Hub/presence/session
+	// 属 T3/T4 产物，不可前向引用，Config.Redis 字段由 T3 加入后接线。
+	redis, err := redisc.New(context.Background(), envOr("REDIS_ADDR", "redis:6379"), os.Getenv("REDIS_PASSWORD"))
+	if err != nil {
+		logger.Error("redis init failed", "err", err)
+		os.Exit(1)
+	}
+	// 优雅停机关闭连接（§9：srv.Shutdown 后 redis.Close()）；T1 阶段该值暂无路由消费点
+	defer redis.Close()
 
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,

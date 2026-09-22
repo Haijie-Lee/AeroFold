@@ -20,6 +20,8 @@ services:
       AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-LS8+/OhaqHvpoRSpUhRzTRDwappYF15RGibnSd1isqQ=}
       # ≥32 字节随机串（GC2）
       AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys=}
+      # Redis presence 数据面（U-M1-03 R1）；REDIS_PASSWORD 默认空（redis:7-alpine 无密码）
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
     ports:
       - "8080:8080" # 开发/冒烟直连端口；生产仅经 Caddy 对外
     healthcheck:
@@ -47,6 +49,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379" # 仅绑 loopback（与 postgres 同口径）；CI integration job 经 runner 本机直连
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

@@ -206,6 +206,7 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore, limiter *rateli
 			return
 		}
 		// IP 维 Record(ok=true)（接线点只定义成功路径留痕）：401/429 的挑战不计数
+		// U-M1-03 复议结论：维持不 Record，理由见 plan Q3
 		if limiter != nil {
 			if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), true, now); err != nil {
 				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)

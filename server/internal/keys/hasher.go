@@ -27,7 +27,17 @@ const argon2KeyLen = 32
 type Hasher struct{ Pepper []byte }
 
 // derive 按钉死顺序 canonical+Pepper 拼接口令并派生 tag（Hash/Verify 共用，防两处漂移）。
+// 信号量在此唯一接线（U-M1-03 编排 R2）：并发超限时调用方阻塞在 argon2 派生之前，
+// 防止 64 MiB × 并发的内存放大；探针顺序 before(acquire 前)→after(acquire 后) 由白盒测试钉死。
 func (h *Hasher) derive(canonical string, salt []byte) []byte {
+	if verifyHook != nil {
+		verifyHook("before")
+	}
+	verifySem <- struct{}{}
+	defer func() { <-verifySem }()
+	if verifyHook != nil {
+		verifyHook("after")
+	}
 	return argon2.IDKey(append([]byte(canonical), h.Pepper...), salt, Argon2Time, Argon2Memory/1024, Argon2Threads, argon2KeyLen)
 }
 
