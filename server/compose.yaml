@@ -4,7 +4,10 @@
 # dev 默认 AEROFOLD_AUTH_PRIVKEY / AEROFOLD_KEY_PEPPER 仅限本地与 CI 冒烟，生产必须覆盖（挂起④）。
 services:
   server:
-    build: .
+    build:
+      context: .
+      args:
+        GOPROXY: ${GOPROXY_BUILD:-https://proxy.golang.org,direct}
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,6 +1,9 @@
 # AeroFold 服务端镜像（多阶段；Go 版本与 plan §5 三处一致：本机/Dockerfile/CI = 1.27）
 FROM golang:1.27-alpine AS build
 WORKDIR /src
+# GOPROXY 经 build-arg 可覆盖（中国区构建用 goproxy.cn；默认值=Go 内建默认，CI 无感）
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
