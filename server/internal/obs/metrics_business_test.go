@@ -46,3 +46,46 @@ func TestBusinessCounters(t *testing.T) {
 		}
 	}
 }
+
+// TestDiagCounters U-M1-05 Task 1 两计数器：sync.Once 幂等（与上三 counter 共用
+// metricsOnce，同进程双注册即 panic——同判例）、按桶计数、nil 三态（CountProbeBytes
+// 仅非 nil 才 Add，nil 不产生样本）、名称哨兵（§6 obs 段逐字）。
+func TestDiagCounters(t *testing.T) {
+	CountChecks("quick")
+	CountChecks("quick")
+	CountChecks("deep")
+
+	if got := testutil.ToFloat64(diagChecks.WithLabelValues("quick")); got != 2 {
+		t.Errorf("diagChecks{quick} = %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(diagChecks.WithLabelValues("deep")); got != 1 {
+		t.Errorf("diagChecks{deep} = %v, want 1", got)
+	}
+
+	up, down, relay := int64(100), int64(250), int64(7)
+	CountProbeBytes(&up, &down, &relay)
+	CountProbeBytes(nil, &down, nil) // nil 向不得动计数（本次上报未携带该向）
+	if got := testutil.ToFloat64(diagProbeBytes.WithLabelValues("up")); got != 100 {
+		t.Errorf(`diagProbeBytes{up} = %v, want 100`, got)
+	}
+	if got := testutil.ToFloat64(diagProbeBytes.WithLabelValues("down")); got != 500 {
+		t.Errorf(`diagProbeBytes{down} = %v, want 500（两次各 250 累加；第二次 up/relay 传 nil 不动计数）`, got)
+	}
+	if got := testutil.ToFloat64(diagProbeBytes.WithLabelValues("via_relay")); got != 7 {
+		t.Errorf(`diagProbeBytes{via_relay} = %v, want 7`, got)
+	}
+
+	// 名称哨兵：两 counter 名逐字（CounterVec 无导出 Desc——经子计数器 Desc 取
+	// fqName，WithLabelValues 的桶在本测试上文均已触达存在）
+	for _, tc := range []struct {
+		name string
+		desc string
+	}{
+		{"aerofold_diag_checks_total", diagChecks.WithLabelValues("quick").Desc().String()},
+		{"aerofold_diag_probe_bytes_total", diagProbeBytes.WithLabelValues("up").Desc().String()},
+	} {
+		if !strings.Contains(tc.desc, `fqName: "`+tc.name+`"`) {
+			t.Errorf("counter desc = %s, want fqName %q（§6 名称逐字）", tc.desc, tc.name)
+		}
+	}
+}

@@ -27,9 +27,24 @@ var (
 	metricsOnce sync.Once
 )
 
-// registerBusinessMetrics 三计数器一次性挂默认 registry（仅经 metricsOnce 达）。
+// diag 两计数器（U-M1-05 Task 1，plan §6 obs 段 + §7 diag Start/Submit 消费）：
+// checks 按 profile 分桶、probe_bytes 按 direction 三桶——bytes 为 Add 值而非
+// Inc（流量计量 FR-9.11），非 nil 才 Add（零增量不产生样本，懒出首行）。
+var (
+	diagChecks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_diag_checks_total",
+		Help: "链路体检发起数（按 profile=quick|standard|deep 分桶，Start 成功 INSERT 后 +1）",
+	}, []string{"profile"})
+	diagProbeBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_diag_probe_bytes_total",
+		Help: "探针流量字节累计（按 direction=up|down|via_relay 分桶，Submit 各非 nil 才 Add）",
+	}, []string{"direction"})
+)
+
+// registerBusinessMetrics 五计数器一次性挂默认 registry（仅经 metricsOnce 达；
+// sync.Once 守护 MustRegister——测试内重复触达不 panic，判例同上三计数器）。
 func registerBusinessMetrics() {
-	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered)
+	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes)
 }
 
 // CountIPv6CandidateSession 口径①：首次出现有效 ipv6 候选的会话数 +1（Task 3
@@ -51,4 +66,27 @@ func CountIPv6Established() {
 func CountGhostFiltered(n int) {
 	metricsOnce.Do(registerBusinessMetrics)
 	ghostFiltered.Add(float64(n))
+}
+
+// CountChecks 体检发起数 +1（Task 3 handler 在 Start 成功 INSERT 后按 profile 调用
+// ——§7 diag Start 时序「obs CountChecks(profile)」落点）。
+func CountChecks(profile string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	diagChecks.WithLabelValues(profile).Inc()
+}
+
+// CountProbeBytes 探针流量字节累计（Task 3 handler 在 Submit 的条件 UPDATE 受影响
+// 后调用——§7 diag Submit 时序落点）：三 direction 各自仅非 nil 才 Add，nil 表示
+// 本次上报未携带该向（零增量不产生样本——计划 §6 注释逐字口径）。
+func CountProbeBytes(up, down, viaRelay *int64) {
+	metricsOnce.Do(registerBusinessMetrics)
+	if up != nil {
+		diagProbeBytes.WithLabelValues("up").Add(float64(*up))
+	}
+	if down != nil {
+		diagProbeBytes.WithLabelValues("down").Add(float64(*down))
+	}
+	if viaRelay != nil {
+		diagProbeBytes.WithLabelValues("via_relay").Add(float64(*viaRelay))
+	}
 }
