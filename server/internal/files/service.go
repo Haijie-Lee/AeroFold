@@ -8,8 +8,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
@@ -102,4 +105,115 @@ func (s *Service) UpsertMetadata(ctx context.Context, sessionID string, in []Inp
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// 两哨兵（U-M1-05 Task 2 tus 扩展；session/diag 包哨兵同构）：ErrNotFound →
+// 404 面（ByIDForParty 查无或非当事方、ByUploadID 无主——不泄露存在性）；
+// ErrConflict → 条件 UPDATE 0 行受影响面（SetUploadIDAndReset 并发双 Create、
+// AdvanceOffset 迟到 PATCH）。HTTP 映射由 tus.Service 归一为其哨兵后转
+// httpapi（Task 3），本包哨兵不外泄过包界。
+var (
+	ErrNotFound = errors.New("files: file not found")
+	ErrConflict = errors.New("files: upload binding conflict")
+)
+
+// FileRow tus 降级信令面的文件行投影（plan §6 files 段逐字）：四 id 列经 JOIN
+// sessions 取得——Sender/ReceiverDeviceID 供 sender 专属校验（Create/Patch）与
+// 当事方复核（Head/Delete），SessionID 供 tus 复核请求体 session_id 一致性。
+// UploadID 可空指针直承列（NULL = 未绑定，Create 幂等 409 门与 Delete 清绑判据）。
+type FileRow struct {
+	FileID, SessionID, SenderDeviceID, ReceiverDeviceID string
+	Size                                                int64
+	State                                               string
+	UploadID                                            *string
+	TransferredBytes                                    int64
+}
+
+// fileCols 为 FileRow 读投影（f=files / s=sessions 别名；列序与 scanFileRow 一致）。
+const fileCols = `f.file_id, f.session_id, s.sender_device_id, s.receiver_device_id, f.size, f.state, f.upload_id, f.transferred_bytes`
+
+// scanFileRow 从单行扫描投影（session.scanRecord 判例同构：pgx.Row 与 pgx.Rows
+// 同构 Scan 面）。
+func scanFileRow(row interface{ Scan(...any) error }) (FileRow, error) {
+	var r FileRow
+	if err := row.Scan(&r.FileID, &r.SessionID, &r.SenderDeviceID, &r.ReceiverDeviceID,
+		&r.Size, &r.State, &r.UploadID, &r.TransferredBytes); err != nil {
+		return FileRow{}, err
+	}
+	return r, nil
+}
+
+// ByIDForParty 返回 deviceID 为当事方（sender 或 receiver）可见的文件行；非当事方
+// 与查无同归 ErrNotFound（session.Get 判例：不泄露存在性——receiver/无关三方在
+// tus.Create 的 404 面由此列统一）。
+func (s *Service) ByIDForParty(ctx context.Context, fileID, deviceID string) (FileRow, error) {
+	row, err := scanFileRow(s.DB.QueryRow(ctx,
+		`SELECT `+fileCols+` FROM files f JOIN sessions s ON s.session_id = f.session_id
+		  WHERE f.file_id = $1 AND $2 IN (s.sender_device_id, s.receiver_device_id)`,
+		fileID, deviceID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return FileRow{}, ErrNotFound
+	}
+	if err != nil {
+		return FileRow{}, err
+	}
+	return row, nil
+}
+
+// ByUploadID 按 tus 上传资源 id 点查文件行（PATCH/HEAD/DELETE 的 404 面；idx_
+// files_upload_id 索引承高频点查——0004 迁移更正⑤）。无主 upload → ErrNotFound。
+func (s *Service) ByUploadID(ctx context.Context, uploadID string) (FileRow, error) {
+	row, err := scanFileRow(s.DB.QueryRow(ctx,
+		`SELECT `+fileCols+` FROM files f JOIN sessions s ON s.session_id = f.session_id
+		  WHERE f.upload_id = $1`, uploadID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return FileRow{}, ErrNotFound
+	}
+	if err != nil {
+		return FileRow{}, err
+	}
+	return row, nil
+}
+
+// SetUploadID 置/清上传绑定（Delete 的解绑落点；NULL = 清绑——Q13：file.state
+// 不动、transferred_bytes 不清，复创时由 SetUploadIDAndReset 重置）。无条件 UPDATE：
+// 404 面已由调用方先行校验，行消失属 FK 级联竞态，静默成功无害（解绑幂等）。
+func (s *Service) SetUploadID(ctx context.Context, fileID string, uploadID *string) error {
+	_, err := s.DB.Exec(ctx, `UPDATE files SET upload_id = $2 WHERE file_id = $1`, fileID, uploadID)
+	return err
+}
+
+// SetUploadIDAndReset Create 专用：upload_id=$2 + transferred_bytes=0 同 UPDATE
+//（Q13 复创语义——201 Upload-Offset: 0 与库内一致）。WHERE upload_id IS NULL 守卫
+// 并发双 Create（R8 缓解落点：竞态败者 0 行受影响 → ErrConflict，不覆盖胜者 id）。
+func (s *Service) SetUploadIDAndReset(ctx context.Context, fileID, uploadID string) error {
+	tag, err := s.DB.Exec(ctx,
+		`UPDATE files SET upload_id = $2, transferred_bytes = 0
+		  WHERE file_id = $1 AND upload_id IS NULL`, fileID, uploadID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: file %s already bound to another upload", ErrConflict, fileID)
+	}
+	return nil
+}
+
+// AdvanceOffset 推进已绑定文件的偏移（Patch 落点）：transferred_bytes=$2 +
+// state 'pending'→'transferring' 同条件 UPDATE（Q13 触发点——首片推进时文件行
+// 随迁，两态均属 SRS files.state 五值闭集、CHECK 兜底；已 transferring 行幂等
+// 保持）。WHERE upload_id IS NOT NULL：upload 已 DELETE 的迟到 PATCH 静默失效
+//（0 行 → ErrConflict，脏计量不落库——R8 条件 UPDATE 同族）。
+func (s *Service) AdvanceOffset(ctx context.Context, fileID string, newOffset int64) error {
+	tag, err := s.DB.Exec(ctx,
+		`UPDATE files SET transferred_bytes = $2,
+		        state = CASE WHEN state = 'pending' THEN 'transferring' ELSE state END
+		  WHERE file_id = $1 AND upload_id IS NOT NULL`, fileID, newOffset)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: file %s has no bound upload", ErrConflict, fileID)
+	}
+	return nil
 }
