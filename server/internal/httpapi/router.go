@@ -19,6 +19,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
+	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
@@ -44,6 +45,10 @@ type Config struct {
 	// Allowlist 发送方白名单服务（Task 6）。allowlist 组要求 Pool+Signer+Allowlist
 	// 三者非 nil 才挂载（与 receive 组同口径）。
 	Allowlist *allowlist.Service
+	// Sessions 会话状态机服务（U-M1-03 T5）。/api/v1/pair 组挂载前置 = Pool+Signer+
+	// Keys+Allowlist+Sessions+Presence+Hub 七者齐备（§9 挂载表，缺一不挂，nil 容忍
+	// 沿用既有口径）。
+	Sessions *session.Service
 	// Auditor 密钥审计写入器（Task 5 装配位；消费点见 Keys 注释）。
 	Auditor *audit.Logger
 	// Redis 客户端（U-M1-03 T1）。/api/v1/ws 挂载要求 Pool+Signer+Redis+Hub+Presence
@@ -122,6 +127,27 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			ar.Get("/", listAllowlistHandler(cfg.Allowlist))
 			ar.Post("/", addAllowlistHandler(cfg.Allowlist))
 			ar.Delete("/{sender_device_id}", removeAllowlistHandler(cfg.Allowlist))
+		})
+	}
+
+	// pair 组（U-M1-03 T5）：端点表 Bearer 列——POST /prepare（预检，不下发凭证不
+	// 消耗密钥）与 POST /（/api/v1/pair 本体，409 二次在线校验）；挂载前置 =
+	// Pool+Signer+Keys+Allowlist+Sessions+Presence+Hub 七者齐备（§9 挂载表，缺一不挂）
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Keys != nil && cfg.Allowlist != nil &&
+		cfg.Sessions != nil && cfg.Presence != nil && cfg.Hub != nil {
+		r.Route("/api/v1/pair", func(pr chi.Router) {
+			pr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			deps := pairDeps{
+				Pool:      cfg.Pool,
+				Keys:      cfg.Keys,
+				Allowlist: cfg.Allowlist,
+				Sessions:  cfg.Sessions,
+				Presence:  cfg.Presence,
+				Hub:       cfg.Hub,
+				Limiter:   cfg.Limiter,
+			}
+			pr.Post("/prepare", pairPrepareHandler(deps))
+			pr.Post("/", pairHandler(deps))
 		})
 	}
 

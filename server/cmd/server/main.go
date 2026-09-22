@@ -20,6 +20,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
+	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
@@ -120,10 +121,15 @@ func main() {
 	presenceSvc := &presence.Service{Redis: redis, DB: pool}
 	wsClock := ws.NewRealClock()
 
+	// [T4]/[T5] 会话状态机装配（U-M1-03）：Config.Sessions → 挂 /api/v1/pair
+	//（OnPeerOffline 钩子注入与 sweeper 启动属 T6）
+	sessionSvc := &session.Service{DB: pool}
+
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
+		Sessions: sessionSvc,
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)

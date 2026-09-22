@@ -272,12 +272,14 @@ func (fx *wsFixture) registerDevice(t *testing.T, k wsItKey, name string) string
 	return deviceID
 }
 
-// dialWSIt 拨号 WS（5s 真实上限仅防悬挂，非等待窗口）。
+// dialWSIt 拨号 WS（5s 真实上限仅防悬挂，非等待窗口）。路径必须显式拼接：
+// handler 挂在 /api/v1/ws，裸 base URL 会命中 404（coder/websocket Dial 不补路径，
+// 实测：裸 URL → expected 101 but got 404）。
 func (fx *wsFixture) dialWSIt(t *testing.T) *ws.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := ws.Dial(ctx, fx.ts.URL, nil)
+	conn, err := ws.Dial(ctx, fx.ts.URL+"/api/v1/ws", nil)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
