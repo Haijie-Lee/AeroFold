@@ -436,7 +436,9 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 		t.Fatalf("resubmit = %d (%s), want 409 SESSION_STATE_CONFLICT", code, raw)
 	}
 
-	// deep + relay 基线：est_bytes 翻倍 450000000、est_seconds 恒 30、need_confirm true（Q14）
+	// deep + relay 基线：est_bytes 翻倍 450000000、est_seconds 恒 30、need_confirm true（Q14）。
+	// 该单不上报保持 in_progress——F2 裁定序下作字段校验 400 腿的承载行（cid 已 completed，
+	// 400 类字段腿若用它必先撞 409）
 	code, raw = start(map[string]any{"profile": "deep", "include_relay_baseline": true,
 		"peer_device_id": receiver.id})
 	if code != http.StatusCreated {
@@ -446,6 +448,7 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 	if m["est_bytes"] != float64(450_000_000) || m["est_seconds"] != float64(30) || m["need_confirm"] != true {
 		t.Fatalf("start deep+relay = %v, want (450000000, 30, true)", m)
 	}
+	deepCID, _ := m["check_id"].(string)
 
 	// policy 四键逐字（§4.2 逐字四键——含 A6 补的 relay_baseline_default）
 	code, _, raw = fx.tdJSON(http.MethodGet, "/api/v1/diag/policy", sender.token, nil)
@@ -458,7 +461,9 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 		t.Fatalf("policy = %v, want 四键逐字 (quick/false/2147483648/true)", m)
 	}
 
-	// ---- 上报/发起负例（重置 IP 桶防跨腿贴线；fields 单点报告——pathHandler 判例） ----
+	// ---- 上报/发起负例（重置 IP 桶防跨腿贴线；fields 单点报告——pathHandler 判例）。
+	// 字段腿全部承载于 in_progress 的 deepCID——F2 裁定序：completed 行的字段错误
+	// 先撞 409（见循环后排序腿），in_progress 行才到达 400 字段校验 ----
 	fx.sessResetIPBucket()
 	for _, tc := range []struct {
 		name, field, wantErr string
@@ -467,13 +472,13 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 		{"profile 越界", "profile", "VALIDATION_FAILED", map[string]any{"profile": "banana", "peer_device_id": receiver.id}},
 		{"peer 缺失", "peer_device_id", "VALIDATION_FAILED", map[string]any{"profile": "quick"}},
 		{"peer 不存在（Q16）", "peer_device_id", "VALIDATION_FAILED", map[string]any{"profile": "quick", "peer_device_id": "dev_nonexistent0000000000"}},
-		{"check_id 畸形", "check_id", "VALIDATION_FAILED", map[string]any{"check_id": "not-a-uuid", "bottleneck": "disk"}},
-		{"nat_type 越界", "nat_type", "VALIDATION_FAILED", map[string]any{"check_id": cid, "nat_type": "nat9"}},
-		{"mbps 超列精度（Q15/KI-015）", "uplink_mbps", "VALIDATION_FAILED", map[string]any{"check_id": cid, "uplink_mbps": "999999.995"}},
-		{"mbps 超上界", "uplink_mbps", "VALIDATION_FAILED", map[string]any{"check_id": cid, "uplink_mbps": "1000000"}},
-		{"probe_bytes 负值", "probe_bytes", "VALIDATION_FAILED", map[string]any{"check_id": cid, "probe_bytes": map[string]any{"up": -1}}},
-		{"bottleneck 越界", "bottleneck", "VALIDATION_FAILED", map[string]any{"check_id": cid, "bottleneck": "warp"}},
-		{"recommended_path 越界", "recommended_path", "VALIDATION_FAILED", map[string]any{"check_id": cid, "recommended_path": "teleport"}},
+		{"check_id 畸形（① 恒最前）", "check_id", "VALIDATION_FAILED", map[string]any{"check_id": "not-a-uuid", "bottleneck": "disk"}},
+		{"nat_type 越界", "nat_type", "VALIDATION_FAILED", map[string]any{"check_id": deepCID, "nat_type": "nat9"}},
+		{"mbps 超列精度（Q15/KI-015）", "uplink_mbps", "VALIDATION_FAILED", map[string]any{"check_id": deepCID, "uplink_mbps": "999999.995"}},
+		{"mbps 超上界", "uplink_mbps", "VALIDATION_FAILED", map[string]any{"check_id": deepCID, "uplink_mbps": "1000000"}},
+		{"probe_bytes 负值", "probe_bytes", "VALIDATION_FAILED", map[string]any{"check_id": deepCID, "probe_bytes": map[string]any{"up": -1}}},
+		{"bottleneck 越界", "bottleneck", "VALIDATION_FAILED", map[string]any{"check_id": deepCID, "bottleneck": "warp"}},
+		{"recommended_path 越界", "recommended_path", "VALIDATION_FAILED", map[string]any{"check_id": deepCID, "recommended_path": "teleport"}},
 	} {
 		code, _, raw = fx.tdJSON(http.MethodPost, "/api/v1/diag/checks", sender.token, tc.body)
 		if code != http.StatusBadRequest {
@@ -485,8 +490,19 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 			t.Fatalf("%s error/details = %v / %v, want %s fields=[%s]", tc.name, mm["error"], mm["details"], tc.wantErr, tc.field)
 		}
 	}
-	// 404 面：合法 v4 UUID 无行 → Submit 与 GET 双腿同 SESSION_NOT_FOUND
+	// F2 排序腿：404 优先于字段 400——无主行 + 越界 nat_type → 404（不泄露校验行为）
 	ghost := "00000000-0000-4000-8000-0000000000ff"
+	code, raw = start(map[string]any{"check_id": ghost, "nat_type": "nat9"})
+	if code != http.StatusNotFound || sessDecode(t, raw)["error"] != "SESSION_NOT_FOUND" {
+		t.Fatalf("submit(ghost+bad field) = %d (%s), want 404 SESSION_NOT_FOUND（404 先于字段 400——F2）", code, raw)
+	}
+	// F2 排序腿：409 优先于字段 400——completed 行 + 越界 nat_type → 409
+	code, raw = start(map[string]any{"check_id": cid, "nat_type": "nat9"})
+	if code != http.StatusConflict || sessDecode(t, raw)["error"] != "SESSION_STATE_CONFLICT" {
+		t.Fatalf("submit(completed+bad field) = %d (%s), want 409 SESSION_STATE_CONFLICT（409 先于字段 400——F2）", code, raw)
+	}
+	// 404 面：合法 v4 UUID 无行 → Submit 与 GET 双腿同 SESSION_NOT_FOUND（响应照写，
+	// 404 不计 = 不 Record 限流——审查门 F1）
 	code, raw = start(map[string]any{"check_id": ghost, "bottleneck": "disk"})
 	if code != http.StatusNotFound || sessDecode(t, raw)["error"] != "SESSION_NOT_FOUND" {
 		t.Fatalf("submit(ghost) = %d (%s), want 404 SESSION_NOT_FOUND", code, raw)

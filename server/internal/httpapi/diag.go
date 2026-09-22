@@ -232,9 +232,13 @@ func (d diagDeps) diagStartBranch(w http.ResponseWriter, r *http.Request, device
 	})
 }
 
-// diagSubmitBranch 上报半段（§7 diag Submit）：check_id UUID 格式（畸形 400）→
-// 字段校验归一（首个违例字段报告——pathHandler badField 判例）→ diag.Submit
-// （404 不计 / 409·429 Record(false)）→ CountProbeBytes → Record(true) → 200 {}。
+// diagSubmitBranch 上报半段（§7 diag Submit + 审查门 F2 裁定序，2026-09-22）：
+// ① check_id UUID 格式（畸形 400——归属查询的前提，恒最前）→ ② 行归属预检
+// （ErrNotFound → 404 不计——资源不存在时字段对错无意义，且不向无权方泄露校验行为）
+// → ③ completed 谓词预检（409 Record(false)）→ ④ 字段校验归一（首个违例字段报告
+// ——pathHandler badField 判例）→ diag.Submit（事务内权威复检 ②③ 与配额；竞态窗口
+// 的 ErrNotFound/ErrConflict 按同面映射）→ CountProbeBytes → Record(true) → 200 {}。
+// 预检 SQL 谓词与 diag.Submit 的 UPDATE WHERE / §4.2 completed 统一谓词同式。
 func (d diagDeps) diagSubmitBranch(w http.ResponseWriter, r *http.Request, deviceID string, req *diagChecksRequest, now time.Time) {
 	if !diagUUIDRe.MatchString(req.CheckID) {
 		d.recordIPFailure(r, now)
@@ -242,7 +246,27 @@ func (d diagDeps) diagSubmitBranch(w http.ResponseWriter, r *http.Request, devic
 			map[string]any{"fields": []string{"check_id"}})
 		return
 	}
-	// 校验归一（§4.2 校验行逐序）：闭集字段空串 = 不更新；mbps 过 Q15 后原串传递；
+	// ②③ 归属 + completed 预检（单查双面：行缺失 → ErrNoRows；四测量结论列全
+	// NULL = in_progress，任一非 NULL → 409）
+	var inProgress bool
+	if err := d.Pool.QueryRow(r.Context(),
+		`SELECT uplink_mbps IS NULL AND downlink_mbps IS NULL AND bottleneck IS NULL AND recommended_path IS NULL
+		   FROM link_checks WHERE check_id = $1 AND device_id = $2`,
+		req.CheckID, deviceID).Scan(&inProgress); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// 404 不计（审查门 F1：不计 = 不 Record 限流计数，响应照写）
+			writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "check not found", nil)
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+		return
+	}
+	if !inProgress {
+		d.recordIPFailure(r, now)
+		writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "check already completed", nil)
+		return
+	}
+	// ④ 校验归一（§4.2 校验行逐序）：闭集字段空串 = 不更新；mbps 过 Q15 后原串传递；
 	// probe_bytes 任一负值拒；path_results 省略/null/空 = 不更新，非空须合法 JSON
 	badField := ""
 	var uplink, downlink *string
@@ -311,7 +335,10 @@ func (d diagDeps) diagSubmitBranch(w http.ResponseWriter, r *http.Request, devic
 		RecommendedPath:      req.RecommendedPath,
 	}, now)
 	if errors.Is(err, diag.ErrNotFound) {
-		return // 404 不计数：失败出口计数口径 = 400/409/429 三类（candidates 判例逐字）
+		// 事务内权威复检的竞态败者（预检后行消失/归属变动）：响应照写——
+		// 404 不计指不 Record 限流计数，非不写响应（审查门 F1）
+		writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "check not found", nil)
+		return
 	}
 	if errors.Is(err, diag.ErrConflict) {
 		d.recordIPFailure(r, now)
