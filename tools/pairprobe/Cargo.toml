@@ -1,0 +1,18 @@
+[package]
+name = "pairprobe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 独立 crate 不挂 workspace（同 relayprobe 惯例）；空 [workspace] 表防未来父目录收编
+[workspace]
+
+[dependencies]
+# 版本钉死照抄 tools/relayprobe/Cargo.toml（brief 步骤 3）；默认 features 含 tls-ring（iroh/Cargo.toml:150）
+iroh = "=1.2.0"
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+# preserve_order：JSONL 行内字段序按契约矩阵展示序输出
+serde_json = { version = "1", features = ["preserve_order"] }
+anyhow = "1"
+# 按 brief 明令不引入 webpki-types（pairprobe 无 --root-cert 面，LE 链走系统受信根，plan 前提 6）
