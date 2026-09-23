@@ -1,0 +1,20 @@
+[package]
+name = "relayprobe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 独立 crate 不挂 workspace（brief 步骤 1）；空 [workspace] 表防未来父目录收编
+[workspace]
+
+[dependencies]
+# 版本钉死（Global Constraints：iroh crate =1.2.0）；默认 features 含 tls-ring（iroh/Cargo.toml:150）
+iroh = "=1.2.0"
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+# preserve_order：stdout 末行 JSON 字段序按 §5 契约展示序输出
+serde_json = { version = "1", features = ["preserve_order"] }
+anyhow = "1"
+# --root-cert 的 PEM 解析；iroh 同源依赖（iroh/Cargo.toml:65），pem 模块 1.12 起无 feature 门
+# （用法同型 iroh-relay/src/main.rs:31/74；index 实测 1.12.0 features 仅 alloc/default/std/web）
+webpki-types = { package = "rustls-pki-types", version = "1.12" }
