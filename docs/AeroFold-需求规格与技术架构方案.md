@@ -1926,7 +1926,7 @@ CREATE TABLE link_checks (
   device_id              UUID NOT NULL REFERENCES devices(id),
   peer_device_id         UUID NOT NULL REFERENCES devices(id),
   started_at             TIMESTAMPTZ NOT NULL,
-  profile                TEXT NOT NULL,     -- quick | deep | ultra（v1.4-A3 三值，契约权威；迁移 0004 CHECK 同步三值）
+  profile                TEXT NOT NULL,     -- quick | standard | deep（v1.4-A3：三值对齐迁移 0004 CHECK 与契约 §3.9 规范源；原注释两值为摘要降级）
   -- Layer A 本机网络画像
   nat_type               TEXT,              -- nat1|nat2|nat3|nat4|unknown
   cgnat                  BOOLEAN,
