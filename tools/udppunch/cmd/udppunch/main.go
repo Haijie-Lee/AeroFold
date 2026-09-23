@@ -228,6 +228,9 @@ func main() {
 	server := flag.String("server", "127.0.0.1:9400", "udppunch-server 地址")
 	dur := flag.Duration("dur", 60*time.Second, "打洞窗口时长")
 	interval := flag.Duration("interval", 200*time.Millisecond, "PUNCH 发包间隔")
+	// 端口映射场景：路由器把公网 UDP 9400 转发到本机时，客户端必须绑同一端口，
+	// 否则对端按 observed 映射打进来的包到不了本进程
+	port := flag.Int("port", 0, "本地绑定 UDP 端口（0=系统分配；端口映射场景与映射端口一致）")
 	flag.Parse()
 
 	res := result{Role: *role, ID: *id}
@@ -240,7 +243,7 @@ func main() {
 	}()
 
 	if (*role != "init" && *role != "resp") || *id == "" {
-		fmt.Fprintln(os.Stderr, "usage: udppunch -role init|resp -id <id> [-server host:9400] [-dur 60s] [-interval 200ms]")
+		fmt.Fprintln(os.Stderr, "usage: udppunch -role init|resp -id <id> [-server host:9400] [-dur 60s] [-interval 200ms] [-port 0]")
 		res.Error = strp("bad usage")
 		code = 2
 		return
@@ -254,7 +257,7 @@ func main() {
 
 	start := time.Now()
 	end := start.Add(*dur)
-	conn, err := net.ListenUDP("udp", nil) // 系统分配端口；注册与打洞共用此 socket（见文件头）
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: *port}) // 注册与打洞共用此 socket（见文件头）；-port 固定端口供端口映射场景
 	if err != nil {
 		res.Error = strp("listen: " + err.Error())
 		return
