@@ -18,8 +18,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -133,6 +135,8 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 		fmt.Fprintf(os.Stderr, "[m2relay] accept %s: %v\n", mode.path(), err)
 		return
 	}
+	// 库默认读上限 32768 B 会把 262144 B 帧打死在半途（T3 自环例 1 实证：read limited at 32769 bytes）
+	ws.SetReadLimit(frameSize)
 	remote := remoteOf(r)
 	st := &connStats{}
 	fmt.Printf("[m2relay] conn path=%s remote=%s opened\n", mode.path(), remote)
@@ -142,6 +146,12 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 		reason = "peer_close"
 	)
 	var peerClosed atomic.Bool // 对端正常关闭：此后本端任何失败不得改写 reason（J1 判据保真）
+	// 对端关闭语义（错误不得毒化 reason）：读泵已置位 peerClosed、本端 ctx 已取消，或
+	// 错误链含 net.ErrClosed——close 交换回程中库先终止在飞写/ping、读泵尚未置位的竞态窗
+	// （T3 dl 自环实证，哨兵=库内部关连接），均属对端关闭而非故障
+	harmless := func(err error) bool {
+		return peerClosed.Load() || ctx.Err() != nil || errors.Is(err, net.ErrClosed)
+	}
 	fail := func(fmtStr string, a ...any) {
 		mu.Lock()
 		reason = "error:" + fmt.Sprintf(fmtStr, a...)
@@ -162,7 +172,7 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 				err := ws.Ping(pctx)
 				pcancel()
 				if err != nil {
-					if peerClosed.Load() || ctx.Err() != nil {
+					if harmless(err) {
 						return // 对端已正常关连，不覆盖 reason
 					}
 					mu.Lock()
@@ -219,7 +229,7 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 					werr := writeFrame(ws, wctx, buf.Bytes())
 					wcancel()
 					if werr != nil {
-						if peerClosed.Load() || ctx.Err() != nil {
+						if harmless(werr) {
 							return
 						}
 						fail("echowrite:%v", werr)
@@ -248,7 +258,7 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 				err := writeFrame(ws, wctx, frame)
 				wcancel()
 				if err != nil {
-					if peerClosed.Load() || ctx.Err() != nil {
+					if harmless(err) {
 						return
 					}
 					fail("sourcewrite:%v", err)
