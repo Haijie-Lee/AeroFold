@@ -36,6 +36,23 @@ docker compose --profile relay stop iroh-relay
 docker compose --profile relay start iroh-relay
 ```
 
+## 回滚（U-M1-06 部署整体撤销）
+
+前提：部署时备份在 `/opt/aerofold/backup-u06/`（Caddyfile/compose.yaml/.env.example 三件原文件）。ECS 上执行：
+
+```bash
+cd /opt/aerofold/server
+docker compose --profile relay stop iroh-relay        # ① 先停中继（停止成功才继续）
+cp -a /opt/aerofold/backup-u06/{compose.yaml,Caddyfile,.env.example} ./   # ② 三文件回拷
+sed -i '/^ACME_DOMAIN=/d' .env                        # ③ 移除域名变量
+docker compose up -d caddy                            # ④ 重建 caddy（env 在容器创建时固定，必须 up 而非 restart）
+rm -f iroh-relay.toml                                 # ⑤ 移除中继配置
+docker ps --filter name=iroh-relay --format '{{.Names}}'   # ⑥ 验证：应无输出（无 relay 容器）
+curl -s -o /dev/null -w '%{http_code}' https://203-0-113-10.sslip.io/healthz  # ⑥ 验证：应非 200（404，Caddy 无该路由）
+```
+
+⑦ 仓库侧：本回滚如伴随文件改动（含本手册），按仓库惯例 commit。回滚后证书卷 caddy_data 保留（含已签发证书）；如需彻底清除，另删卷（注意勿动其他面数据）。
+
 ## 安全组
 
 入方向三条规则（源 0.0.0.0/0）：
