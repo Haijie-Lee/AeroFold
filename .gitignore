@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 poc/**/target/
 .env
+tools/m2probe/m2probe.exe
