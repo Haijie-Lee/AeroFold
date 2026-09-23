@@ -13,10 +13,12 @@
 //   - 保活并发契约（R2-2）：Ping(ctx) 同步阻塞等 pong，pong 仅在读循环内被库消费——
 //     禁止读泵内联调用；结构 = 读泵 + 独立保活 goroutine（15s 一枚 ping 计 RTT）+ 数据泵；
 //     死判据 = ping 10s 无 pong（≤30s 口径）→ phase="midstream_cut"
-//   - 关连顺序（J1 服务端 reason="peer_close" 保真的关键，自环实测教训）：先停数据泵
-//     （防写互斥卡死 close 交换）→ 置 closing → ws.Close 完成优雅 close 帧交换（服务端
-//     读到 close 帧记 peer_close）→ 最后才 cancel 读泵/保活。直接 cancel 挂起的 Reader
-//     = 库硬拆 TCP，服务端只见 EOF，J1 必红
+//   - 关连顺序（J1 服务端 reason="peer_close" 保真的关键，自环 + 审查 P0 实证）：
+//     置 closing 停发新帧（数据泵帧间检查）→ 等在飞帧落地（写互斥释放）→ ws.Close
+//     完成优雅 close 帧交换（服务端读到 close 帧记 peer_close）→ 最后 cancel 读泵/保活。
+//     两条铁律：cancel 挂起的 Reader ctx = 库硬拆 TCP（服务端只见 EOF/RST）；cancel
+//     在飞写的 ctx 同样 = 库硬拆 TCP（AfterFunc c.close()）——故写 ctx 只挂 connCtx，
+//     停发靠 closing 标志而非 ctx 取消
 //   - 压缩：coder/websocket v1.8.15 零值 CompressionMode=CompressionDisabled（实测库源
 //     compress.go/dial.go/accept.go）——两端均不协商 permessage-deflate，吞吐数=线上字节
 package main
@@ -234,8 +236,6 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 	ws.SetReadLimit(frameSize)
 
 	winStart := time.Now()
-	pumpCtx, pumpCancel := context.WithCancel(connCtx)
-	defer pumpCancel()
 
 	var (
 		mu      sync.Mutex
@@ -349,14 +349,16 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 		}
 	}()
 
-	// 数据泵（ul/echo）：整帧写至预算尽立即关连；idle 无数据泵
+	// 数据泵（ul/echo）：整帧写至预算尽立即关连；idle 无数据泵。
+	// 写 ctx 挂 connCtx（不可挂会被收口取消的泵级 ctx——取消在飞写 ctx = 库硬拆 TCP，
+	// 优雅交换无从发生，审查 P0 实证）；停发靠帧间 closing 检查，在飞帧自然落地。
 	if cfg.mode == "ul" || cfg.mode == "echo" {
 		wgData.Add(1)
 		go func() {
 			defer wgData.Done()
 			frame := make([]byte, frameSize)
 			for {
-				if pumpCtx.Err() != nil {
+				if connCtx.Err() != nil || closing.Load() {
 					return
 				}
 				chunk := frame
@@ -370,13 +372,15 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 						chunk = frame[:remain] // 防御分支：plan 预算均整帧倍数，正常不触发
 					}
 				}
-				wctx, wcancel := context.WithTimeout(pumpCtx, writeWait)
+				wctx, wcancel := context.WithTimeout(connCtx, writeWait)
 				werr := writeFrame(ws, wctx, chunk)
 				wcancel()
 				if werr != nil {
-					if !silent() {
-						die()
+					// 收口引起的写错误静默；真实卡死（writeWait 超时/对端消失）判死
+					if connCtx.Err() != nil || capped.Load() {
+						return
 					}
+					die()
 					return
 				}
 				if cfg.budget > 0 && addBytes(int64(len(chunk))) >= cfg.budget {
@@ -396,8 +400,9 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 	case <-connCtx.Done():
 	}
 
-	// 收口顺序（见文件头注）：停数据泵 → 置 closing → 优雅 close 交换 → 拆读泵/保活
-	pumpCancel()
+	// 收口顺序（见文件头注）：置 closing 停发新帧 → 等在飞帧落地（写互斥释放，Close
+	// 才进得去）→ 优雅 close 交换 → 拆读泵/保活。绝不取消在飞写的 ctx（硬拆 TCP）
+	closing.Store(true)
 	dch := make(chan struct{})
 	go func() {
 		wgData.Wait()
@@ -405,9 +410,8 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 	}()
 	select {
 	case <-dch:
-	case <-time.After(writeWait): // 写 ctx 已随 pumpCtx 取消，10s 内必退；兜底防挂
+	case <-time.After(writeWait): // 在飞写 ctx 自带 writeWait 上限，必退；兜底防挂
 	}
-	closing.Store(true)
 	// v1.8.15 Close(code, reason) 自带 5s 写超时 + 5s 等对端回程（close.go:88），无 ctx 形参
 	_ = ws.Close(websocket.StatusNormalClosure, "m2probe window end")
 	connCancel()
