@@ -1,0 +1,25 @@
+# iroh-relay 服务配置（容器内挂载为 /etc/iroh-relay/iroh-relay.toml）
+# 键名对照 iroh-relay 1.2.0 源码 + RESEARCH；证书路径布局 Task 3 签发后实测回写。
+# 源码证据：iroh-relay-1.2.0/src/main.rs struct Config / TlsConfig / Limits / PerClientRateLimitConfig / RateLimitConfig。
+
+# HTTP 明文中继服务绑定（Caddy 反代上游；compose 不发布宿主 8080）
+http_bind_addr = "0.0.0.0:8080"
+# metrics 面（OpenMetrics 文本；compose 仅映射 127.0.0.1:9090）
+metrics_bind_addr = "0.0.0.0:9090"
+# QUIC 地址发现（QAD）；tls 段必须存在（源码：Must exist if enable_quic_addr_discovery is true）
+enable_quic_addr_discovery = true
+
+[tls]
+# QUIC 直连绑定（宿主 7842/UDP）；该键在 [tls] 段而非顶层（源码 TlsConfig.quic_bind_addr）
+quic_bind_addr = "0.0.0.0:7842"
+# 443/TLS 由 Caddy 终止并反代，relay 本体只跑明文 HTTP → 强制关闭自身 https 绑定
+dangerous_http_only = true
+# Manual 证书来自 caddy_data 卷（只读挂载 /certs）；路径布局以 Task 3 签发后 docker exec 实测为准
+cert_mode = "Manual"
+manual_cert_path = "/certs/caddy/certificates/acme-v02.api.letsencrypt.org-directory/203-0-113-10.sslip.io/203-0-113-10.sslip.io.crt"
+manual_key_path = "/certs/caddy/certificates/acme-v02.api.letsencrypt.org-directory/203-0-113-10.sslip.io/203-0-113-10.sslip.io.key"
+
+[limits.client.rx]
+# 8 MiB/s 稳态 + 16 MiB 突发（契约矩阵值）
+bytes_per_second = 8388608
+max_burst_bytes = 16777216

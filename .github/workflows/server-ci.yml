@@ -45,7 +45,8 @@ jobs:
           grep -q '"capabilities"' /tmp/health.json
           $C http://localhost:8080/healthz
           $C http://localhost:8080/metrics | grep -q '^go_goroutines'
-          $C -k https://localhost/api/v1/health | grep -q '"version"'
+          # U-M1-06：API 路径经 Caddy 应 404（443 只暴露中继路径）；不用 $C——其 --retry-all-errors 会把预期 404 当可重试错误空转 10 次 ~20s，负路径断言不重试
+          [ "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/v1/health)" = "404" ]
       - name: compose down
         if: always()
         run: docker compose -f server/compose.yaml down -v

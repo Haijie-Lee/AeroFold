@@ -1,6 +1,20 @@
 # Caddy 反代（SRS §7.1：控制面主机 Caddy 443/TCP 自动证书）
-# ACME_DOMAIN 为真实域名时签发 Let's Encrypt 证书；缺省 localhost → Caddy 自动 internal TLS。
-# 注意 §7.1 同机部署警告：7842/UDP（QUIC 地址发现）属中继主机范畴（U-M1-06），本机不涉。
+# U-M1-06：443 只暴露中继路径；控制面 API 公网暴露顺延 U-M1-07 前置（KI-008）。
+# 证书由 Caddy ACME 自动管理（HTTP-01, 80/TCP）；缺省 localhost → Caddy internal TLS（CI/本地冒烟态）。
 {$ACME_DOMAIN:localhost} {
-	reverse_proxy server:8080
+	handle /relay* {
+		reverse_proxy iroh-relay:8080
+	}
+	handle /ping {
+		reverse_proxy iroh-relay:8080
+	}
+	handle /healthz {
+		reverse_proxy iroh-relay:8080
+	}
+	handle /robots.txt {
+		reverse_proxy iroh-relay:8080
+	}
+	handle {
+		respond 404
+	}
 }

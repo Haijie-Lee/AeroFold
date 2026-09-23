@@ -72,6 +72,21 @@ services:
       server:
         condition: service_healthy
 
+  iroh-relay:
+    image: n0computer/iroh-relay:v1.2.0
+    profiles: ["relay"]
+    # 配置键名对照 iroh-relay 1.2.0 源码（见 iroh-relay.toml 头注）
+    command: ["--config-path", "/etc/iroh-relay/iroh-relay.toml"]
+    volumes:
+      - ./iroh-relay.toml:/etc/iroh-relay/iroh-relay.toml:ro
+      - caddy_data:/certs:ro # 复用 caddy 证书卷（Manual 证书来源）；顶级 volumes 不新增
+    ports:
+      - "7842:7842/udp" # QUIC 地址发现直连
+      - "127.0.0.1:9090:9090" # metrics 仅 loopback；内部 8080 不发布宿主
+    depends_on:
+      caddy:
+        condition: service_started
+
 volumes:
   caddy_data:
   caddy_config:
