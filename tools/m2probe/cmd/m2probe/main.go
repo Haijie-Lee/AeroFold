@@ -50,7 +50,7 @@ const (
 	pingWait  = 10 * time.Second
 	dialWait  = 10 * time.Second
 	writeWait = 10 * time.Second
-	recvDead  = 25 * time.Second // 距最近收帧 ≥25s 才可判死（hairpin 实测：饱和链路 pong 排队可达 4-10s+，ping RTT 不是死判据——契约口径「任何帧 ≥30s」的实现代理）
+	recvDead  = 30 * time.Second // 距最近收帧 ≥30s 才可判死（契约口径，与服务端一致；hairpin/a-corp 实测：饱和链路 pong 排队可达 4-10s+，ping RTT 不是死判据）
 )
 
 const usage = `m2probe -url <ws-base> -mode dl|ul|echo|idle -windows <s,s,...> -max-mib <n> -label <l> [-resolve <ip>] -token <K>

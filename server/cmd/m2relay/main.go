@@ -37,6 +37,7 @@ const (
 	version   = "e4"
 	pingEvery = 15 * time.Second
 	pingWait  = 10 * time.Second
+	recvDead  = 30 * time.Second // 距最近入站活动（数据帧/pong 成功）≥30s 才可判死（契约口径；a-corp-dl2 实证：饱和下行时本端 ping 排在自己数据写队列后面出不去，ping 超时≠对端死）
 )
 
 type connStats struct {
@@ -141,6 +142,10 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 	st := &connStats{}
 	fmt.Printf("[m2relay] conn path=%s remote=%s opened\n", mode.path(), remote)
 
+	var lastInNano atomic.Int64 // 契约死判据：最近一次入站活动（数据帧/pong 成功）
+	touchIn := func() { lastInNano.Store(time.Now().UnixNano()) }
+	touchIn()
+
 	var (
 		mu     sync.Mutex // 保护 reason
 		reason = "peer_close"
@@ -159,7 +164,9 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 		cancel()
 	}
 
-	// 保活 goroutine：每 15s 一枚 ping（10s 超时）——独立于读泵/写泵（plan §3.1 并发契约）
+	// 保活 goroutine：每 15s 一枚 ping（10s 超时）——独立于读泵/写泵（plan §3.1 并发契约）。
+	// ping 失败≠判死：饱和下行时本端 ping 排在自己数据帧写队列后面，超时只说明出口拥塞；
+	// 仅入站活动（数据帧/pong）断流 ≥recvDead 才判 keepalive_timeout（a-corp-dl2 实证修正）
 	go func() {
 		t := time.NewTicker(pingEvery)
 		defer t.Stop()
@@ -172,15 +179,19 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 				err := ws.Ping(pctx)
 				pcancel()
 				if err != nil {
-					if harmless(err) {
+					if peerClosed.Load() || ctx.Err() != nil {
 						return // 对端已正常关连，不覆盖 reason
 					}
-					mu.Lock()
-					reason = "keepalive_timeout"
-					mu.Unlock()
-					cancel()
-					return
+					if time.Since(time.Unix(0, lastInNano.Load())) >= recvDead {
+						mu.Lock()
+						reason = "keepalive_timeout"
+						mu.Unlock()
+						cancel()
+						return
+					}
+					continue // 拥塞排队：下个 tick 重试
 				}
+				touchIn()
 			}
 		}
 	}()
@@ -218,6 +229,7 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 				mu.Lock()
 				st.bytesIn += n
 				mu.Unlock()
+				touchIn()
 				if mode == modeEcho {
 					// 回发在读泵内执行：coder/websocket 内部写锁串行化，与保活 ping 并发安全
 					select {
