@@ -5,4 +5,4 @@
 | 2026-09-22 | resume-state `file_id` M1 纯转发不查表（来源 U-M1-04 plan §4 + §12 M9）：M2 收紧为查 files 表校验归属 + 契约负例 | M2 断点续传/resume 语义单元 plan 设计时 | open |
 | 2026-09-22 | connecting 态会话无超时桶（Sweep 仅 pending/transferring/paused 三桶，滞留 connecting 会话候选缓存不 Drop，≤48 条/会话；来源 U-M1-04 plan §13 Minor-①） | M2 会话超时表层设计（SRS 裁决归属）时 | open |
 | 2026-09-22 | Idempotency-Key 机制三端点统补（契约 :81 强制 /pair、/sessions/{id}/candidates、/diag/checks；前序 pair/candidates 均未实现，单独补 diag 是伪一致性——U-M1-05 plan §11 A5） | M2 客户端联调或契约 REVISION 轮 | open |
-| 2026-09-23 | 用户提供 RAM AccessKey（已录 .env，gitignored；来源 U-M1-06 部署协作 + 终审评估 #8）禁用/轮换确认——部署已完成且 Key 曾出现于会话记录，建议用户在阿里云控制台禁用并换新 | 下次与用户交互时提醒确认 | open |
+| 2026-09-23 | 用户提供 RAM AccessKey（已录 .env，gitignored；来源 U-M1-06 部署协作 + 终审评估 #8）禁用/轮换确认——部署已完成且 Key 曾出现于会话记录，建议用户在阿里云控制台禁用并换新【2026-09-23 关闭】用户裁定：工程环境，不轮换 | — | closed |
