@@ -182,7 +182,10 @@ func serveConn(w http.ResponseWriter, r *http.Request, mode connMode) {
 					if peerClosed.Load() || ctx.Err() != nil {
 						return // 对端已正常关连，不覆盖 reason
 					}
-					if time.Since(time.Unix(0, lastInNano.Load())) >= recvDead {
+					// source 模式不判 keepalive 死：客户端设计上不发数据，饱和自推下本端
+					// ping 排在自己数据写队列后面根本出不去（a-corp-dl2 两连杀实证）——
+					// 写成功即存活证明，异常对端由写超时（error:sourcewrite）抓住
+					if mode != modeSource && time.Since(time.Unix(0, lastInNano.Load())) >= recvDead {
 						mu.Lock()
 						reason = "keepalive_timeout"
 						mu.Unlock()
