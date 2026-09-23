@@ -50,6 +50,7 @@ const (
 	pingWait  = 10 * time.Second
 	dialWait  = 10 * time.Second
 	writeWait = 10 * time.Second
+	recvDead  = 25 * time.Second // 距最近收帧 ≥25s 才可判死（hairpin 实测：饱和链路 pong 排队可达 4-10s+，ping RTT 不是死判据——契约口径「任何帧 ≥30s」的实现代理）
 )
 
 const usage = `m2probe -url <ws-base> -mode dl|ul|echo|idle -windows <s,s,...> -max-mib <n> -label <l> [-resolve <ip>] -token <K>
@@ -247,6 +248,11 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 	var capped atomic.Bool  // 预算耗尽主动关连
 	var closing atomic.Bool // main 已进入关连交换期：泵的错误一律静默退出
 
+	// 契约死判据（§3.1/§3.2）：距最近一次收到任何帧（数据/pong）≥ recvDead。
+	// 保活 ping 失败≠死亡——饱和链路上 pong 排在数据队列后面（hairpin-dl1 实证：
+	// 60s 窗 25s 处误杀）；仅当连数据也断流 recvDead 才判死
+	var lastRecvNano atomic.Int64
+
 	// cap 信号：connCtx 必须在 close 交换完成前保持存活——v1.8.15 中任何挂库方法的
 	// ctx 取消 = 库硬拆整条 TCP（自环例 1/2 实证：先 cancel 后 Close → 服务端只见 RST）
 	capCh := make(chan struct{})
@@ -283,13 +289,17 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 		dead.Store(true)
 		connCancel()
 	}
+	touchRecv := func() { lastRecvNano.Store(time.Now().UnixNano()) }
 	silent := func() bool { // 关连期/收口路径上的错误不算死亡
 		return closing.Load() || connCtx.Err() != nil || capped.Load()
 	}
 
 	var wgRead, wgData sync.WaitGroup
 
-	// 保活 goroutine：15s 一枚 ping（10s 超时）计 RTT；失败即判死（§3.2 R2-2）
+	touchRecv() // 死判据基线：建连即视为收到帧（零值=1970 会使首败即死）
+
+	// 保活 goroutine：15s 一枚 ping（10s 超时）计 RTT；失败仅在连收帧也断流
+	// recvDead 时才判死（§3.2 R2-2 + hairpin 实测修正）
 	wgRead.Add(1)
 	go func() {
 		defer wgRead.Done()
@@ -305,11 +315,12 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 				perr := ws.Ping(pctx)
 				pcancel()
 				if perr != nil {
-					if !silent() {
+					if !silent() && time.Since(time.Unix(0, lastRecvNano.Load())) >= recvDead {
 						die()
 					}
-					return
+					continue // pong 排队≠死亡：数据断流超限由上面判死，否则下个 tick 重试
 				}
+				touchRecv()
 				recordRTT(time.Since(t0))
 			}
 		}
@@ -336,15 +347,19 @@ func runWindow(rootCtx context.Context, cfg *config, sec int) winRow {
 					}
 					return
 				}
+				touchRecv()
 				if cfg.budget > 0 && getBytes() >= cfg.budget {
 					capNow()
 					return
 				}
-			} else if _, cerr := io.Copy(io.Discard, rd); cerr != nil {
-				if !silent() {
-					die()
+			} else {
+				if _, cerr := io.Copy(io.Discard, rd); cerr != nil {
+					if !silent() {
+						die()
+					}
+					return
 				}
-				return
+				touchRecv()
 			}
 		}
 	}()
