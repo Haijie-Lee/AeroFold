@@ -2,13 +2,14 @@
 
 - 日期：2026-09-23；级别：ML（工序 1-2 + 阶段3 Step1 自审+声部A 单轮 + 工序4 彩排）
 - 引擎：exec-forge；分支：`2026-09-23-u-m1-07-probe-calibration`（自 main @ 3a3036d 切出）
-- 派生：.campaign/program/U-M1-07-brief.md（SRS 锚 D10 :2392 / D20 :2402）
+- 派生：.campaign/program/U-M1-07-brief.md（SRS 锚 D10 :2412 / D20 :2422；R22 :2390 邻域）
+- 修订：v2（2026-09-23 声部 A 审查 2P1+9P2+3P3 全落修；审计 .caliber/review-logs/2026-09-23-u-m1-07-probe-calibration-plan.md）
 
 ## 对齐快照
 
 ### 目标重推
 
-以真实双端（境内两不同网络）实测数据了结三个挂起裁定：**D10 决策门②**（国内多网络环境 iroh 打洞成功率——iroh 1.2.0 选型的最终确认）、**D20**（中继验收探针时长 5s vs 30s+衰减曲线，R22 前提检验）、**中继限速裁决**（当前 rx 8MiB/s 限额对单用户兜底体验是否匹配，FR-10.2 5s 验收闸门的现实性）；附带 **KI-018 定量**（本机企业宽带路径 TLS 干扰对中继长连接的实际影响）。
+以真实双端（境内两不同网络）实测数据了结三个挂起裁定：**D10 决策门②**（国内多网络环境 iroh 打洞成功率——iroh 1.2.0 选型的最终确认）、**D20**（中继验收探针时长 5s vs 30s+衰减曲线，R22 前提检验）、**中继限速裁决**（当前 rx 8MiB/s 限额对单用户兜底体验是否匹配，FR-10.2 5s 验收闸门的现实性）；附带 **KI-018 定量**（用户侧宽带路径 TLS 干扰对中继长连接的实际影响）。
 
 ### 道层条款
 
@@ -19,12 +20,12 @@
 ### 开放决策点 + 方案选定记录
 
 - Q1 **是否暴露控制面 API？裁定：不暴露。** 探针标定走 iroh 原生 rendezvous（双端连中继即完成会合，NodeId 手工交换），控制面 API（会话/配对）不在标定路径上。KI-008 触发随之再顺延至 M2 联调轮（登记表刷新）；API 公网暴露决策整建制后移 M2。收益：本单元零服务端代码改动、零公网面扩大。
-- Q2 **打洞成功率样本量？裁定：每网络对 ≥10 次建连尝试**（A企业↔B家用 为主测对；A↔蜂窝+笔记本 为第二对，用户可提供则测）。iroh 每次连接内部完成候选交换+打洞尝试，conn_type 观测终态即结果。10 次对「能否打洞 + 大致成功率」够裁定方向；精确置信区间不做（M5 埋点数据接管长期统计）。
-- Q3 **吞吐窗口？裁定：5/15/30/60s 四窗全测**（R22 明文要求的中继衰减曲线），直连路径若打洞成功同窗复测（R14 QoS 观察窗口）。每窗独立连接测量，避免热身污染前窗。
-- Q4 **限速裁决口径？裁定：以「单用户兜底体验」为准绳**——中继实测吞吐 ≥ 5 Mbps（FR-10.4 保底速率门槛默认值）且 60s 内无明显衰减 → 现行 8MiB/s（≈67 Mbps）上限合理维持；低于 5 Mbps 或严重衰减 → 裁决降上限无意义（瓶颈在路径不在限额）转而调 FR-10.2 探针时长（联动 D20）。上限调整本身（toml 8MiB/s → 其他值）只有当实测稳定贴着 67 Mbps 顶格时才提议。
+- Q2 **打洞成功率样本量？裁定：每网络对 ≥10 次建连尝试**（A企业↔B家用 为主测对；A↔蜂窝+笔记本 为第二对，用户可提供则测）。iroh 每次连接内部完成候选交换+打洞尝试，连接类型观测终态即结果。10 次对「能否打洞 + 大致成功率」够裁定方向；精确置信区间不做（M5 埋点数据接管长期统计）。
+- Q3 **吞吐窗口与独立性？裁定：5/15/30/60s 四窗全测**（R22 明文要求），**每窗独立建连**（同一 Endpoint，逐窗新 connection，避免热身/限速状态跨窗污染）。**D20 衰减判据只用 15/30/60 稳态三元组**（见 T3 判据；5s 窗照测照记——保 R22 曲线完整性——但被中继自身 burst 伪影污染（16MiB 满桶对 5s 窗可抬高 ~35%），不入判据）。
+- Q4 **限速裁决口径？裁定：以「单用户兜底体验」为准绳**——中继实测稳态吞吐 ≥ 5 Mbps（FR-10.4 保底速率门槛默认值）且稳态窗衰减不明显（= D20 同款 20% 判据）→ 现行 8MiB/s（≈67 Mbps）上限合理维持；低于 5 Mbps 或严重衰减 → 裁决降上限无意义（瓶颈在路径不在限额）转而调 FR-10.2 探针时长（联动 D20）。上限调整本身（toml 8MiB/s → 其他值）只有当实测稳定贴着 67 Mbps 顶格时才提议。
 - Q5 **NodeId 交换方式？裁定：手工复制粘贴**（A 端 listen 打印 NodeId → 用户粘贴给 B 端 connect）。不引入任何 Discovery 机制（C22 相邻纪律：最小面）。
 - Q6 **第二网络对（蜂窝）？裁定：可选项**。用户已确认主测对（企业↔家用）；蜂窝+笔记本若当天可凑则加测 5 次建连（补 D10 样本多样性），凑不齐不阻塞收口。
-- Q7 **冒烟路径？裁定：A(Windows) ↔ ECS(linux pairprobe)** 先行——复用 U-M1-06 的 ECS 构建管线，验证工具契约后再上真实双端，避免双端同时排障。
+- Q7 **冒烟路径？裁定：A(Windows) ↔ ECS(linux pairprobe) 对证式冒烟**——同参两遍（不带 `--relay-only` 期望 path=direct——ECS 有公网 IP 且 QAD 已实证反射公网地址；带 `--relay-only` 期望 path=relay——一次冒烟同时证伪该 flag 非 no-op）+ 反向一遍（期望放宽为 path ∈ {direct,relay}）。工具契约验证完才上真实双端。
 
 ### 挂起项（带触发器）
 
@@ -35,43 +36,49 @@
 ### 前提清单（已实测）
 
 1. ECS 服务端+中继运行中（U-M1-06 门证据：healthz 200 / relay v1.2.0 Up / 7842+443 公网可达）。
-2. relayprobe 工具链已验证（T2：ECS docker rust:1-bookworm + mingw 交叉编译 Windows gnu exe 一次成功；linux 宿主构建 1m05s；rsproxy 配置法在案）。
-3. 用户端 A = Win10 企业宽带（本工作站，KI-018 已知有 TLS 干扰：rustls 中继长连接可建但可能中流切断——pairprobe 必须把该失败形态如实记入 JSON 而非笼统 timeout）。
-4. 用户端 B = Win11 家用宽带（待到货检查：未见过的网络环境，工具契约同 A）。
-5. 本机默认 DNS 对 sslip.io 域超时（learning 在案）→ pairprobe 内置 DNS 兜底：启动时解析失败自动用 223.5.5.5 重查（std UDP 手写轻量 A 查询，无第三方依赖，不走 hickory 系统态）——**这是工具需求不是用户操作**。
-6. 证书链受信：LE 链双端 Windows schannel/rustls webpki 根均应受信（X2/YE 双根在案），无需 custom roots。
-7. main @ 3a3036d 已含全部 M1 服务端 + tools/relayprobe（pairprobe 的 Cargo 基建可直接参照）。
+2. relayprobe 工具链已验证（T2：ECS docker rust:1-bookworm + mingw 交叉编译 Windows gnu exe 一次成功；linux 宿主构建 1m05s；rsproxy 配置法在案；ECS 已预建 /opt/pairprobe-build/）。
+3. 用户端 A = Win10 + 企业宽带（用户 2026-09-23 口径；本工作站。**KI-018 的干扰发现发生于本机，但发现当时未确认网络性质**——learning/KI-018 原「家宽」标注已按用户口径修正并注记不确定，最终以 T2 步 0 核实为准）。已知现象：rustls 中继长连接 2/2「放行握手、中流切断、死于 established 前」（U-M1-06 T4）——若战役期复现，按风险表角色互换行处置。
+4. 用户端 B = Win11 + 家用宽带（用户口径；待到端核实）。
+5. 本机默认 DNS 对 sslip.io 域超时（learning 在案）。**DNS 兜底两极**（v2 修正：禁止「以 IP 重写 RelayUrl」——LE 证书 SAN 只有域名，host 改 IP = rustls 名称不匹配 + Caddy 无 SNI，连接必死；正确形态 = 保留域名做 SNI、地址层钉 IP）：
+   - 首选：pairprobe 对等连接 API 面若暴露地址 hint/解析钩子（T1 首步 cargo doc 实查，不预设存在），用钩子注入 223.5.5.5 查得的 IP；
+   - 兜底：hosts 钉 IP「加→测→还原」（U-M1-06 偏差 #4 同款纪律）——A 端由编排者管理员执行，B 端说明页含可选管理员 PowerShell 一行命令。
+6. 证书链受信：LE 链 X2/YE 双根在 Windows 受信（u06 实证），无需 custom roots。
+7. main @ 3a3036d 已含全部 M1 服务端 + tools/relayprobe（pairprobe 的 Cargo 基建参照）。
 
 ## Global Constraints
 
 1. C22：pairprobe 一律 `Endpoint::builder(presets::Minimal)` + `RelayMode::Custom(RelayMap)` 只含自建中继 URL；禁 n0 面任何接触。
 2. 禁改 server/ 下任何文件（本单元零服务端改动——Q1 裁定的直接推论）；CI 断言不动。
-3. 测试期间 ECS 中继**不重启不停机**（U-M1-06 的 502→200 循环是 U-M1-06 的证据，不重演）；限速裁决如需改 toml，走 runbook 流程独立小步（改→up -d→复测），与本单元测试数据采集分轮进行。
+3. 测试期间 ECS 中继**不重启不停机**；限速裁决如需改 toml，走 runbook 流程独立小步（改→up -d→复测），与本单元测试数据采集分轮进行。
 4. 双端工具产物（exe/zip）落 `.caliber/exec/2026-09-23-u-m1-07-probe-calibration-plan/`（不入 git）；NodeId 是公钥可入证据；设备密钥对本就不生成（pairprobe 即用即弃内嵌随机）。
-5. 证据纪律沿 U-M1-06：RAW 落 .caliber（双端输出各自成档回传），gen-u07-evidence.py 三输入+脱敏+校准，LEAKS:0。
-6. 用户操作最小化：B 端全程只做「解压 + 运行一条命令 + 回传一个输出文件」。
+5. 证据纪律沿 U-M1-06：RAW 落 .caliber（双端输出各自成档回传 + 冒烟 RAW），gen-u07-evidence.py 程序化脱敏，LEAKS:0。
+6. 用户操作最小化：B 端全程只做「解压 + 运行编排者给的一条命令 + 回传屏幕输出」。
 
 ## Review Focus（≤5）
 
-1. **conn_type 路径归因的 API 真实性**：pairprobe 判「direct/relay」依赖 iroh 1.2.0 连接类型观测 API——plan 写的调用形态必须是 T2 research 已验证的（research-iroh-relay.md API 表），不得引入未核实的 API 名。审查时对照 research 文件逐字核。
-2. **KI-018 干扰形态的计数口径**：企业宽带端「连上后被中流切断」与「从未连上」是两种失败，JSON 必须可区分（connected_at 存在但 elapsed 短 + error 类型），否则 D20 曲线会被污染。
-3. **窗口测量的独立性**：四窗若共用一条连接，前一窗的拥塞/限速状态污染后窗——必须每窗独立建连（Q3 裁定），审查工具步骤是否真按此实现。
-4. **交叉编译产物在 Win11 的最小依赖**：crt-static 已知可行（T2 实证），Win11 端不得要求装任何运行时。
-5. **裁决不带预设结论**：D10/D20/限速三个裁定的任务块必须写「数据 → 判据 → 结论」三段式，判据在测前钉死（本 plan Q2-Q4），禁止测后拟合。
+1. **对等连接 API 面未核实**：conn_type/connect+ALPN/accept_uni 均不在 U-M1-06 research 覆盖内——T1 首步必须 ECS docker cargo doc 实查并记 Ruling，禁信任何「已核」标注。
+2. **KI-018 定量的口径**：数据面 = **发端逐 connect JSON**（谁当发端都成立）；「连上后被中流切断」（connected_at 存在 + mid_stream_abort:<bytes>）与「从未连上」（peer_connect_timeout）必须可区分，否则 D20 曲线被污染。
+3. **窗口测量语义**：每窗独立建连 + 每窗持续发送 sec 秒 + 单位钉死（见矩阵）——冒烟必须验证 -relay-only 非 no-op（Q7 对证），否则 D20 数据静默混入直连。
+4. **交叉编译产物零运行时依赖**：crt-static（T2 实证）；Win11 端不得要求装任何东西。
+5. **裁决不带预设结论**：判据测前钉死（Q2-Q4 + T3），D10 分子口径、D20 稳态三元组、单位换算式全部本 plan 内定死，禁止测后拟合。
 
 ## 契约矩阵
 
 | 契约 | 定义（逐字） |
 |---|---|
-| pairprobe CLI（收端） | `pairprobe -listen <secs> -relay <url>` |
-| pairprobe CLI（发端） | `pairprobe -connect <node_id> -relay <url> -send-mb <mb> -windows 5,15,30,60 [-relay-only]` |
-| 角色互斥 | `-listen` 与 `-connect` 恰好给一个，否则 exit 2 + 用法行 |
-| 输出（末行单行 JSON，stdout） | 收端 `{"role":"listen","node_id":"…","peer":"…","path":"direct\\|relay\\|mixed\\|none","connected_at":"RFC3339","elapsed_ms":N,"recv_mb":N,"windows":[{"sec":N,"mbps":N}],"error":null\\|"…"}` |
-| 输出（发端） | 同字段，`role":"connect"`，`sent_mb` 代 `recv_mb`，多 `"punch_ok":bool`（conn_type 观测曾达 direct = true） |
-| 失败形态 | error ∈ `relay_connect_timeout` / `peer_connect_timeout` / `mid_stream_abort:<bytes_in>`；旁注布尔字段 `"dns_fallback":true`（用了 DNS 兜底时出现，非 error） |
+| pairprobe CLI（收端） | `pairprobe --listen <secs> --relay <url>` |
+| pairprobe CLI（发端） | `pairprobe --connect <node_id> --relay <url> --send-mb <mib> --windows 5,15,30,60 [--relay-only]` |
+| 角色互斥 | `--listen` 与 `--connect` 恰好给一个，否则 exit 2 + 用法行 |
+| 单位（钉死） | `*_mib` = MiB（2^20 字节）；`mbps` = 10^6 bit/s；换算锚：8 MiB/s = 67.1 Mbps |
+| 窗口语义 | 每窗独立建连；每窗持续发送该窗秒数（不按字节提前收束）；`--send-mb` = 全案总上限 MiB，触顶即停并在 JSON 记 `capped:true`；`mbps = 窗内实发字节 ×8 ÷ sec`（分母 = 名义窗长） |
+| 收端首行 | `--listen` bind 成功后 stdout 首行打印裸 node_id 字符串（非 JSON；JSON 契约仍是末行） |
+| 收端输出（JSONL） | 每连接关闭即输出一行完整 JSON：`{"role":"listen","node_id":"…","peer":"…","path":"direct\|relay\|mixed\|none","connected_at":"RFC3339","elapsed_ms":N,"recv_mib":N,"error":null\|"…"}`；listen 到期后末行汇总 `{"role":"summary","connections":N,"ok":N,"err":N}` |
+| 发端输出（JSONL） | 每窗一行：同收端字段 + `"window_sec":N,"sent_mib":N,"mbps":N,"capped":bool,"punch_ok":bool,"dns_fallback":bool`；末行汇总 `{"role":"summary","windows":[…],"path_final":"…"}`。收端无 windows 字段（无输入来源） |
+| 失败形态 | error ∈ `relay_connect_timeout` / `peer_connect_timeout` / `mid_stream_abort:<bytes_in>`；`dns_fallback:true` 为旁注布尔（非 error） |
+| ALPN | 双端常量 `b"aerofold-pairprobe/0"`（connect/accept 两侧一致） |
+| `-relay-only` 实现机制 | 禁直连强制中继的 iroh 1.2.0 API 名**本 plan 不预设**：Task 1 首步 cargo doc 实查后定（如 ConnectOptions/transport config 级），实名与出处记 report Ruling；目标行为 = 打洞被抑制、连接类型稳定为 relay；冒烟对证检验 |
 | 退出码 | 成功 0；连接类失败 1；用法错 2 |
-| -relay-only 实现机制 | 禁直连强制中继的 iroh 1.2.0 API 名**本 plan 不预设**（Review Focus 1 同纪律）：Task 1 执行期 cargo doc 实查后定（如 ConnectOptions/transport config 级），实名与出处记 report Ruling；目标行为 = 打洞被抑制、conn_type 稳定为 relay |
-| 证据产物 | `.campaign/evidence/m1/u07-probe-calibration.md`（gen-u07-evidence.py 生成，三输入 = 双端 RAW + ECS 冒烟 RAW） |
+| 证据产物 | `.campaign/evidence/m1/u07-probe-calibration.md`（gen-u07-evidence.py 生成，输入 = 双端 RAW + 冒烟 RAW） |
 
 ## 任务块
 
@@ -81,25 +88,37 @@
 
 步骤（逐字执行）：
 1. **分支核对**：`git branch --show-current` = `2026-09-23-u-m1-07-probe-calibration`，否则 BLOCKED 上报编排者。
-2. `tools/pairprobe/` 新建 Cargo.toml（依赖 = iroh =1.2.0、tokio、clap、serde_json[preserve_order]、anyhow——照抄 relayprobe 的版本锁定，webpki-types 不需要）+ src/main.rs 实现契约矩阵 CLI/JSON。核心实现锚点：relayprobe src/main.rs 的 builder/Minimal/RelayMap/custom_roots 骨架照搬；收端 `endpoint.accept()` 循环收 `uni` 流计数；发端对 `connection.open_uni()` 泵 N MB；conn_type 归因用 `Endpoint::conn_type(node_id)` watcher（iroh 1.2.0 API，research-iroh-relay.md §API 表已核，若实际名不符以 cargo doc 实查为准并在 report 记 Ruling）；DNS 兜底：relay host 解析失败 → 手动向 223.5.5.5:53 发 UDP 查询 A 记录（std 网络，≤30 行）→ 以 IP 重写 RelayUrl。
-3. 每窗独立连接：`-windows 5,15,30,60` 拆分后逐窗新建 connection（同一 Endpoint），逐窗输出 `{sec,mbps}`。
-4. 交叉编译 ×2：ECS docker 复用 T2 配方（rust:1-bookworm + mingw-w64 + rsproxy → target/x86_64-pc-windows-gnu/release/pairprobe.exe）+ linux 宿主构建（/opt/pairprobe-build/，冒烟用）；产物回传 `.caliber/exec/…/pairprobe.exe`；`cargo check` 在 ECS docker 内对 windows-gnu 与 linux 双 target 过编译（本机无 cargo，禁依赖本机工具链）。
-5. 冒烟（Q7，两阶段时序——connect 必须先拿到 listen 端打印的 node_id 才能启动）：①先 ECS 起 `pairprobe -listen 60 -relay <url>`（后台，读 stdout 首行 node_id）→ ②再本地起 `-connect <该node_id> …` → path=relay、JSON 契约全字段在、双端 exit 0。反向（本地 listen + ECS connect）复测一次。
-6. report 落盘 task-1-report.md（含 Ruling：conn_type API 实名、DNS 兜底实跑证据）。
+2. **API 实查（首步，先于写码）**：ECS docker 内实查 iroh 1.2.0 对等连接 API 五项——`connect` 签名与 ALPN 参数、accept 侧 uni 流接收、连接类型观测（conn_type 类 watcher）、禁直连强制中继的可用机制、地址 hint/解析钩子有无——逐个记实名+出处 → report Ruling。**对等连接 API 面不在 U-M1-06 research 覆盖内，禁止凭记忆写码。**
+3. `tools/pairprobe/` 新建 Cargo.toml（依赖 = iroh =1.2.0、tokio、clap、serde_json[preserve_order]、anyhow——照抄 relayprobe 的版本锁定）+ src/main.rs 实现契约矩阵 CLI/JSON。骨架照搬 relayprobe 的 builder/Minimal/RelayMap/emit 段（**不含 custom_roots**）；DNS 兜底：relay host 解析失败 → 223.5.5.5 查 A 记录（std UDP 手写轻量查询）→ **保留域名 SNI、地址层钉 IP**（首选钩子注入；钩子不存在则工具输出 `dns_fallback:true` + 退出码 1 + stderr 指引 hosts 钉 IP，由编排者/说明页执行兜底）。
+4. 交叉编译 ×2：ECS docker 复用 T2 配方（rust:1-bookworm + mingw-w64 + rsproxy → target/x86_64-pc-windows-gnu/release/pairprobe.exe）+ linux 宿主构建（/opt/pairprobe-build/，冒烟用）；`cargo check` 在 ECS docker 内对 windows-gnu 与 linux 双 target 过编译（本机无 cargo，禁依赖本机工具链）。产物回传 `.caliber/exec/…/pairprobe.exe`。
+5. **对证冒烟（两阶段时序——connect 必须先拿到 listen 端首行 node_id）**：
+   - ①先 ECS 起 `pairprobe --listen 300 --relay <url>`（后台，读 stdout 首行 node_id）→ ②本地 `pairprobe --connect <node_id> --relay <url> --send-mb 200 --windows 5,15,30,60` → 期望 **path=direct**（ECS 公网 IP + QAD 反射）；
+   - ③同参加 `--relay-only` 重跑 → 期望 **path=relay**（证伪 no-op）；
+   - ④反向（本地 `--listen 300` + ECS connect 同参）→ 期望放宽为 path ∈ {direct,relay}；
+   - 通过判据：四跑 JSON 契约字段全在、判据 path 各自命中、exit 0、发端恰 4 窗行（--windows 拆分）、listen 300 全程未被超时打断（时长公式 ≥ Σ窗 + 建连开销 ×2）。
+   - 全程输出落 `.caliber/exec/…/u07-smoke-raw.txt`。
+6. report 落盘 task-1-report.md（Ruling：五项 API 实名、-relay-only 机制、DNS 兜底路线）。
 
-Interfaces: Consumes = tools/relayprobe/src/main.rs（骨架）、research-iroh-relay.md（API）；Produces = pairprobe.exe（25MB 级，.caliber 不入 git）、tools/pairprobe/*（入 git）、task-1-report.md。
+Interfaces: Consumes = tools/relayprobe/（Cargo 锁定与骨架）、research-iroh-relay.md（relay 配置面）；Produces = tools/pairprobe/*（入 git）、pairprobe.exe + linux 版（.caliber）、u07-smoke-raw.txt、task-1-report.md。
 
 验证期望：
-- `cargo check` exit 0（ECS docker 内 x86_64-pc-windows-gnu target）。
-- 冒烟 JSON 含全部契约字段、path=relay、`-windows 5,15,30,60` 输出恰 4 窗。
-- exit 2 路径：同时给 -listen -connect → 用法行 + exit 2。
+- `cargo check` 双 target exit 0（ECS docker 内）。
+- 冒烟四跑：②path=direct ③path=relay ④字段齐 exit 0；发端恰 4 窗行；exit 2 路径（同时给 --listen --connect）命中。
+- u07-smoke-raw.txt 完整在档。
 
 ### Task 2 — 实测战役（inline 主线程，操作+判断）
 
 画像: 性质=操作; 难度=判断; 领域词=[测量, 编排, 双端协作]
 
-1. 组装 B 端包裹：pairprobe.exe + 一页说明（解压→开 PowerShell→运行编排者给出的那条命令→把屏幕输出整段回传）。说明入 .caliber（不入 git）。
-2. 冒烟通过后与用户对时，按顺序执行：**①D20 中继曲线**（A↔B 走中继强制：发端加 `-relay-only` 变体 flag，契约矩阵同上）四窗 ×3 遍取中位；**②D10 打洞**（不加 -relay-only，iroh 原生阶梯）≥10 次记 path 终态；**③直连吞吐**（若打洞成功）四窗 ×1；**④KI-018 定量**：A 端所有中继建连的 connected_at/error 分布已随 ①② 数据在案，无需单独测。第二对（蜂窝）可选项 Q6 同法 5 次。
+0. **网络性质核实（步 0，先于一切）**：与用户逐端确认（A 企业宽带？B 家用宽带+能否管理员 PowerShell？），冲突时以用户口径为准并更正前提 3/learning/KI-018 标注 + 注记。
+1. 组装 B 端包裹：pairprobe.exe + 一页说明（解压→开 PowerShell→运行编排者给出的那条命令→把屏幕输出整段回传；附可选管理员 hosts 钉 IP 一行 + 「更多信息→仍要运行」Defender 指引 + 发端命令变体）。说明入 .caliber（不入 git）。**listen 时长公式：≥ Σ窗时长 + 建连开销 ×2**（战役取 900）。
+2. 按序执行（**中断恢复口径：B 端重跑同一条命令即可续，A 端 RAW 逐 connect 天然可续，已完成阶段数据有效**）：
+   - **①D20 中继曲线**：A 发端 + `--relay-only`，`--send-mb 1000`（顶格预算：4 窗 ~924 MiB 上限内），四窗 ×3 遍取中位；
+   - **②D10 打洞**：不加 `--relay-only`，≥10 次记 path 终态；
+   - **③直连吞吐**（若打洞成功）：不加 `--relay-only`，四窗 ×1；
+   - **④KI-018 定量**：发端逐 connect JSON 的 connected_at/error 分布已随 ①② 在案，无需单独测；
+   - **⑤观测前提记录**：A 端上行参考值（任一测速工具一次）随 RAW 记录——发端上行 < 中继限速时曲线测的是上行，入 report 注记。
+   - 第二对（蜂窝）可选项 Q6 同法 5 次。
 3. 双端 RAW 回传归档（.caliber/exec/…/u07-raw-a.txt / u07-raw-b.txt）。
 4. gen-u07-evidence.py + 证据文档 + result.md。
 
@@ -109,10 +128,10 @@ Interfaces: Consumes = tools/relayprobe/src/main.rs（骨架）、research-iroh-
 
 画像: 性质=调研; 难度=判断; 领域词=[裁决, SRS, 数据分析]
 
-1. D10：主测对（+可选项第二对）打洞成功率 → 判据（测前钉死）：直连成功率 ≥30% = iroh 维持（决策门②过了，出口 = REVISION 记录）；<30% 但中继曲线健康 = iroh 维持 + 中继兜底权重上调建议（同出口）；两者皆败 = 触发 R15 备选评估（独立决策上报，不自动切引擎）。
-2. D20：中继四窗中位衰减：60s 中位 ≥ 5s 中位 ×0.8（衰减 <20%）→ 维持 5s 验收探针；衰减 ≥20% → 改 30s+斜率（REVISION 提案 FR-10.2 参数）。
-3. 中继限速：实测吞吐贴 67 Mbps 顶格（≥90%）→ 提议上调 toml 限额（独立小步走 runbook）；5–67 Mbps 区间 → 维持（瓶颈在路径）；<5 Mbps → 联动 D20 结论调 FR-10.4/10.2（REVISION 提案）。
-4. KI-018 定量结论行 + KI-008 触发刷新（→M2）+ KI-017 若域名形态确证相关则补强注记。
+1. D10：主测对（+可选项第二对）打洞成功率 → **分子 = 发端 JSON `path=="direct"` 的次数（终态口径）**；`punch_ok`（曾达 direct 后退化）另列参考不入判据。判据：≥30% = iroh 维持（决策门②过，出口 = REVISION 记录）；<30% 但中继曲线健康 = iroh 维持 + 中继兜底权重上调建议（同出口）；两者皆败 = 触发 R15 备选评估（独立决策上报，不自动切引擎）。
+2. D20：**稳态三元组判据——60s 窗中位 ≥ 15s 窗中位 ×0.8（衰减 <20%）→ 维持 5s 验收探针**；衰减 ≥20% → 改 30s+斜率（REVISION 提案 FR-10.2 参数）。5s 窗数据照记入档（R22 曲线完整性），但**不入判据**（16MiB burst 满桶对短窗的伪影经数值演算证实：5s/60s 比值 ≈0.74 属配置伪影而非运营商行为）；顶格观测前提 = 发端上行 ≥ 中继限速（⑤ 参考值入注记）。
+3. 中继限速：实测稳态吞吐贴 67.1 Mbps 顶格（≥90%，即 ≥60.4 Mbps）→ 提议上调 toml 限额（独立小步走 runbook）；5–67 Mbps 区间 → 维持（瓶颈在路径）；<5 Mbps → 联动 D20 结论调 FR-10.4/10.2（REVISION 提案）。
+4. KI-018 定量结论行（口径 = 发端逐 connect）+ KI-008 触发刷新（→M2 联调轮）+ KI-017 若域名形态确证相关则补强注记。
 5. REVISION v1.4 提案追加（D10/D20/限速裁决行）→ result.md → collect/gate → 终审。
 
 ## 执行编排预分配表
@@ -128,10 +147,12 @@ Interfaces: Consumes = tools/relayprobe/src/main.rs（骨架）、research-iroh-
 | 触发条件 | 爆炸半径 | 可逆性 | 处置 |
 |---|---|---|---|
 | Win11 端 Defender 拦未签名 exe | T2 阻塞 | 可逆 | 说明页附「更多信息→仍要运行」指引 + 提供命令行哈希自检；仍不行改走 cargo 现场编译（B 端有 rust 环境则用，无则蜂窝对顶替） |
-| B 端网络对 sslip.io 也有 DNS/干扰问题（KI-018 家宽版） | 中继曲线取不到 | 可逆 | DNS 兜底内置；若仍败 → 该失败本身即 D20/KI-018 数据（如实记 error 形态），裁决按「中继在该网络不可用」口径出 |
-| conn_type API 名不符（iroh 1.2.0 私有/改名） | T1 返工一轮 | 可逆 | Task 1 步 2 预置授权：cargo doc 实查为准 + report Ruling；备选归因 = 发端观测 `Connection::remote_address()`（直连=对端 IP，中继=中继地址） |
+| B 端网络对 sslip.io 也有 DNS/干扰问题 | 中继曲线取不到 | 可逆 | DNS 兜底两极内置（前提 5）；若仍败 → 该失败本身即 D20/KI-018 数据（如实记 error 形态），裁决按「中继在该网络不可用」口径出 |
+| **A 端中继切断复现**（KI-018 现象：握手过、established 前断） | 冒烟/阶段①②从 A 端烂掉 | 可逆 | **角色互换**：B 为发端（B 说明页已附发端命令变体），A 只收；已完成阶段数据有效、按阶段续跑；KI-018 定量口径=发端逐 connect，不受角色影响 |
+| 对等连接 API 面与预期不符（conn_type/accept/relay-only/钩子） | T1 返工一轮 | 可逆 | 步 2 首步实查 + report Ruling 预授权；备选归因 = 发端观测连接对端地址（直连=对端 IP，中继=中继地址） |
 | 打洞全败（直连率 0） | D10 结论悲观 | 不可逆（事实） | 不是失败是数据：R15 备选评估上报；中继曲线独立成立，D20/限速裁决照常出 |
 | 用户窗口被压缩（<1h） | 样本不足 | 可逆 | 优先级序：中继曲线 > 打洞 10 次 > 直连吞吐 > 蜂窝对；前两者保住即可收口 |
+| DNS 解析失败且钩子不存在 | A 端起不来 | 可逆 | 工具明确报 `dns_fallback:true` + stderr 指引；编排者 A 端 hosts 钉 IP（加→测→还原）/ B 端说明页可选管理员行 |
 
 ## 技能消费裁定（占位，工序 4 彩排后回写）
 
