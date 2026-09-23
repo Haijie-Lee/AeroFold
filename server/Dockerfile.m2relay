@@ -1,0 +1,17 @@
+# m2relay 镜像（E4 gate 最小 WS 中继；构建形态同主 Dockerfile，U-M2-01 T2）
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /bin/m2relay ./cmd/m2relay
+
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates tzdata
+COPY --from=build /bin/m2relay /bin/m2relay
+ENV M2RELAY_ADDR=:8084
+EXPOSE 8084
+USER nobody
+ENTRYPOINT ["/bin/m2relay"]
