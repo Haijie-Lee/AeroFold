@@ -2,7 +2,7 @@
    收 device.authed 后进入事件流；事件按「WS 事件→store 映射」全 16 条分发进 sessionStore。
    断线重连 2s 间隔上限 5 次；耗尽 → receiverOnline=false + console.error + REST 轮询兜底
    （SendScreen 的 5s presence 轮询通道承担）。 */
-import { ensureDevice } from "./rest";
+import { ensureDevice, forgetDevice } from "./rest";
 import { useSessionStore, type NarrativeStep, type PrevPoint } from "../../state/store";
 
 export interface WSEvent {
@@ -95,10 +95,24 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     onEvent?.(ev);
   };
 
-  ws.onclose = () => {
+  ws.onclose = (e) => {
     window.clearTimeout(authTimer);
     if (disposed || socket !== ws) return;
     socket = null;
+    if (e.code === 4401) {
+      // 鉴权失效自愈（mock 内存态重启 → 旧 nonce/token 全废；生产 token 过期换新同路径，
+      // 对齐挂起①）：清档重注册后重连，自愈重置重连预算（与 2s×5 协同）
+      retries = 0;
+      void (async () => {
+        forgetDevice();
+        await ensureDevice();
+        await connectWS(onEvent);
+      })().catch((err) => {
+        console.error("[aerofold-ws] 4401 自愈失败：", err);
+        useSessionStore.getState().set({ receiverOnline: false });
+      });
+      return;
+    }
     if (retries < MAX_RETRIES) {
       retries += 1;
       window.setTimeout(() => void connectWS(onEvent), RETRY_INTERVAL_MS);

@@ -20,6 +20,12 @@ function bytesToB64(bytes: Uint8Array): string {
 
 let identity: DeviceIdentity | null = null;
 
+/* 清档：模块缓存 + localStorage 一并弃用（调用方随后 ensureDevice 重建） */
+export function forgetDevice(): void {
+  identity = null;
+  localStorage.removeItem(LS_KEY);
+}
+
 export async function ensureDevice(): Promise<DeviceIdentity> {
   if (identity) return identity;
   const cached = localStorage.getItem(LS_KEY);
@@ -52,11 +58,22 @@ export async function ensureDevice(): Promise<DeviceIdentity> {
   return identity;
 }
 
-export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function apiFetch(path: string, init?: RequestInit, retried = false): Promise<Response> {
   const dev = await ensureDevice();
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${dev.token}`);
-  return fetch(path, { ...init, headers });
+  const res = await fetch(path, { ...init, headers });
+  // mock 内存态重启自愈：旧存档 token 失效 → 401 DEVICE_AUTH_FAILED → 清档重注册，重放恰一次
+  // （retried 参数防循环）；生产 token 过期换新同路径（对齐挂起①）
+  if (res.status === 401 && !retried) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (body?.error === "DEVICE_AUTH_FAILED") {
+      forgetDevice();
+      await ensureDevice();
+      return apiFetch(path, init, true);
+    }
+  }
+  return res;
 }
 
 /* ---- 七封装（plan 契约矩阵 REST 面，路径逐字） ---- */
