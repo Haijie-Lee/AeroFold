@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::client_async_tls_with_config;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use aerofold_transport::{ConnectOpts, TransportConn, TransportError};
 use aerofold_wire::{decode_credit, CloseCode};
@@ -455,4 +457,39 @@ async fn idle_watchdog_kills_starved_connection() {
         .expect("connect");
     tokio::time::sleep(Duration::from_millis(2000)).await;
     assert_eq!(conn2.take_error(), None, "健康授信窗不得触发看门狗");
+}
+
+/// 用例 11（T8 部署验证发现，T7 回归）：rustls CryptoProvider 落位。connect.rs 走
+/// tokio-tungstenite connector=None 内建 rustls 配置路径，`ClientConfig::builder()` 需要
+/// process-level CryptoProvider；依赖图（tokio-rustls default-features=false）只激活
+/// rustls `std` 时该调用确定性 panic（Win10 + ECS linux 同崩）。既有 17 用例全走
+/// fake_relay 的 ws:// 明文腿，永不触 TLS——此用例堵假阴性：对 wss:// 直接调用与
+/// connect.rs 同一构造入口；workspace 声明 ring feature 前必红（panic），之后
+/// ClientConfig 构造成功、对端假服务器以协议/Io 错误收场即证明配置已建成。
+#[tokio::test]
+async fn tls_provider_builds_client_config() {
+    // 本地 listener 承接拨号，accept 后立即 drop：客户端读侧 EOF/RST 快速收场不悬挂；
+    // 缺陷态的 panic 发生在配置构造处，早于任何 TLS 字节交换，不受对端行为影响
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+
+    // 与 connect.rs 同一入口：connector=None → tokio-tungstenite 内建 webpki-roots rustls 配置
+    let request = format!("wss://{addr}/")
+        .into_client_request()
+        .expect("wss url -> request");
+    let tcp = tokio::net::TcpStream::connect(addr).await.expect("dial loopback");
+    let outcome = client_async_tls_with_config(request, tcp, None, None).await;
+
+    // 对端非 TLS 服务器，Err 属预期；但错误必须来自 TLS/IO 层而非
+    // "no process-level CryptoProvider"——后者即缺陷复现
+    let err = outcome.expect_err("dummy listener 必以错误收场").to_string();
+    assert!(
+        !err.contains("CryptoProvider"),
+        "rustls provider 缺失经错误面暴露: {err}"
+    );
 }

@@ -11,6 +11,9 @@ aerofold-transport = { path = "../aerofold-transport" }
 aerofold-wire = { path = "../aerofold-wire" }
 base64 = { workspace = true }
 futures = { workspace = true }
+# 显式声明（不靠 tokio-tungstenite 传递偶然性）：feature unification 的载体，
+# ring CryptoProvider 经此钉进依赖图（见根 Cargo.toml 注释与 tests.rs 用例 11）。
+rustls = { workspace = true }
 snow = { workspace = true }
 # tokio 为 T7 新增直接依赖（版本对齐 tokio-tungstenite 0.30.0 所需——根 Cargo.toml 记录）。
 tokio = { workspace = true }
