@@ -56,12 +56,21 @@ var (
 		Name: "aerofold_ws_inbound_total",
 		Help: "WS 入站事件分发数（按 type=注册名|unknown 与 result=ok|bad|slow 分桶）",
 	}, []string{"type", "result"})
+	// stunRequests STUN 观测面请求计数器（U-M2-03 T4 plan §3.8 简写
+	// stun_requests_total，落地带 aerofold_ 前缀同族）：result=respond（按
+	// Binding 子集产出响应）|drop（非 Binding 报头或限流超限——limited 计入
+	// drop）|malformed（报头合而结构坏/非 IPv4 源）。唯一调用点 = stunobs
+	// Serve 分流面。
+	stunRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_stun_requests_total",
+		Help: "STUN 观测面请求数（按 result=respond|drop|malformed 分桶；限流超限计入 drop）",
+	}, []string{"result"})
 )
 
-// registerBusinessMetrics 七计数器一次性挂默认 registry（仅经 metricsOnce 达；
+// registerBusinessMetrics 八计数器一次性挂默认 registry（仅经 metricsOnce 达；
 // sync.Once 守护 MustRegister——测试内重复触达不 panic，判例同上三计数器）。
 func registerBusinessMetrics() {
-	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers, wsInbound)
+	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers, wsInbound, stunRequests)
 }
 
 // CountIPv6CandidateSession 口径①：首次出现有效 ipv6 候选的会话数 +1（Task 3
@@ -124,4 +133,12 @@ func CountRelayOffer(result string) {
 func CountWSInbound(typ, result string) {
 	metricsOnce.Do(registerBusinessMetrics)
 	wsInbound.WithLabelValues(typ, result).Inc()
+}
+
+// CountSTUNRequest STUN 观测面请求计数（U-M2-03 §3.8；唯一调用点 = stunobs
+// Serve 分流面）：result ∈ respond|drop|malformed，label 只经该闭集字面值
+// 进入（C8 纪律同上）。
+func CountSTUNRequest(result string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	stunRequests.WithLabelValues(result).Inc()
 }

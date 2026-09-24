@@ -136,3 +136,27 @@ func TestWSInboundCounter(t *testing.T) {
 			wsInbound.WithLabelValues("unknown", "bad").Desc().String())
 	}
 }
+
+// TestSTUNRequestCounter U-M2-03 T4 STUN 观测面请求计数器：与既有 counter
+// 共用 metricsOnce（同进程双注册即 panic——幂等判例同上）、result 三桶计数、
+// 名称哨兵（plan §3.8 简写 stun_requests_total 的落地名逐字）。
+func TestSTUNRequestCounter(t *testing.T) {
+	CountSTUNRequest("respond")
+	CountSTUNRequest("respond")
+	CountSTUNRequest("drop")
+	CountSTUNRequest("malformed")
+
+	if got := testutil.ToFloat64(stunRequests.WithLabelValues("respond")); got != 2 {
+		t.Errorf(`stunRequests{respond} = %v, want 2`, got)
+	}
+	if got := testutil.ToFloat64(stunRequests.WithLabelValues("drop")); got != 1 {
+		t.Errorf(`stunRequests{drop} = %v, want 1（非 Binding 与限流超限同桶）`, got)
+	}
+	if got := testutil.ToFloat64(stunRequests.WithLabelValues("malformed")); got != 1 {
+		t.Errorf(`stunRequests{malformed} = %v, want 1`, got)
+	}
+	if !strings.Contains(stunRequests.WithLabelValues("respond").Desc().String(), `fqName: "aerofold_stun_requests_total"`) {
+		t.Errorf("counter desc = %s, want fqName aerofold_stun_requests_total（plan §3.8 名称逐字）",
+			stunRequests.WithLabelValues("respond").Desc().String())
+	}
+}
