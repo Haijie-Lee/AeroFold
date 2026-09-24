@@ -131,7 +131,9 @@ type deviceAuthFrame struct {
 // handleWS — 免 Bearer（鉴权豁免面，WS 走首帧）；升级 → 5s 首帧验签 →
 // 败/超时 Close(4401) → 成功回 device.authed(seq=1) 并进入读循环至对端关闭。
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, nil)
+	// dev 代理源白名单：浏览器经 vite proxy(5173) 升级时 Origin 与 mock Host(8091) 必不符，
+	// Accept 默认 CSRF 防护会拒 403（T6 集成缺陷实证）；生产收紧见 U-M2-08
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"localhost:5173", "127.0.0.1:5173"}})
 	if err != nil {
 		return // Accept 失败时响应已由库写出
 	}
