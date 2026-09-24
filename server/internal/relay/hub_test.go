@@ -316,6 +316,41 @@ func (c *fakeConn) hasClose() bool {
 	}
 }
 
+// gatedWriteConn 写闸 fake 腿：arm 后 Write 挂起直至 ctx 取消——同构模拟对端停读后
+// TCP 发送缓冲打满（真库 Write 尊重 ctx 取消：限时到期即返回错误；Background 无超时
+// 写=永久挂，正是 P0-2/P1 的楔死形态）。block 恒不关闭：armed 写只能被 ctx 解救。
+type gatedWriteConn struct {
+	*fakeConn
+
+	mu    sync.Mutex
+	armed bool
+	block chan struct{}
+}
+
+func newGatedWriteConn(name string) *gatedWriteConn {
+	return &gatedWriteConn{fakeConn: newFakeConn(name), block: make(chan struct{})}
+}
+
+func (c *gatedWriteConn) arm() {
+	c.mu.Lock()
+	c.armed = true
+	c.mu.Unlock()
+}
+
+func (c *gatedWriteConn) Write(ctx context.Context, typ websocket.MessageType, p []byte) error {
+	c.mu.Lock()
+	armed := c.armed
+	c.mu.Unlock()
+	if armed {
+		select {
+		case <-c.block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return c.fakeConn.Write(ctx, typ, p)
+}
+
 // ---------- fake metrics ----------
 
 type fakeMetrics struct {
@@ -413,12 +448,13 @@ func (fx *hubFixture) ticket(t *testing.T, sid, role string, maxAttach int) stri
 	return tok
 }
 
-// attach 一步受理并断言成功。
-func (fx *hubFixture) attach(t *testing.T, sid, role string, maxAttach int, conn *fakeConn) AttachResult {
+// attach 一步受理并断言成功。conn 取 legConn 面：写闸类 fake（gatedWriteConn）须让
+// Hub 真正持有闸面，传内嵌 fakeConn 会绕过闸（2026-09-24 用例 23 假绿实证）。
+func (fx *hubFixture) attach(t *testing.T, sid, role string, maxAttach int, conn legConn) AttachResult {
 	t.Helper()
 	res := fx.hub.Attach(fx.ticket(t, sid, role, maxAttach), conn)
 	if !res.OK {
-		t.Fatalf("%s attach rejected: close rec %+v", role, <-conn.closeCh)
+		t.Fatalf("%s attach rejected: res=%+v", role, res)
 	}
 	return res
 }
@@ -886,6 +922,75 @@ func TestHubGrantTickPeerRateSequenceBucketUntouched(t *testing.T) {
 	}
 	if fx.met.totalBytes() != 0 {
 		t.Fatalf("CREDIT 帧被计入 LegBytes（R1-RA12 破约）：total=%d", fx.met.totalBytes())
+	}
+}
+
+// 用例 22（P0-2 回归钉）：guest 到站触发 enterRelayed+topUp，其 CREDIT 帧写出点遇
+// 永久阻塞写（对端停读）时——旧实现 newLeg 首灌 8B 在 hub.mu+s.mu 双锁临界区内
+// Background 直写，Attach 永挂且 teardown/keepalive/CloseAll 全被两锁挡死=自锁死；
+// 新实现锁内只记账、写出在两锁释放后限时 2s。断言：Attach ≤3s 内返回 OK（即锁未被
+// 写阻塞持有），且该腿后续 stall/teardown 路径照常落定（1000 + 会话 GC）。
+func TestHubAttachReturnsWhenGrantWriteBlocks(t *testing.T) {
+	fx := newHubFixture(func(c *Config) { c.NewShaper = fastShaper })
+	sid := testSID(22)
+	hc := newFakeConn("host")
+	fx.attach(t, sid, relayticket.RoleHost, 4, hc)
+
+	gc := newGatedWriteConn("guest")
+	gc.arm() // 先上闸再 attach：首灌帧写出即遇永久阻塞
+	resCh := make(chan AttachResult, 1)
+	go func() { resCh <- fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), gc) }()
+	var res AttachResult
+	select {
+	case res = <-resCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Attach blocked >3s on CREDIT write（P0-2：不得持 hub.mu/s.mu 写 conn）")
+	}
+	if !res.OK {
+		t.Fatalf("guest attach 被拒：sid=%s role=%s", res.SID, res.Role)
+	}
+
+	// 后续收尾不被卡：host 干净关 → guest 1000 + 会话即刻 GC（写闸仍挂着也须落定）
+	hc.closeFromPeer(websocket.StatusNormalClosure)
+	if rec := awaitClose(t, gc.fakeConn, schedWait); rec.code != websocket.StatusNormalClosure {
+		t.Fatalf("对端 close code=%d，应为 1000", rec.code)
+	}
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
+}
+
+// 用例 23（P1 回归钉）：一条慢腿（写挂起）不得拖停授予泵内其余腿。旧实现每帧
+// Background 直写：慢腿 job 使 GrantTick 永挂（与出队次序无关——Background 无上界），
+// 正常腿 B 的授予被连带扣住直至 stall 自愈（最坏 ~45-50s）。新实现每帧限时一拍。
+// 断言：GrantTick 在 ≤2×interval(1s) 内返回且 B 的授予帧到站。
+func TestHubGrantTickSlowLegDoesNotStallPump(t *testing.T) {
+	fx := newHubFixture(func(c *Config) { c.NewShaper = fastShaper })
+	sidA, sidB := testSID(23), testSID(24)
+
+	// 慢腿会话 A：双腿配对完成后再上写闸（首灌帧正常落定，不拖慢 setup）
+	hac := newFakeConn("hostA")
+	fx.attach(t, sidA, relayticket.RoleHost, 4, hac)
+	gac := newGatedWriteConn("guestA")
+	fx.attach(t, sidA, relayticket.RoleGuest, 4, gac) // 传闸面本体：leg.conn 必须是 gated conn
+	gac.arm()
+
+	// 正常会话 B
+	hbc, gbc := fx.pair(t, sidB, 4)
+
+	done := make(chan struct{})
+	go func() {
+		fx.hub.GrantTick()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second): // 2×creditPumpInterval：慢腿至多占一拍
+		t.Fatal("GrantTick blocked >2×interval behind slow leg（P1：授予泵被慢腿拖死）")
+	}
+	if n := len(gbc.creditFrames()); n < 2 {
+		t.Fatalf("正常腿 B guest 授予帧数=%d，应 ≥2（首灌+授予）", n)
+	}
+	if n := len(hbc.creditFrames()); n < 2 {
+		t.Fatalf("正常腿 B host 授予帧数=%d，应 ≥2（首灌+授予）", n)
 	}
 }
 

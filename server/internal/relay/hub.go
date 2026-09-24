@@ -69,6 +69,15 @@ const (
 // creditMax u56 编码域上界 2^56-1（§3.4）。
 const creditMax = int64(1)<<56 - 1
 
+// directWriteTimeout attach 链锁外补写 CREDIT 帧（首灌/topUp）的单帧实时上界：对端
+// 停读时 Write 至多阻塞 2s 即放弃（写失败/超时=静默放弃，见 flushGrants 注释）。
+const directWriteTimeout = 2 * time.Second
+
+// grantWriteTimeout 授予泵单帧写上界 = 授予节拍（与 cmd/m2relay creditPumpInterval=1s
+// 同值——8B 节拍常量不可跨包 import，此处镜像，改节拍须两处同步）：一条慢腿至多拖住
+// 一拍即放弃，8B 帧超时丢弃无害，下拍重授（P1）。
+const grantWriteTimeout = time.Second
+
 // encodeCredit 编码 8 字节 CREDIT 帧 [0x01][credit:u56 big-endian]（§3.4；
 // 向量 wire/vectors/credit.json：2MiB→0100000000200000）。n 钳到 [0, 2^56-1]。
 func encodeCredit(n int64) [8]byte {
@@ -308,44 +317,54 @@ func (h *Hub) Attach(token string, conn legConn) AttachResult {
 			s = h.newSession(claims.SID)
 		}
 	}
-	res, expire := h.attachLocked(s, claims, conn)
+	res, expire, pending := h.attachLocked(s, claims, conn)
 	h.mu.Unlock()
 	if expire {
 		h.expireTombstone(s)
 	}
+	// CREDIT 帧补写点（首灌/topUp）：此刻 hub.mu 与 s.mu 均已释放——P0-2 不变量
+	// 「不得持锁写 conn」由调用位置机械保证，不依赖 flushGrants 自律
+	h.flushGrants(pending)
 	return res
 }
 
 // attachLocked 状态机分派（要求持有 hub.mu；锁内做状态迁移，锁外做 conn close 与 GC）。
 // expire=true 表示 TOMBSTONE 会话因 max_attach 耗尽需即刻 GC（锁外执行防锁序反转）。
-func (h *Hub) attachLocked(s *session, claims relayticket.Claims, conn legConn) (AttachResult, bool) {
+// pending 返回待补写的 CREDIT 帧：锁内只记账，帧本体经 Attach 在两锁释放后限时写出
+// （P0-2：不得持 hub.mu/s.mu 写 conn——对端停读会楔死全链）。
+func (h *Hub) attachLocked(s *session, claims relayticket.Claims, conn legConn) (AttachResult, bool, []pendingGrant) {
 	s.mu.Lock()
 	reject := func(code websocket.StatusCode, reason string) AttachResult {
 		s.mu.Unlock()
 		_ = conn.Close(code, reason)
 		h.logf("pair reject sid=%.8s role=%s close=%s", s.sid, claims.Role, reason)
-		return AttachResult{SID: s.sid, Role: claims.Role}
+		// P0-1：Done 必须非 nil——handlePair 对 !OK 走 <-res.Done，nil channel 即永挂
+		return AttachResult{SID: s.sid, Role: claims.Role, Done: closedDone}
 	}
 	slot := s.legOf(claims.Role)
 	if slot != nil && !slot.dead.Load() {
 		// 该 role 的腿仍在途：WAIT_PEER host 重复 / RELAYED 双腿 / TOMBSTONE 已重挂腿（R2-RB12）
-		return reject(CodeSlotConflict, ReasonSlotConflict), false
+		return reject(CodeSlotConflict, ReasonSlotConflict), false, nil
 	}
 	if !s.consumeAttachLocked(claims.Role, claims.MaxAttach) {
 		expire := s.state == stateTombstone
-		return reject(CodeSlotConflict, ReasonSlotConflict), expire
+		return reject(CodeSlotConflict, ReasonSlotConflict), expire, nil
 	}
 	if s.state == stateGone {
 		// 与 GC 输掉竞态的极窄窗：按未知会话处置（客户端回信令面重取票，§3.3 重启同口径）
-		return reject(CodeSessionExpired, ReasonSessionExpired), false
+		return reject(CodeSessionExpired, ReasonSessionExpired), false, nil
 	}
 
 	lg := h.newLeg(s, claims.Role, conn)
 	s.setLeg(claims.Role, lg)
+	var pending []pendingGrant
+	// 首灌帧只记账不写（P0-2）：锁外补写，顺序仍先于 Attach 返回
+	pending = append(pending, pendingGrant{lg: lg, n: lg.creditLeft})
 	switch s.state {
 	case stateWaitPeer:
 		if claims.Role == relayticket.RoleGuest {
-			h.enterRelayedLocked(s) // 双腿齐：双向管道+CREDIT 起灌+shaper 生效（§3.3）
+			// 双腿齐：双向管道+CREDIT 起灌+shaper 生效（§3.3）
+			pending = append(pending, h.enterRelayedLocked(s)...)
 		} else {
 			// host 先到：挂 wait-peer 定时器（超时→host 4006+GC）
 			s.waitPeerTimer = h.cfg.Clock.NewTimer(h.cfg.WaitPeer)
@@ -354,14 +373,38 @@ func (h *Hub) attachLocked(s *session, claims relayticket.Claims, conn legConn) 
 	case stateTombstone:
 		// grace 内凭原票重挂；两腿都到齐即重新 RELAYED（新 E2E 握手、重爬坡）
 		if s.host != nil && s.guest != nil && !s.host.dead.Load() && !s.guest.dead.Load() {
-			h.enterRelayedLocked(s)
+			pending = append(pending, h.enterRelayedLocked(s)...)
 		}
 	default: // stateRelayed：双腿恒在途（slot 检查已挡），到此为内部不变量破——防御关
-		return reject(CodeSlotConflict, ReasonSlotConflict), false
+		return reject(CodeSlotConflict, ReasonSlotConflict), false, nil
 	}
 	h.logf("session sid=%.8s attach role=%s", s.sid, claims.Role)
 	s.mu.Unlock()
-	return AttachResult{OK: true, SID: s.sid, Role: claims.Role, Done: lg.done}, false
+	return AttachResult{OK: true, SID: s.sid, Role: claims.Role, Done: lg.done}, false, pending
+}
+
+// pendingGrant 锁内记账、锁外补写的 CREDIT 帧（attach 链专用：首灌额或 topUp 差额）。
+type pendingGrant struct {
+	lg *leg
+	n  int64
+}
+
+// flushGrants attach 链 CREDIT 帧锁外补写点（首灌 + enterRelayed topUp 差额，≤2MiB）。
+// 不变量：不得持 hub.mu/s.mu 写 conn（本函数由 Attach 在两锁全部释放后调用）——持锁
+// 直写会让对端停读的单腿把 teardown/keepalive/CloseAll 全链楔死=自锁死（P0-2 根因）。
+// 每帧限时 directWriteTimeout：写失败/超时=静默放弃——客户端 credit=0 由其看门狗/
+// 重挂兜底，服务端记账已在锁内完成，下拍 GrantTick 不受影响；首灌丢失可接受，不得
+// 为补发引入新并发面。
+func (h *Hub) flushGrants(pending []pendingGrant) {
+	for _, pg := range pending {
+		if pg.lg.ctx.Err() != nil {
+			continue // 腿已收尾
+		}
+		f := encodeCredit(pg.n)
+		wctx, wcancel := context.WithTimeout(context.Background(), directWriteTimeout)
+		_ = pg.lg.conn.Write(wctx, websocket.MessageBinary, f[:])
+		wcancel()
+	}
 }
 
 // CloseAll 优雅停机广播（T5 消费）：全部在途腿（WAIT_PEER+RELAYED）收 code/REASON，
@@ -404,8 +447,13 @@ func (h *Hub) GrantTick() {
 		grant := j.peer.shaper.Rate(now) // B/s×1s；Rate 恒 ≥0
 		j.lg.addCredit(grant)
 		f := encodeCredit(grant)
-		// CREDIT 帧不计入 LegBytes（R1-RA12）
-		_ = j.lg.conn.Write(context.Background(), websocket.MessageBinary, f[:])
+		// CREDIT 帧不计入 LegBytes（R1-RA12）；不得持 hub.mu/s.mu 写 conn（本函数
+		// 只在锁外快照后调用）。限时=一拍（grantWriteTimeout）：慢腿 job 至多拖住一拍
+		// 即放弃，8B 帧超时丢弃无害，下拍重授——P1：串行 Background 写曾让单条慢腿
+		// 拖停全泵直至 stall 自愈（最坏 ~45-50s），泵内其余腿的授予被连带扣住
+		wctx, wcancel := context.WithTimeout(context.Background(), grantWriteTimeout)
+		_ = j.lg.conn.Write(wctx, websocket.MessageBinary, f[:])
+		wcancel()
 	}
 }
 
@@ -849,10 +897,12 @@ func (lg *leg) addCredit(n int64) {
 	lg.creditMu.Unlock()
 }
 
-// newLeg 创建腿：首灌 min(Burst,PoolCap)（§3.4/R1-RA4 恒 ≤ 池容；向量 2MiB）+ 读泵
-// + 保活。首灌在腿创建即做而非等 RELAYED：WAIT_PEER 期间到站数据与 TOMBSTONE 半程
-// 重挂同样需要发送窗口；双腿到齐时 enterRelayed 经 topUpCredit 差额补齐。shaper 与
-// 写泵延迟到 enterRelayed（t=0=RELAYED 时刻）。
+// newLeg 创建腿：首灌 min(Burst,PoolCap)（§3.4/R1-RA4 恒 ≤ 池容；向量 2MiB）记账
+// + 读泵 + 保活。首灌在腿创建即记账而非等 RELAYED：WAIT_PEER 期间到站数据与 TOMBSTONE
+// 半程重挂同样需要发送窗口；双腿到齐时 enterRelayed 经 topUpCredit 差额补齐。首灌
+// CREDIT 帧本体不得在此写出——本函数由 attachLocked 持 hub.mu+s.mu 调用（P0-2 不变量：
+// 不得持锁写 conn），由 Attach 在两锁释放后经 flushGrants 限时补写。shaper 与写泵
+// 延迟到 enterRelayed（t=0=RELAYED 时刻）。
 func (h *Hub) newLeg(s *session, role string, conn legConn) *leg {
 	ctx, cancel := context.WithCancel(s.ctx)
 	lg := &leg{
@@ -867,8 +917,6 @@ func (h *Hub) newLeg(s *session, role string, conn legConn) *leg {
 	}
 	lg.lastIn.Store(h.cfg.Clock.Now().UnixNano())
 	lg.creditLeft = min(h.cfg.Burst, h.cfg.PoolCap)
-	f := encodeCredit(lg.creditLeft)
-	_ = conn.Write(context.Background(), websocket.MessageBinary, f[:])
 	lg.wg.Add(2)
 	go h.legReadPump(lg)
 	go h.legKeepalive(lg)
@@ -876,8 +924,9 @@ func (h *Hub) newLeg(s *session, role string, conn legConn) *leg {
 }
 
 // topUpCreditLocked 首灌差额补齐（重新 RELAYED 时）：creditLeft 低于首灌额的差额按
-// 「本次新增授予」发帧——客户端累计模型与中继镜像保持一致（§3.4 credit=新增非累计）。
-func (h *Hub) topUpCreditLocked(lg *leg) {
+// 「本次新增授予」记账——客户端累计模型与中继镜像保持一致（§3.4 credit=新增非累计）。
+// 只记账不写帧，返回差额（>0 由调用方收进 pendingGrant 锁外补写，P0-2）。
+func (h *Hub) topUpCreditLocked(lg *leg) int64 {
 	initial := min(h.cfg.Burst, h.cfg.PoolCap)
 	lg.creditMu.Lock()
 	d := initial - lg.creditLeft
@@ -886,21 +935,23 @@ func (h *Hub) topUpCreditLocked(lg *leg) {
 	}
 	lg.creditLeft += d
 	lg.creditMu.Unlock()
-	if d > 0 {
-		f := encodeCredit(d)
-		_ = lg.conn.Write(context.Background(), websocket.MessageBinary, f[:])
-	}
+	return d
 }
 
 // enterRelayedLocked 双腿到齐（首配或重挂重配）：shaper 双腿同生（litmus#1：t=0=
-// 进入 RELAYED 时刻，每次 RELAYED 重建即重爬坡）、首灌补齐、双向写泵就位。
-// 要求持有 hub.mu + s.mu。
-func (h *Hub) enterRelayedLocked(s *session) {
+// 进入 RELAYED 时刻，每次 RELAYED 重建即重爬坡）、首灌补齐记账、双向写泵就位。
+// 要求持有 hub.mu + s.mu。返回待锁外补写的 topUp 授予帧（P0-2：不得持锁写 conn）。
+func (h *Hub) enterRelayedLocked(s *session) []pendingGrant {
 	now := h.cfg.Clock.Now()
 	s.host.shaper = h.cfg.NewShaper(now)
 	s.guest.shaper = h.cfg.NewShaper(now)
-	h.topUpCreditLocked(s.host)
-	h.topUpCreditLocked(s.guest)
+	var pending []pendingGrant
+	if d := h.topUpCreditLocked(s.host); d > 0 {
+		pending = append(pending, pendingGrant{lg: s.host, n: d})
+	}
+	if d := h.topUpCreditLocked(s.guest); d > 0 {
+		pending = append(pending, pendingGrant{lg: s.guest, n: d})
+	}
 	// host 入站 → 写给 guest（guest.shaper 整形）；反向同理
 	h.startWritePump(s.guest, s.host)
 	h.startWritePump(s.host, s.guest)
@@ -913,6 +964,7 @@ func (h *Hub) enterRelayedLocked(s *session) {
 		s.graceTimer.Stop()
 		s.graceTimer = nil
 	}
+	return pending
 }
 
 // legReadPump 读泵：touchIn→credit 扣减→池（§3.4 记账 + G3 零解析——消息边界与

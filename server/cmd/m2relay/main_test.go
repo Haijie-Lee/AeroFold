@@ -143,14 +143,18 @@ func TestMetricsPreInitFourCombos(t *testing.T) {
 
 // pairFixture 起真实 WS 面（自持 *http.Server——httptest.Server.Config 是值字段，
 // 拷贝后 Shutdown 语义失真，必须持有同一个实例才能测 drain）+ 铸一对票 + 按 host→guest
-// 顺序挂满双腿。readCredit 同步点必做：guest 先于 host 的 Attach 到站会因会话未知被拒
-// 4003（§3.3），而首帧 CREDIT（8B）在 newLeg 内同步写出——收到它即证明该腿 Attach 已落定。
+// 顺序挂满双腿。readCredit 同步点必做：guest 先于 host 的 Attach 到站不再即时拒
+// 4003——落配对窗口停靠等 host 建会信号，过窗仍无会话才按未知 sid 关 4003（cdc0dcf
+// 后语义）；首帧 CREDIT（8B）在 Attach 返回前的锁外补写点写出——收到它即证明该腿
+// Attach 已落定。pairDone 记录每条 /pair 腿的 handlePair 返回（P0-1 回归锚：reject
+// 路径 Done 缺失时 handler 永挂，客户端侧无任何痕迹可观测）。
 type pairFixture struct {
-	a   *app
-	srv *http.Server
-	ln  net.Listener
-	hws *websocket.Conn
-	gws *websocket.Conn
+	a        *app
+	srv      *http.Server
+	ln       net.Listener
+	hws      *websocket.Conn
+	gws      *websocket.Conn
+	pairDone chan struct{}
 }
 
 func newPairFixture(t *testing.T, key string) *pairFixture {
@@ -160,8 +164,16 @@ func newPairFixture(t *testing.T, key string) *pairFixture {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &http.Server{Handler: a.handler()}
+	f := &pairFixture{a: a, ln: ln, pairDone: make(chan struct{}, 16)}
+	root := a.handler()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == pathPair {
+			defer func() { f.pairDone <- struct{}{} }() // 缓冲 16 恒非阻塞（单 fixture 腿数上界内）
+		}
+		root.ServeHTTP(w, r)
+	})}
 	a.srv = srv
+	f.srv = srv
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 
@@ -191,7 +203,6 @@ func newPairFixture(t *testing.T, key string) *pairFixture {
 			t.Fatalf("%s first frame len = %d, want 8 (CREDIT)", name, len(data))
 		}
 	}
-	f := &pairFixture{a: a, srv: srv, ln: ln}
 	f.hws = dial(hostTok)
 	readCredit(f.hws, "host")
 	f.gws = dial(guestTok)
@@ -252,6 +263,43 @@ func TestCreditPumpTickerGrants(t *testing.T) {
 	}
 	if len(data) != 8 {
 		t.Fatalf("grant frame len = %d, want 8", len(data))
+	}
+}
+
+// TestPairDuplicateRoleAttach4005HandlerReturns（P0-1 回归钉）：同 sid 同 role 重复
+// attach 是生产常态（闪断重连旧腿未判死）。旧实现 attachLocked 的 reject 闭包返回无
+// Done 的 AttachResult，handlePair 对 !res.OK 走 <-res.Done——nil channel 永挂，每条
+// 重复腿泄漏一个 handler（并拖死 srv.Shutdown 的 drain）。close 4005 在 Hub 侧 conn.Close
+// 即已发出，客户端收到它证明不了 handler 存活——故断言分两段：①4005 close 到站；
+// ②handlePair 在 ≤2s 内返回（超时 goroutine+channel 断言，防挂死回归）。
+func TestPairDuplicateRoleAttach4005HandlerReturns(t *testing.T) {
+	f := newPairFixture(t, "test-ticket-key")
+
+	sid := "0123456789abcdef0123456789abcdef"
+	hostTok := mustMint(t, f.a.cfg.ticketKey, sid, relayticket.RoleHost)
+	addr := f.ln.Addr().String()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws://"+addr+pathPair+"?ticket="+hostTok, nil)
+	if err != nil {
+		t.Fatalf("duplicate-role dial: %v", err)
+	}
+	defer ws.CloseNow()
+
+	for {
+		_, _, err = ws.Read(ctx)
+		if err != nil {
+			break
+		}
+	}
+	if cs := websocket.CloseStatus(err); cs != relay.CodeSlotConflict {
+		t.Fatalf("duplicate attach close status = %d, want 4005 SLOT_CONFLICT (err=%v)", cs, err)
+	}
+
+	select {
+	case <-f.pairDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handlePair did not return within 2s after 4005 reject (P0-1: reject Done missing)")
 	}
 }
 

@@ -17,7 +17,7 @@
 ## 日志
 
 - 结构化日志 = slog JSON → stdout（server/internal/obs/logging.go:12-15）。
-- 票据与 payload 不入日志/指标/git（G4）；连接日志只记 sid 前 8 hex + role + close code 名，格式行固定 `sid=%.8s` 非 `sid=%s`（server/cmd/m2relay/main.go:421；server/internal/relay/hub.go:303）。
+- 票据与 payload 不入日志/指标/git（G4）；连接日志只记 sid 前 8 hex + role + close code 名，格式行固定 `sid=%.8s` 非 `sid=%s`（server/cmd/m2relay/main.go handlePair conn 日志行；server/internal/relay/hub.go attachLocked reject / teardown closed 日志行）。
 
 ## 测试纪律
 

@@ -14,7 +14,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use aerofold_wire::CloseCode;
 
 /// 连接选项（§3.9 逐字字段集）。
-#[derive(Debug, Clone)]
+///
+/// 手写 [`Debug`] 而非派生：ticket 是机密票（JWT HS256，G4 不入日志），派生实现会把
+/// 明文打进日志/panic 输出——此处打 `"<redacted>"`，其余字段照常。
+#[derive(Clone)]
 pub struct ConnectOpts {
     /// 目标 URL（基础端点，如 `wss://host/m2relay/pair`；ticket 由 connect 自动拼入
     /// query——url 已含 `ticket=` 时不重复追加）。
@@ -25,6 +28,17 @@ pub struct ConnectOpts {
     pub hint_mbps: Option<u16>,
     /// 钉 IP 直拨：TCP 连该 IP，SNI/Host 仍用 url 域名（CGNAT 域名解析污染绕行）。
     pub resolve: Option<IpAddr>,
+}
+
+impl std::fmt::Debug for ConnectOpts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectOpts")
+            .field("url", &self.url)
+            .field("ticket", &"<redacted>")
+            .field("hint_mbps", &self.hint_mbps)
+            .field("resolve", &self.resolve)
+            .finish()
+    }
 }
 
 /// Transport 层错误（§3.9 逐字变体集）。
@@ -167,5 +181,21 @@ mod tests {
         let e = TransportError::Closed(CloseCode::CreditOverflow);
         assert_eq!(e.to_string(), "relay closed: CREDIT_OVERFLOW(0fa0)");
         assert_eq!(TransportError::Timeout.to_string(), "transport timeout");
+    }
+
+    /// Debug 面不得泄露 ticket 明文（G4）：ticket 打 `"<redacted>"`，其余字段照常
+    #[test]
+    fn connect_opts_debug_redacts_ticket() {
+        let opts = ConnectOpts {
+            url: "wss://host/m2relay/pair".into(),
+            ticket: "super-secret-jwt".into(),
+            hint_mbps: Some(500),
+            resolve: None,
+        };
+        let dbg = format!("{opts:?}");
+        assert!(!dbg.contains("super-secret-jwt"), "{dbg}");
+        assert!(dbg.contains("<redacted>"), "{dbg}");
+        assert!(dbg.contains("wss://host/m2relay/pair"), "{dbg}");
+        assert!(dbg.contains("Some(500)"), "{dbg}");
     }
 }
