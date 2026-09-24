@@ -5,9 +5,12 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,8 +26,10 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/stunobs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
@@ -37,6 +42,103 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// 会合面 env 出厂默认（U-M2-03 G9 六项；§3.6 逐处引用此名单）。WS 入站速率
+// 无常量：未设 → 0 → httpapi 桶构造处出厂默认 20（ws.go defaultWSInboundRate
+// 单源，装配侧传 0 即「未配置」语义）。
+const (
+	defaultStunPorts = "3478,3479"
+	defaultStunRate  = 10
+	defaultStunBurst = 30
+	defaultTicketTTL = 3600
+)
+
+// envInt 整型 env 解析：未设/空 → fallback；非整数 → warn + fallback（限流与
+// TTL 属可调参非安全件，误配降级而非启动失败——与「观测面尽力而为」同口径；
+// 密钥类 env 永不经此通道）。值语义（负数/越界钳制）由消费组件自裁决。
+func envInt(key string, fallback int) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		slog.Warn("env int parse failed; fallback applied", "key", key, "default", fallback)
+		return fallback
+	}
+	return v
+}
+
+// parseStunPorts 解析 AEROFOLD_STUN_PORTS（逗号分隔）：空白裁剪、空项与
+// 非 1-65535 条目丢弃（canonical 十进制回填防 "03478" 进 offer 载荷）。
+// raw 为空 → 出厂默认双口；全部条目无效 → 空 slice，调用方据此降级禁用观测面。
+func parseStunPorts(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{"3478", "3479"}
+	}
+	var ports []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(part); err != nil || n < 1 || n > 65535 {
+			slog.Warn("stun port entry invalid; skipped", "port", part)
+			continue
+		} else {
+			part = strconv.Itoa(n)
+		}
+		ports = append(ports, part)
+	}
+	return ports
+}
+
+// buildRelayOffer 中继票 minter 装配（U-M2-03 T5 ①）：key 空 → Configured=false
+// +warn 一次（httpapi 运行时降级面另有首次 warn 单发闸，此为启动面口径）；
+// TTL ≤ 0 会使票即发即过期（attach 必 4003），误配回退出厂默认。URLs 由
+// AEROFOLD_PUBLIC_ORIGIN 构造期预组装（未配 → 零值空数组，无 Host 头兜底）。
+func buildRelayOffer(logger *slog.Logger, stunPorts []string) *relayoffer.Service {
+	key := os.Getenv("M2RELAY_TICKET_KEY")
+	if key == "" {
+		logger.Warn("M2RELAY_TICKET_KEY is empty; relay offers disabled (accept push skipped, GET relay-offer returns 503)")
+	}
+	ttlS := envInt("AEROFOLD_RELAY_TICKET_TTL_S", defaultTicketTTL)
+	if ttlS <= 0 {
+		logger.Warn("AEROFOLD_RELAY_TICKET_TTL_S must be positive; fallback applied",
+			"value", ttlS, "default", defaultTicketTTL)
+		ttlS = defaultTicketTTL
+	}
+	return &relayoffer.Service{
+		Key:  []byte(key),
+		TTL:  time.Duration(ttlS) * time.Second,
+		URLs: relayoffer.AssembleURLs(os.Getenv("AEROFOLD_PUBLIC_ORIGIN"), stunPorts),
+	}
+}
+
+// startSTUN STUN 观测面装配（U-M2-03 T5 ①）：每口 net.ListenPacket + Serve
+// goroutine。单口失败 warn+跳过（观测面尽力而为，主面不退——plan §4-T5 逐字）；
+// 全口失败仅 warn 禁用。令牌桶全口共享单实例（per-源 IP 预算不随端口数翻倍，
+// 两口本就观测同一 NAT 出口映射；RateLimiter 内部有锁，并发安全）。返回打开的
+// conn 列表，关闭权在调用方（Serve 不代关——T4 契约，见 main 停机序）。
+func startSTUN(logger *slog.Logger, stunPorts []string, stop <-chan struct{}) []net.PacketConn {
+	limiter := stunobs.NewRateLimiter(envInt("AEROFOLD_STUN_RATE", defaultStunRate),
+		envInt("AEROFOLD_STUN_BURST", defaultStunBurst), nil)
+	var conns []net.PacketConn
+	for _, p := range stunPorts {
+		conn, err := net.ListenPacket("udp", ":"+p)
+		if err != nil {
+			logger.Warn("stun port listen failed; skipped", "port", p, "err", err)
+			continue
+		}
+		conns = append(conns, conn)
+		go stunobs.Serve(conn, nil, limiter, stop)
+		logger.Info("stun observation listening", "port", p)
+	}
+	if len(conns) == 0 {
+		logger.Warn("stun observation disabled: no usable ports")
+	}
+	return conns
 }
 
 func main() {
@@ -144,6 +246,15 @@ func main() {
 	diagSvc := diag.NewService(pool)
 	tusSvc := tus.NewService(pool, filesSvc)
 
+	// [U-M2-03 T5] 会合面装配：STUN 双口先解析（URLs 与监听同一 ports 单源），
+	// minter 由 M2RELAY_TICKET_KEY/AEROFOLD_RELAY_TICKET_TTL_S/AEROFOLD_PUBLIC_ORIGIN
+	// 构造（key 空 → Configured=false 只降级信令增强面，主面不受损——§3.7）；
+	// WS 入站速率未设 → 0 → 桶构造处出厂默认 20（G9）
+	stunPorts := parseStunPorts(envOr("AEROFOLD_STUN_PORTS", defaultStunPorts))
+	relaySvc := buildRelayOffer(logger, stunPorts)
+	stunStop := make(chan struct{})
+	stunConns := startSTUN(logger, stunPorts, stunStop)
+
 	// [T6] sweeper 装配（U-M1-03 T6；§9 分期）：OnPeerOffline 钩子在 router.go 装配处
 	// 注入（须与 Hub/Sessions 同源——钩子内直接引用二者）；清扫循环挂 rootCtx，
 	// shutdown 取消后 ticker 不再重挂（sweeper.StartSweeper 的 ctx 语义）
@@ -169,6 +280,10 @@ func main() {
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
 		Sessions: sessionSvc, Files: filesSvc, Candidates: candStore,
 		Diag: diagSvc, Tus: tusSvc,
+		// 会合面注入（U-M2-03 T5）：RelayOffer 挂 GET relay-offer 路由 + accept
+		// 双推；WSInboundRate 为每连接入站令牌桶速率（0 → 组件出厂默认）
+		RelayOffer:    relaySvc,
+		WSInboundRate: envInt("AEROFOLD_WS_INBOUND_RATE", 0),
 	})
 	if err != nil {
 		logger.Error("router init failed", "err", err)
@@ -193,6 +308,16 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	rootCancel() // 先停 sweeper ticker（在途一轮见 ctx 已取消即空转返回），再排空连接
+
+	// UDP 观测面停机（U-M2-03 T5）：先闭 stop 通道（Serve 读循环至多一个空转
+	// 周期内退出），再 Close 套接字——关闭权在调用方（Serve 不代关，T4 契约）；
+	// 双触发安全（stop 关闭 + conn 关闭任一先行均幂等返回，Close 报错忽略）
+	close(stunStop)
+	for _, c := range stunConns {
+		if err := c.Close(); err != nil {
+			logger.Warn("stun conn close failed", "err", err)
+		}
+	}
 
 	// Compose stop / 滚动升级依赖 graceful shutdown（SRS §7.3：服务端可随时重启）。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -22,8 +22,22 @@ services:
       AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys=}
       # Redis presence 数据面（U-M1-03 R1）；REDIS_PASSWORD 默认空（redis:7-alpine 无密码）
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
+      # 会合面票据 key（U-M2-03 §3.7）：与 m2relay 同名同值 .env 同源；真实值永不
+      # 进本文件（env 引用占位）。空 = relay-offer 503 + accept 推送跳过 + warn 一次
+      M2RELAY_TICKET_KEY: ${M2RELAY_TICKET_KEY:-}
+      # G9 六项（默认值 = 组件出厂口径，plan §3.6）：
+      AEROFOLD_WS_INBOUND_RATE: ${AEROFOLD_WS_INBOUND_RATE:-20}
+      AEROFOLD_STUN_RATE: ${AEROFOLD_STUN_RATE:-10}
+      AEROFOLD_STUN_BURST: ${AEROFOLD_STUN_BURST:-30}
+      AEROFOLD_STUN_PORTS: ${AEROFOLD_STUN_PORTS:-3478,3479}
+      AEROFOLD_RELAY_TICKET_TTL_S: ${AEROFOLD_RELAY_TICKET_TTL_S:-3600}
+      # 公网地址唯一来源（R1 裁定无 Host 头兜底）；空 = offer 载荷两数组为空，
+      # 真值由部署侧 .env 提供（U-M2-03 T6 ①幂等落值步）
+      AEROFOLD_PUBLIC_ORIGIN: ${AEROFOLD_PUBLIC_ORIGIN:-}
     ports:
       - "8080:8080" # 开发/冒烟直连端口；生产仅经 Caddy 对外
+      - "3478:3478/udp" # STUN 观测双口（U-M2-03 §3.7）；ECS 安全组放行为用户侧动作
+      - "3479:3479/udp"
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
       interval: 5s

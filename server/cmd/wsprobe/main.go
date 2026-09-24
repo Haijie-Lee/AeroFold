@@ -32,6 +32,17 @@ import (
 // wsWriteTimeout 单帧写出的有界超时（对齐 ws.OpTimeout 口径）。
 const wsWriteTimeout = 5 * time.Second
 
+// dialOptionsFor 构造拨号选项（单设备旁听与 rendezvous 场景共用）：库
+// DialOptions 无 insecure 字段，自签场景经 HTTPClient 透传跳过校验配置。
+func dialOptionsFor(insecureTLS bool) *ws.DialOptions {
+	if !insecureTLS {
+		return nil
+	}
+	return &ws.DialOptions{HTTPClient: &http.Client{
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+	}}
+}
+
 func main() {
 	url := flag.String("url", "", "ws:// 或 wss:// 完整 WS 地址（如 wss://host/api/v1/ws）")
 	seedB64 := flag.String("seed", "", "base64std 32 字节 ed25519 seed")
@@ -51,7 +62,21 @@ func main() {
 	measuredMbps := flag.Float64("measured-mbps", -1, "随 -post-path 上报的实测 Mbps（<0 = 不上报）")
 	selectedReason := flag.String("selected-reason", "", "随 -post-path 上报的择路原因（空串 = 不上报）")
 	postResume := flag.String("post-resume", "", "resume-state 载荷 JSON（file_id/contiguous_offset/bitmap_ranges/verified_ok）")
+	// —— U-M2-03 T5 场景化编排（rendezvous.go）——
+	scenario := flag.String("scenario", "", "空 = 既有单设备旁听模式；rendezvous = 双设备自含会合编排（stdout 五行 NAME=value）")
+	timeoutSecs := flag.Int("timeout", 30, "rendezvous 编排整体超时（秒）")
 	flag.Parse()
+
+	if *scenario != "" {
+		if *scenario != scenarioRendezvous {
+			fatal("未知 -scenario %q（支持: rendezvous）", *scenario)
+		}
+		if *url != "" || *seedB64 != "" || *device != "" {
+			prog("-scenario rendezvous 忽略单设备模式 flags（-url/-seed/-device 等）")
+		}
+		runRendezvous(*api, dialOptionsFor(*insecureTLS), time.Duration(*timeoutSecs)*time.Second)
+		return
+	}
 
 	if *url == "" || *seedB64 == "" || *device == "" {
 		fatal("flags -url / -seed / -device 均必填")
@@ -68,13 +93,7 @@ func main() {
 	// 签名串 = 常量前缀+nonce（auth.CanonicalNoncePrefix 单一出处，与服务端验签同串）
 	sig := ed25519.Sign(priv, []byte(auth.CanonicalNoncePrefix+nonce))
 
-	var dialOpts *ws.DialOptions
-	if *insecureTLS {
-		// 库 DialOptions 无 insecure 字段：经 HTTPClient 透传自签场景的跳过校验配置
-		dialOpts = &ws.DialOptions{HTTPClient: &http.Client{
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		}}
-	}
+	dialOpts := dialOptionsFor(*insecureTLS)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*listen)*time.Second)
 	defer cancel()
 	conn, err := ws.Dial(ctx, *url, dialOpts)
@@ -276,6 +295,12 @@ func heartbeat(ctx context.Context, write func([]byte) error, secs int) {
 // fetchChallenge POST {api}/api/v1/devices/auth/challenge 并解出 nonce；
 // 非 200 / 解码失败即 fatal（工具无重试，实录脚本看 stderr 判失败）。
 func fetchChallenge(api, device string) string {
+	return fetchChallengeLogged(api, device, out)
+}
+
+// fetchChallengeLogged challenge 的日志出口可插拔版（U-M2-03 T5）：rendezvous
+// 场景传 prog 走 stderr——stdout 专属五行 NAME=value（eval 消费面零污染）。
+func fetchChallengeLogged(api, device string, logf func(string, ...any)) string {
 	body, err := json.Marshal(struct {
 		DeviceID string `json:"device_id"`
 	}{device})
@@ -294,7 +319,7 @@ func fetchChallenge(api, device string) string {
 	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil || resp.StatusCode != http.StatusOK || cr.Nonce == "" {
 		fatal("challenge: status=%d decode err=%v", resp.StatusCode, err)
 	}
-	out("challenge ok nonce_len=%d", len(cr.Nonce))
+	logf("challenge ok nonce_len=%d", len(cr.Nonce))
 	return cr.Nonce
 }
 
