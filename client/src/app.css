@@ -40,6 +40,11 @@
   .af-btn-primary:hover {
     background: var(--color-action-primary-hover);
   }
+  .af-btn-ghost {
+    background: transparent;
+    color: var(--color-action-primary);
+    border: 1px solid var(--color-border);
+  }
   .af-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
