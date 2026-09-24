@@ -1,1 +1,55 @@
 @import "tailwindcss";
+@import "./tokens/design-tokens.css";
+
+/* 语义层：组件只允许经这些类消费 token 色/字体，禁止在 tsx 写死色值 */
+@layer base {
+  body {
+    background: var(--color-bg-page);
+    color: var(--color-text-primary);
+    font-family: var(--font-body);
+    font-size: var(--fs-14);
+    line-height: var(--lh-body);
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+@layer components {
+  .af-card {
+    background: var(--color-bg-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 16px;
+  }
+  .af-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: 4px;
+    padding: 8px 16px;
+    font-size: var(--fs-14);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .af-btn-primary {
+    background: var(--color-action-primary);
+    color: var(--color-text-inverse);
+  }
+  .af-btn-primary:hover {
+    background: var(--color-action-primary-hover);
+  }
+  .af-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .af-muted {
+    color: var(--color-text-secondary);
+  }
+  .af-panel {
+    background: var(--color-bg-muted);
+    border-radius: 4px;
+    padding: 12px;
+  }
+}
