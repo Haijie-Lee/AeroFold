@@ -9,3 +9,5 @@
 | 2026-09-22 | [2026-09-22-ecs-deploy-chain-pitfalls.md](2026-09-22-ecs-deploy-chain-pitfalls.md) | ECS 重部署轮（rsync 同步/解压归位）；写含前导斜杠的 grep 模式；分发 >4KB 脚本 |
 | 2026-09-23 | [2026-09-23-domestic-tls-interference-diagnosis.md](2026-09-23-domestic-tls-interference-diagnosis.md) | 境内「ping 通/TCP 通/TLS 挂死」类可达性诊断；Win10 curl TLS 失败要下服务端结论前；中继/长连接部署的取证位设计 |
 | 2026-09-23 | [WS 中继保活死判与库语义陷阱](2026-09-23-ws-relay-keepalive-death-judgment.md) | 写饱和自推链路的保活/死判；用 coder/websocket v1.8.15 测吞吐；判据依赖容器日志；多宿主出口判身份 |
+| 2026-09-24 | [2026-09-24-cgnat-domain-direct-path-research.md](2026-09-24-cgnat-domain-direct-path-research.md) | 评估 CGNAT/域名绑定/DDNS/IPv6/公网 IP/PCP/反向拨号等直连可行性（决策门② 收口、直连路径选型、E 系列实验设计）前 |
+| 2026-09-24 | [2026-09-24-relay-integration-false-greens.md](2026-09-24-relay-integration-false-greens.md) | 给带真库/真网络语义的集成层写测试与验收时；部署验收判「通过」前；评审「测试全绿所以没问题」时；rustls/tungstenite 集成前 |
