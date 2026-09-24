@@ -279,9 +279,10 @@ async fn first_second_ramp_receive_within_bound() {
         "首秒接收 {first_sec} 超 §3.6 界 {FIRST_SECOND_BOUND}"
     );
     // 界必须真绑定（EG-3 反空洞哨兵）：§3.6 下首秒放行 ≈1,562,500；无整形时 4MiB 首秒
-    // 全到齐必红，整形未生效（首秒远小于 1MB）也红
+    // 全到齐必红，整形未生效（首秒远小于下界）也红。下界只证数据在流，防切流契约在上界——
+    // 2026-09-24 T8 会话实证：并行负载下发送侧调度延迟致首秒实收 0.92M，原下界 1M 假红
     assert!(
-        first_sec > 1_000_000,
+        first_sec > 200_000,
         "first_sec={first_sec}——整形注入疑似未生效或过慢"
     );
 }
