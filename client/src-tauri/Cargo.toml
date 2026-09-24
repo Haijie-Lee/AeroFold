@@ -1,0 +1,17 @@
+[workspace]
+# 独立于根 workspace：根 Cargo.toml members=crates/* 归 M2 线，本壳不得并入（空表即脱离）
+
+[package]
+name = "aerofold-ui"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "aerofold_ui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
