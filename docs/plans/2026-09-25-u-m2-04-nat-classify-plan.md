@@ -1,6 +1,6 @@
 # U-M2-04 diag NAT 分类（RFC 5780-lite 三维判据）plan
 
-> 状态：v1 初稿（工序 2 制坯，待工序 3 双声部）；L 级；引擎=coding-forge
+> 状态：v2（R1 双声部 17 项裁定全落修；审计=.caliber/review-logs/2026-09-25-u-m2-04-nat-classify-plan.md）；L 级；引擎=coding-forge
 > 对齐快照来源：.caliber/exec/2026-09-25-u-m2-04-nat-classify/stage1-alignment.md（含挑战轨对照表）
 
 ## §0 对齐快照（五段）
@@ -21,16 +21,16 @@
 - T4 契约延续：Serve「不代关 conn、只回源写」；codec.go 冻结面最小触碰（新逻辑进新文件 discovery.go）。
 - 构建/测试缓存 F:\workspaces\AeroFold\.gotmp\（GOCACHE=F:/workspaces/AeroFold/.gotmp/.gocache）；禁写 C 盘。
 - git：单元分支小步提交、显式路径、不 push 主线；不碰 .campaign/.caliber/。
-- INDEX 扫描：命中 cgnat-direct-path（§6 L1=本单元产品化对象）、relay-integration-false-greens（真栈测试纪律）、u-m2-03-lessons（计数 stub 盲区/V6 口径）三篇已读全文并落措施（见 Review Focus 与风险表）。doc_graph.py 本工程不存在，涟漪核对以手工锚核替代（C7/C10/D17 契约面锚=contract-v1.md §3.9/§4.2 已在 §3 契约矩阵）。
+- INDEX 扫描：命中 cgnat-direct-path（§6 L1=本单元产品化对象）、relay-integration-false-greens（真栈测试纪律）、u-m2-03-lessons（计数 stub 盲区/V6 口径）三篇已读全文并落措施（见 Review Focus 与风险表）。doc_graph.py 本工程不存在，涟漪核对以手工锚核替代——diag 契约面锚=contract-v1.md §3.9（§4.2 diag.* 事件族本单元**不触碰**，分类明细走探针 stdout 与 nat_type 字段）；C7/C10/D17 为 SRS 编号（出处 docs/AeroFold-需求规格 §0.4/§8.2），非本 plan 直接操作对象。
 - 登记表：docs/known-issues.md 与 docs/TODO.md 存在性——选材期未读，T0 前执行者检查一次，open 项同域（diag/NAT）才消化，否则留一行「无同域项」。
 
 ## §2 Review Focus（审查者五条）
 
 1. **位掩码反转**：change-IP=0x04 / change-port=0x02 若颠倒，分类全错——T0 金样向量 Python `struct` 独立编码互证钉死。
 2. **判定矩阵错位**：三维枚举→nat_type 映射若与 §3 矩阵表不一致即错——T4 表驱动全枚举（27 组合）钉死。
-3. **viaAlt 双闸**：viaAlt=true 且 alt=nil 时必须落 drop，不得回主口（会污染判定）——T2 专测。
+3. **fallback 闸**：alt=nil（Serve 薄包装/单口退化）时 CHANGE-PORT 请求获得**同口回落响应**（计 respond 非 respond_alt）——探针据此判 server_unsupported 而非超时误判（R1-B1 裁定：drop 会造成 nat3 静默误分类）——T2 专测。
 4. **respond_alt 枚举漂移**：obs help 文本/常量/测试哨兵三处同步——T2 名称哨兵测试。
-5. **单口退化静默**：单口部署下 plain Serve 对 CHANGE-REQUEST 回同口响应（探针须判「服务器不支持」而非误判过滤维）——T3 退化用例 + T4 探针判读用例。
+5. **单口退化同口回落**：单口部署下 plain Serve 对 CHANGE-REQUEST 回同口响应（探针判 server_unsupported）——T3 退化用例 + T4 探针判读用例。
 
 ## §3 契约矩阵
 
@@ -38,38 +38,45 @@
 
 | 维 | 枚举（探针输出值） | 判定方法 |
 |---|---|---|
-| MAPPING | `stable` \| `port_dependent` \| `unavailable` | 同 socket 对双口各发 5 次普通 Binding（间隔 ≥100ms）：全部 XOR-MAPPED 端口相等→stable；出现任一差异→port_dependent；零响应→unavailable |
-| FILTERING | `non_port_dependent` \| `port_dependent` \| `unavailable` | 同 socket 发 CHANGE-PORT 请求至主口：收到**源端口=备口**的响应→non_port_dependent；超时（1s×3 次）但普通 Binding 仍可达→port_dependent；两者皆败→unavailable |
-| ALLOCATION | `parity_preserved` \| `random` \| `unavailable` | MAPPING 维 10 个样本端口：全偶或全奇→parity_preserved；奇偶混杂→random；样本<5→unavailable |
+| MAPPING | `stable` \| `port_dependent` \| `unavailable` | 同 socket 对双口各发 5 次普通 Binding（间隔 ≥100ms）：全部 XOR-MAPPED 端口相等且**每口有效样本 ≥3**→stable；出现任一差异→port_dependent；任一口有效样本 <3→unavailable（R1-F8 门槛：防丢包整批静默误标） |
+| FILTERING | `non_port_dependent` \| `port_dependent` \| `unavailable` | 同 socket 发 CHANGE-PORT 请求至主口：收到**源端口=备口**的响应→non_port_dependent；收到**源端口=主口**的响应→server 不支持 discovery（reason=server_unsupported，filtering=unavailable）；超时（1s×3 次）但普通 Binding 仍可达→port_dependent；两者皆败→unavailable |
+| ALLOCATION | `parity_preserved` \| `random` \| `unavailable` | MAPPING 维 10 个样本端口：全偶或全奇→parity_preserved；奇偶混杂→random；有效样本<5→unavailable |
 
-| MAPPING | FILTERING | nat_type | detail 备注 |
+| MAPPING | FILTERING | nat_type | reason |
 |---|---|---|---|
-| port_dependent | （任意） | `nat4` | 对称族；filtering/allocation 进 detail |
-| stable | non_port_dependent | `nat2` | nat1\|nat2 单 IP 不可分，保守取 nat2 |
-| stable | port_dependent | `nat3` | 端口受限锥 |
-| stable | unavailable | `unknown` | detail=filtering_unavailable |
-| unavailable | （任意） | `unknown` | detail=mapping_unavailable |
-| stable | non_port_dependent | `nat2`（同上） | ALLOCATION 任何值不改变 nat_type，只进 detail |
+| port_dependent | （任意） | `nat4` | ok |
+| stable | non_port_dependent | `nat2` | ok（nat1\|nat2 单 IP 不可分，保守取 nat2） |
+| stable | port_dependent | `nat3` | ok |
+| stable | unavailable | `unknown` | filtering_unavailable / server_unsupported（按 FILTERING 判定来源） |
+| unavailable | （任意） | `unknown` | mapping_unavailable |
 
-detail 字符串格式（探针 DETAIL 行，分号分隔键值）：`mapping=<v>;filtering=<v>;allocation=<v>;parity_note=<n偶m奇>;samples=<k>`。
+reason 闭集（唯一权威）：`ok \| mapping_unavailable \| filtering_unavailable \| server_unsupported \| invalid_input`。ALLOCATION 任何值不改变 nat_type，只进 DETAIL。
 
-### 3.2 函数/常量签名（各任务 Interfaces 逐字一致）
+### 3.2 DETAIL 行模板（唯一权威）
+
+`DETAIL=mapping=<v>;filtering=<v>;allocation=<v>;parity_note=<n偶m奇>;samples=<k>;reason=<code>`
+
+- `<v>` 取 §3.1 各维枚举值；`<code>` ∈ reason 闭集；`n偶m奇` 形如 `6偶4奇`；`<k>`=有效样本数（十进制）。
+- 探针判据（T6）：NAT_TYPE/MAPPING/FILTERING/ALLOCATION 四行值 ∈ 对应闭集；DETAIL 行七键齐备且 reason ∈ 闭集（模板正则可判定）。
+
+### 3.3 函数/常量签名（各任务 Interfaces 逐字一致）
 
 | 符号 | 定义 | 消费方 |
 |---|---|---|
 | `const attrChangeRequest = 0x0003` | stunobs/discovery.go（未导出） | T1 内部 |
 | `const changeIPFlag = 0x04` / `const changePortFlag = 0x02` | stunobs/discovery.go（未导出） | T1 |
 | `type HandlerV2 func(packet []byte, srcIP net.IP, srcPort int) (resp []byte, viaAlt bool, ok bool)` | stunobs/discovery.go（导出） | T2 ServeAlt、T3 装配 |
-| `func ProcessRequestDiscovery(b []byte, srcIP net.IP, srcPort int) (resp []byte, viaAlt bool, ok bool)` | stunobs/discovery.go（导出）；判定序=报头闸→结构闸→IPv4 源闸（复用 IsBindingRequest/validAttrs）→CHANGE-REQUEST 解析：无属性→普通响应 viaAlt=false；changePort&&!changeIP→MappedAddress 同内容 viaAlt=true；changeIP 参与（含双位）→(nil,false,false)=decline | T2/T3/T4 |
-| `func ServeAlt(conn net.PacketConn, alt net.PacketConn, h HandlerV2, limiter *RateLimiter, stop <-chan struct{})` | stunobs/discovery.go（导出）；分流序同 Serve（限流→报头→h）；ok&&viaAlt&&alt!=nil→`alt.WriteTo(resp, addr)` 计 `respond_alt`；ok&&viaAlt&&alt==nil→drop；ok&&!viaAlt→conn.WriteTo 计 respond；!ok→malformed（注：h 拒绝=malformed、报头闸败=drop，与 Serve 逐字同源）；h==nil→ProcessRequestDiscovery | T2/T3 |
+| `func ProcessRequestDiscovery(b []byte, srcIP net.IP, srcPort int) (resp []byte, viaAlt bool, ok bool)` | stunobs/discovery.go（导出）；判定序=报头闸→结构闸→IPv4 源闸（复用 IsBindingRequest/validAttrs）→CHANGE-REQUEST 解析（TLV 走查定位 0x0003，读 4B 值）：属性缺失**或值=0x00000000→普通响应 viaAlt=false**（R1-F9）；changePort&&!changeIP→MappedAddress 同内容 viaAlt=true；changeIP 参与（含双位）→(nil,false,false)=decline | T2/T3/T4 |
+| `func ServeAlt(conn net.PacketConn, alt net.PacketConn, h HandlerV2, limiter *RateLimiter, stop <-chan struct{})` | stunobs/discovery.go（导出）；分流序同 Serve（限流→报头→h）；ok&&viaAlt&&alt!=nil→`alt.WriteTo(resp, addr)` 计 `respond_alt`；**ok&&viaAlt&&alt==nil→同口回落 `conn.WriteTo(resp, addr)` 计 respond**（R1-B1 裁定：探针据源端口判 server_unsupported，禁 drop——drop 会使探针超时误判 nat3）；ok&&!viaAlt→conn.WriteTo 计 respond；!ok→malformed（decline 亦落 malformed 桶——与既有「h 拒=malformed」同源；向量 expect=drop 表单元级无响应）；h==nil→ProcessRequestDiscovery | T2/T3 |
+| `func Serve(conn, h, limiter, stop)` | 薄包装：`ServeAlt(conn, nil, adaptV2(h), limiter, stop)`；**adaptV2(nil) 必须返回 nil**（h==nil 直传，命中 ServeAlt 兜底——R1-F7） | 回归面 |
 | `func BuildChangePortRequest(txnID [12]byte) []byte` | stunobs/decode.go 追加（导出）；20B 头+CHANGE-REQUEST 属性（4B 值=0x02，msgLen=8） | T4 探针 |
-| `ProcessRequest`/`Serve`/`BuildBindingRequest`/`ParseXORMappedAddress` | **签名与行为零改动**（Serve 内部改为调 ServeAlt 薄包装：`func Serve(conn, h, limiter, stop) { ServeAlt(conn, nil, adaptV2(h), limiter, stop) }`，adaptV2 未导出适配器） | 回归面 |
+| `ProcessRequest`/`Serve`/`BuildBindingRequest`/`ParseXORMappedAddress` | **签名与行为零改动**（Serve 改薄包装，见上行） | 回归面 |
 | obs `stunRequests` result 枚举 | `respond\|drop\|malformed` 扩 `respond_alt`；help 文本同步；常量 `resultRespondAlt = "respond_alt"`（handler.go） | T2 |
-| `diag.Snapshot` | 追加字段 `NATType *string`（放末尾，json `nat_type,omitempty`）；SQL SELECT 增列 `nat_type`；`diagSnapshotResponse` 同步 | T5 |
-| `stunprobe -scenario classify` | 输出恰 5 行 `NAME=value`：`NAT_TYPE=`、`MAPPING=`、`FILTERING=`、`ALLOCATION=`、`DETAIL=`（DETAIL 键值串见 3.1）；已分类（含 unknown）exit 0；硬网络错误 exit 1；用法错误 exit 2 | T6 实链 |
-| `nat_discovery.json` 向量 schema | stun_binding.json 六键 + respond 条可选 `alt_response: true\|false`（缺省 false）；expect 闭集仍 respond\|drop | T0 产、T1 消费 |
+| `diag.Snapshot` | 末尾追加 `NATType *string`（**无 json tag**——Snapshot 实测无任何 tag，R1-F11）；SQL SELECT 增列 `nat_type`；`diagSnapshotResponse` 追加 `NATType *string` + tag `json:"nat_type"`（nil→null，与 recommended_path 同形）；**写路径已存在**（SubmitInput.NATType→既有列写入），本任务仅补读投影 | T5 |
+| `stunprobe -scenario classify` | 输出恰 5 行 `NAME=value`：`NAT_TYPE=`、`MAPPING=`、`FILTERING=`、`ALLOCATION=`、`DETAIL=`（顺序固定；DETAIL=§3.2 模板）；已分类（含 unknown）exit 0；硬网络错误 exit 1；用法错误 exit 2；**classify 序列钉死非连接 socket：net.ListenPacket + WriteTo 双口 + ReadFrom，以 ReadFrom 返回源 addr 判响应源端口；禁止 Dial 连接式形态（OS 源过滤会吃掉兄弟口回包，R1-F1/B2）** | T6 实链 |
+| `nat_discovery.json` 向量 schema | stun_binding.json 六键 + respond 条可选 `alt_response: true\|false`（缺省 false）；expect 闭集仍 respond\|drop（drop=单元级无响应；obs 计数层 decline 落 malformed——分层语义，R1-B8） | T0 产、T1 消费 |
 
-### 3.3 判定序列资源常数（探针）
+### 3.4 判定序列资源常数（探针）
 
 - 映射维：每口 5 发、间隔 100ms（实测值：本地回环，2026-09-25 定）；读超时单发 1s。
 - 过滤维：CHANGE-PORT 重试 3 次、每次等 1s。
@@ -77,46 +84,48 @@ detail 字符串格式（探针 DETAIL 行，分号分隔键值）：`mapping=<v
 
 ## §4 任务块
 
+> **运行上下文（R1-F13）**：全部 go 命令 cwd=`F:\workspaces\AeroFold\server`，且执行前 `export GOCACHE=F:/workspaces/AeroFold/.gotmp/.gocache GOTMPDIR=F:/workspaces/AeroFold/.gotmp`（禁写 C 盘）；文档/git/向量命令 cwd=仓库根 `F:\workspaces\AeroFold`。任务块内模块内路径不带 `server/` 前缀，跨区路径带。
+
 ### T0 契约+向量（文档/机械）
 画像: 性质=文档; 难度=机械; 领域词=[RFC5780, 向量, 契约修订, C.12]
-步骤：①以 RFC 5780 §4（https://www.rfc-editor.org/rfc/rfc5780）原文复核 CHANGE-REQUEST 属性号=0x0003、change-IP/change-port 位掩码——与 §3.1 不符即停（铁律 7）。②docs/architecture/wire-contract-relay.md C.12 STUN 观测口径段追加 `[MODIFIED 2026-09-25]` 引用块：CHANGE-PORT-lite 口径（filtering 维修订为「可判 non_port_dependent vs port_dependent；EIF/ADF、ADM/ADPM 不可分挂起维持」；mapping 维补「端口稳定=非端口依赖映射(EIM|ADM)，端口变化=ADPM」）；注册 `wire/vectors/nat_discovery.json`；注明 alt 回包仍只回源、限流不变量。③docs/api/contract-v1.md §3.9 GET `/diag/checks/{id}` 载荷加 `nat_type`（既有五值闭集；MINOR 兼容注明），页脚追加一行修订记录（REVISION 线：U-M2-04）。④Python `struct` 独立编码生成 `wire/vectors/nat_discovery.json` 五条：change-port-ok（respond, alt_response=true）、change-ip-only（drop）、change-both（drop）、plain-binding-regression（respond, alt_response=false）、change-port-bad-attrlen（drop）；request_hex/response_hex 用 Python 编码后与 Go 实现互证（T1 消费断言）；**既有 stun_binding.json 零改动**。⑤检查 docs/known-issues.md 与 docs/TODO.md 同域 open 项（diag/NAT）——有则本任务消化或转风险行，无则在 plan 勘误表留一行。
-验证期望：`test -f wire/vectors/nat_discovery.json && python -c "import json;d=json.load(open('wire/vectors/nat_discovery.json'));print(len(d))"` 输出 `5`；`grep -c "MODIFIED 2026-09-25" docs/architecture/wire-contract-relay.md` ≥1；`grep -c "nat_type" docs/api/contract-v1.md` ≥3（§3.9 行+修订注+既有）；RFC 复核结论一行写入本任务完成注释（ compliant/not compliant）。
+步骤：①以 RFC 5780 §4（https://www.rfc-editor.org/rfc/rfc5780）原文复核 CHANGE-REQUEST 属性号=0x0003、change-IP/change-port 位掩码——与 §3.1 不符即停（铁律 7）。②docs/architecture/wire-contract-relay.md C.12 STUN 观测口径段追加 `[MODIFIED 2026-09-25]` 引用块：CHANGE-PORT-lite 口径（filtering 维修订为「可判 non_port_dependent vs port_dependent；EIF/ADF、ADM/ADPM 不可分挂起维持」；mapping 维补「端口稳定=非端口依赖映射(EIM|ADM)，端口变化=ADPM」）；注册 `wire/vectors/nat_discovery.json`；注明 alt 回包仍只回源、限流不变量。③docs/api/contract-v1.md §3.9 GET `/diag/checks/{id}` 载荷加 `nat_type`（既有五值闭集；MINOR 兼容注明），页脚追加一行修订记录（REVISION 线：U-M2-04）。④Python `struct` 独立编码生成 `wire/vectors/nat_discovery.json` **六条**：change-port-ok（respond, alt_response=true）、change-ip-only（drop）、change-both（drop）、**change-zero-flags（respond, alt_response=false——value=0x00000000 视同无属性，R1-F9）**、plain-binding-regression（respond, alt_response=false）、change-port-bad-attrlen（drop）；request_hex/response_hex 用 Python 编码后与 Go 实现互证（T1 消费断言）；**既有 stun_binding.json 零改动**。⑤检查 docs/known-issues.md 与 docs/TODO.md 同域 open 项（diag/NAT）——有则本任务消化或转风险行，无则在 plan 勘误表留一行。
+验证期望：`test -f wire/vectors/nat_discovery.json && python -c "import json;d=json.load(open('wire/vectors/nat_discovery.json'));print(len(d))"` 输出 `6`；`grep -c "MODIFIED 2026-09-25" docs/architecture/wire-contract-relay.md` ≥1；`grep -c "nat_type" docs/api/contract-v1.md` **=2**（§3.9 GET 载荷行 + 页脚修订行——实测既有 0 处，R1-F2）；RFC 复核结论一行写入本任务完成注释（compliant/not compliant）。
 Interfaces: Produces C.12 修订、nat_discovery.json（T1 消费）、契约 §3.9 增列。
 
 ### T1 stunobs discovery.go（新增/集成）
 画像: 性质=新增; 难度=集成; 领域词=[STUN 编解码, RFC5780, TDD, 表驱动]
-步骤：新文件 server/internal/stunobs/discovery.go：按 §3.2 实现 attrChangeRequest/changeIPFlag/changePortFlag、HandlerV2、ProcessRequestDiscovery（解析走 validAttrs 已保证 TLV 骨架后，自行走查定位 0x0003 属性读 4B 值；属性缺失→普通路径）。decode.go 追加 BuildChangePortRequest（「探针侧禁止二次声明协议常量」头注延续——位掩码从 discovery.go 引用或导出未导出常量的包内引用均可，跨文件同包合法）。discovery_test.go：表驱动用例消费 wire/vectors/nat_discovery.json 五条（读文件逐条：ProcessRequestDiscovery 断言 resp/viaAlt/ok 与 expect+alt_response 一致；hex 断言逐字节）+ 手工用例：change-ip-only→decline、双位→decline、无属性普通包→与 ProcessRequest 输出逐字节相等（零回归锚）。
+步骤：新文件 server/internal/stunobs/discovery.go：按 §3.3 实现 attrChangeRequest/changeIPFlag/changePortFlag、HandlerV2、ProcessRequestDiscovery（解析走 validAttrs 已保证 TLV 骨架后，自行走查定位 0x0003 属性读 4B 值；属性缺失或值=0→普通路径）。decode.go 追加 BuildChangePortRequest（「探针侧禁止二次声明协议常量」头注延续——位掩码从 discovery.go 引用或导出未导出常量的包内引用均可，跨文件同包合法）。discovery_test.go：表驱动用例消费 wire/vectors/nat_discovery.json 六条（读文件逐条：ProcessRequestDiscovery 断言 resp/viaAlt/ok 与 expect+alt_response 一致；hex 断言逐字节；**change-port-ok 条另断言 `BuildChangePortRequest(txnID)` 输出==request_hex 逐字节相等——构造侧位掩码直接锚（R1-F12）**）+ 手工用例：change-ip-only→decline、双位→decline、无属性普通包→与 ProcessRequest 输出逐字节相等（零回归锚）。
 验证期望：`go test -race -count=1 ./internal/stunobs/` ok 且 `-run TestDiscovery` verbose 全 PASS；既有六向量测试（TestBindingVectors）零改动仍 PASS。
 Interfaces: Consumes T0 向量+C.12；Produces ProcessRequestDiscovery/HandlerV2/BuildChangePortRequest（T2/T3/T4 消费）。
 
 ### T2 ServeAlt + 计数（新增/集成）
 画像: 性质=新增; 难度=集成; 领域词=[UDP lifecycle, 令牌桶, 计数, graceful]
-步骤：discovery.go 加 ServeAlt（§3.2 行为逐字；读循环骨架照抄 handler.go Serve：stop→SetReadDeadline→ReadFrom→ErrClosed 退出/Timeout continue/瞬态 warn continue 不记 IP→限流先于解析→报头闸）。handler.go：`resultRespondAlt = "respond_alt"` 常量 + Serve 改薄包装（§3.2 逐字）。obs/metrics_business.go：stunRequests help 文本补 `respond_alt`（自备口回包）语义。测试：handler_test.go 增——①本地双 socket 互指：两 UDP conn 交叉 ServeAlt，发 CHANGE-PORT 断言响应到达且**源端口=兄弟口**、计数 respond_alt=1/respond 不动；②viaAlt+alt=nil：发 CHANGE-PORT 断言无响应、计数 drop=1；③plain Serve 薄包装回归：普通 Binding 行为与计数不变（respond 桶）。obs 测试：名称哨兵扩枚举值。
-验证期望：`go test -race -count=1 ./internal/stunobs/ ./internal/obs/` 全 ok；`-run TestServeAlt` verbose ≥3 个具名 PASS；grep 断言 `grep -c "respond_alt" internal/obs/metrics_business.go` ≥1 且 `grep -c "resultRespondAlt" internal/stunobs/handler.go` =1。
+步骤：discovery.go 加 ServeAlt（§3.3 行为逐字，含同口回落分支；读循环骨架照抄 handler.go Serve：stop→SetReadDeadline→ReadFrom→ErrClosed 退出/Timeout continue/瞬态 warn continue 不记 IP→限流先于解析→报头闸）。handler.go：`resultRespondAlt = "respond_alt"` 常量 + Serve 改薄包装（§3.3 逐字；adaptV2(nil)→nil）。obs/metrics_business.go：stunRequests help 文本补 `respond_alt`（自备口回包）语义。测试：handler_test.go 增——①本地双 socket 互指：两 UDP conn 交叉 ServeAlt，发 CHANGE-PORT 断言响应到达且**源端口=兄弟口**、计数 respond_alt=1/respond 不动；②fallback 闸：Serve（alt=nil 路径）+ CHANGE-PORT 断言**同口响应到达**、计数 respond=1/respond_alt=0（R1-B1）；③plain Serve 薄包装回归：普通 Binding 行为与计数不变（respond 桶）；④decline（change-ip-only）：无响应 + malformed=1。obs 测试：名称哨兵扩枚举值。
+验证期望：`go test -race -count=1 ./internal/stunobs/ ./internal/obs/` 全 ok；`-run TestServeAlt` verbose ≥4 个具名 PASS；grep 断言 `grep -c "respond_alt" internal/obs/metrics_business.go` ≥1 且 `grep -c "resultRespondAlt" internal/stunobs/handler.go` =1。
 Interfaces: Consumes T1；Produces ServeAlt（T3 消费）。
 
 ### T3 startSTUN 装配互指（重构/集成）
 画像: 性质=重构; 难度=集成; 领域词=[graceful shutdown, 装配, 退化路径]
-步骤：cmd/server/main.go startSTUN 重构：先全部 ListenPacket 成功收集 conns slice（单口失败 warn+跳过不变）→ 恰 2 口时：`go stunobs.ServeAlt(conns[0], conns[1], stunobs.ProcessRequestDiscovery, limiter, stop)` 与 `go stunobs.ServeAlt(conns[1], conns[0], …)` 交叉互指；口数≠2 时维持 `go stunobs.Serve(conn, nil, limiter, stop)`（退化路径，Review Focus 5）。停机序不变（close(stop)→逐 conn.Close()，ServeAlt 双触发安全同 Serve）。main_test.go 增退化用例：单口配置下普通 Binding 仍 respond（证明退化路径零回归）；双口配置下 CHANGE-PORT 得兄弟口响应（真装配集成锚）。
+步骤：cmd/server/main.go startSTUN 重构：先全部 ListenPacket 成功收集 conns slice（单口失败 warn+跳过不变）→ 恰 2 口时：`go stunobs.ServeAlt(conns[0], conns[1], stunobs.ProcessRequestDiscovery, limiter, stop)` 与 `go stunobs.ServeAlt(conns[1], conns[0], …)` 交叉互指；口数≠2 时维持 `go stunobs.Serve(conn, nil, limiter, stop)`（退化路径）。停机序不变（close(stop)→逐 conn.Close()，ServeAlt 双触发安全同 Serve）。main_test.go 增退化用例：①单口配置下普通 Binding 仍 respond（退化零回归）；②单口配置下 CHANGE-PORT 得**同口响应**（fallback 闸端到端——探针可判 server_unsupported，R1-B1）；③双口配置下 CHANGE-PORT 得兄弟口响应（真装配集成锚）。
 验证期望：`go test -race -count=1 ./cmd/server/` ok；`-run TestStartSTUN` ≥2 具名 PASS；`go vet ./...` 干净。
 Interfaces: Consumes T2；Produces 生产装配（T6 实链消费）。
 
 ### T4 探针 classify 场景（新增/判断）
 画像: 性质=新增; 难度=判断; 领域词=[UDP 探针, 判定矩阵, CLI, NAT]
-步骤：cmd/stunprobe/main.go 加 `-scenario`（默认 `""`=现行为零改动；`classify`=新序列）。classify 内部纯函数 `classifyVerdict(mapping, filtering, allocation string) (natType string, detail string)`（§3.1 矩阵逐字实现——**表驱动全枚举 27 组合单测**，非法枚举输入→unknown+detail=invalid_input）。序列按 §3.1 判定方法与 §3.3 资源常数：复用 BuildBindingRequest/ParseXORMappedAddress/BuildChangePortRequest；响应源端口用 `conn.RemoteAddr()` 判别（区分兄弟口回包/同口回包/无响应——Review Focus 5：同口回包=「服务器不支持 discovery」→filtering=unavailable+detail=server_unsupported）。stdout 恰 5 行 NAME=value（NAT_TYPE/MAPPING/FILTERING/ALLOCATION/DETAIL，顺序固定）；诊断走 stderr；exit 语义按 §3.2。main_test.go：①classifyVerdict 表驱动 27+非法；②本地回环端到端：in-process 双 socket 跑 ServeAlt（T2 形态）+ classify 序列 → 断言 NAT_TYPE=nat2（回环无 NAT：mapping=stable、filtering=non_port_dependent——真 NAT 路径由矩阵单测覆盖，端到端只验序列与判读管线，learnings 假绿纪律：此锚为管线锚非 NAT 语义锚，风险表 R2 登记）。
-验证期望：`go test -race -count=1 ./cmd/stunprobe/` ok；`-run TestClassifyVerdict` 表驱动全 PASS（输出组合数 ≥28）；`-run TestClassifyLoopback` PASS 且 stdout 断言 5 行格式；`go build ./...` ok。
+步骤：cmd/stunprobe/main.go 加 `-scenario`（默认 `""`=现行为零改动；`classify`=新序列）。**classify 面钉死非连接 socket：`net.ListenPacket("udp", "")` + `WriteTo` 发双口 + `ReadFrom` 收，以 ReadFrom 返回源 addr 判响应源端口；禁止复用既有 `net.Dial` 连接式 `probePort`（OS 源过滤吃掉兄弟口回包，R1-F1/B2）**。classifyVerdict 纯函数签名：`classifyVerdict(mapping, filtering, allocation string) (natType string, reason string)`（§3.1 矩阵逐字实现——**表驱动全枚举 27 组合单测 + 非法输入组合 ≥1 例（reason=invalid_input）**）。序列按 §3.1 判定方法与 §3.4 资源常数（mapping 门槛 R1-F8；响应源端口==请求目标口→reason=server_unsupported；==兄弟口→non_port_dependent）。stdout 恰 5 行 NAME=value（NAT_TYPE/MAPPING/FILTERING/ALLOCATION/DETAIL，顺序固定；DETAIL=§3.2 模板含 reason 键）；诊断走 stderr；exit 语义按 §3.3。main_test.go：①classifyVerdict 表驱动 27+非法 ≥28 例（断言 natType+reason 两返回值）；②本地回环端到端：in-process 双 socket 跑 ServeAlt（T2 形态）+ classify 序列 → 断言 NAT_TYPE=nat2、reason=ok、5 行格式（回环无 NAT：mapping=stable、filtering=non_port_dependent——真 NAT 路径由矩阵单测覆盖，端到端只验序列与判读管线，learnings 假绿纪律：此锚为管线锚非 NAT 语义锚，风险表 R2 登记）。
+验证期望：`go test -race -count=1 ./cmd/stunprobe/` ok；`-run TestClassifyVerdict` 表驱动全 PASS（≥28 例）；`-run TestClassifyLoopback` PASS 且 stdout 断言 5 行格式+reason=ok；`go build ./...` ok。
 Interfaces: Consumes T1/T2；Produces classify 面向 T6。
 
 ### T5 diag nat_type 投影（新增/机械）
 画像: 性质=新增; 难度=机械; 领域词=[REST, SQL, 快照, 闭集]
-步骤：server/internal/diag/service.go：Snapshot 末尾追加 `NATType *string`（json tag `nat_type,omitempty`——结构体若带 json tag 则同步；若 Snapshot 无 json tag 由 httpapi 层映射则只改 httpapi）；SELECT 列与扫描增 `nat_type`。server/internal/httpapi/diag.go：diagSnapshotResponse 增 `nat_type`。测试：diag service_test 增「Submit 带 NATType=nat2 → Snapshot.NATType 断言 =nat2」「不带→nil」两例；httpapi 集成测试（integration tag）增 GET 快照含 nat_type 断言。
-验证期望：`go test -race -count=1 ./internal/diag/` ok（两具名新例 PASS）；`go vet -tags integration ./...` 干净；integration 真跑入 CI（提交后 workflow_dispatch）。
+步骤：server/internal/diag/service.go：Snapshot 末尾追加 `NATType *string`（无 json tag，§3.3 逐字）；SELECT 列与扫描增 `nat_type`。server/internal/httpapi/diag.go：diagSnapshotResponse 追加 `NATType *string` + tag `json:"nat_type"`（nil→null 与 recommended_path 同形）。**写路径已存在**（SubmitInput.NATType→既有列写入，选材期实测），本任务仅补读投影——T5 执行时以 diag store 实读复核一遍写入绑定，若发现写入缺失即停下上报（铁律 7）。测试：**两例落 diag_integration_test.go（integration tag——DB 路径用例归 integration 是仓库测试基建惯例，R1-F3）**：「Submit 带 NATType=nat2 → Snapshot.NATType=nat2」「不带→nil」；httpapi 集成测试（integration tag）增 GET 快照含 nat_type 断言。
+验证期望：`go vet -tags integration ./...` 干净（integration 用例编译锚）；**CI workflow_dispatch run 日志中两例 PASS（run 编号入证据——本地无 PG 真跑不可得，R1-F3）**；`go test -race -count=1 ./internal/diag/` 既有用例零回归。
 Interfaces: Consumes 既有 SubmitInput.NATType；Produces 快照投影（契约 §3.9 T0 已同步）。
 
 ### T6 ECS 实链 + 家宽侧真 NAT 实证（操作/集成）
 画像: 性质=操作; 难度=集成; 领域词=[ecs, deploy, 实链, NAT 分类]
-步骤：总则同 U-M2-03 T6（ssh 别名 ecs-prod、备份锚 /opt/aerofold/backup-m2c/、compose.override 锁步检查——learnings ②）。①部署（git archive → tar → compose config → up -d --build server → healthz）。②ECS 宿主自测：`ssh ecs-prod 'docker run --rm -v /opt/aerofold:/ao -w /ao/server --network host -e GOPROXY=https://goproxy.cn,direct golang:1.27 go run ./cmd/stunprobe -host 127.0.0.1 -scenario classify'`（U-M2-03 勘误口径：-w /ao/server + --network host；ECS 无 NAT：期望 mapping=stable、filtering=non_port_dependent、NAT_TYPE=nat2——若分类异常即代码缺陷，停下诊断）。③**家宽侧真 NAT 实证**：Windows 开发机 `go run ./cmd/stunprobe -host 203.0.113.10 -scenario classify`（SG 未放行则按 R6 降级：ECS 宿主侧 + 证据注明「公网面待放行」并上报用户）。④回归：默认模式 `stunprobe -host 127.0.0.1 -ports 3478,3479` 两行不变；既有 conformance 复用 U-M2-02 T8⑤ 形态跑一遍全 PASS；G4 `docker compose logs server | grep -c "eyJhbGciOi"` 恰 0。⑤五行实录脱敏入证据。
-验证期望：②③各五行逐条对照 §3.1 枚举闭集（grep 每行值 ∈ 闭集）；④conformance 键名级 5 PASS+1 skipped、G4=0；⑤stash 清理探针构建残留（/ao 用毕即清）。
+步骤：总则同 U-M2-03 T6（ssh 别名 ecs-prod、备份锚 /opt/aerofold/backup-m2c/、compose.override 锁步检查——learnings ②）。①部署（git archive → tar → compose config → up -d --build server → healthz）。②ECS 宿主自测：先镜像预拉 `docker pull golang:1.27`（经 daemon registry-mirrors，失败停下诊断），再 `ssh ecs-prod 'docker run --rm -v /opt/aerofold:/ao -w /ao/server --network host -e GOPROXY=https://goproxy.cn,direct golang:1.27 go run ./cmd/stunprobe -host 127.0.0.1 -scenario classify'`（U-M2-03 勘误口径：-w /ao/server + --network host；ECS 无 NAT：期望 NAT_TYPE=nat2、reason=ok、mapping=stable、filtering=non_port_dependent——若分类异常即代码缺陷，停下诊断）。③**家宽侧真 NAT 实证**：Windows 开发机 `go run ./cmd/stunprobe -host 203.0.113.10 -scenario classify`（SG 未放行则按 R6 降级：ECS 宿主侧 + 证据注明「公网面待放行」并上报用户）。④回归：默认模式 `stunprobe -host 127.0.0.1 -ports 3478,3479` 两行不变；conformance 复用 **U-M2-03 T6③ 形态**（ECS 侧 wsprobe -scenario rendezvous 五行取票→eval 注入→conformance 单跑——U-M2-02 T8⑤ 双跑+爬坡形态不用，R1-F4/F5）键名级 5 PASS+1 skipped；G4 逐字沿用 U-M2-03 形态 `ssh ecs-prod 'cd /opt/aerofold/server && docker compose logs server | grep -c "eyJhbGciOi" || true'` 输出恰 0（R1-F6）。⑤五行实录脱敏入证据；wsprobe/conformance 重跑与前次间隔 >60s（HTTP 面限流，R1-F14）。
+验证期望：②③各五行逐条对照 §3.1 枚举闭集（NAT_TYPE/MAPPING/FILTERING/ALLOCATION 四行值 ∈ 对应闭集；DETAIL 行七键齐备且 reason ∈ 闭集——模板正则，R1-F10）；④conformance 键名级 5 PASS+1 skipped、G4 输出恰 0；⑤/ao 构建残留用毕即清。
 Interfaces: Consumes T3/T4；Produces 证据主体（T7）。
 
 ### T7 gate 证据 + 收尾（文档/机械）
@@ -127,13 +136,13 @@ Interfaces: Produces gate 证据。
 
 ## §5 验证总清单（V1-V8）
 
-- V1 契约冻结：C.12 [MODIFIED 2026-09-25] ≥1 处 + nat_discovery.json 存在且 5 条 + Go 测试消费（T1）；stun_binding.json 零改动（`git diff main -- wire/vectors/stun_binding.json` 为空）。
-- V2 discovery 正确性：五向量逐字节 PASS + 普通包与 ProcessRequest 逐字节相等锚（T1）。
-- V3 ServeAlt 双闸：viaAlt 兄弟口回包/alt=nil drop/respond_alt 计数三锚（T2）。
-- V4 装配：恰 2 口交叉互指 + 单口退化零回归（T3）。
-- V5 判定矩阵：27 组合表驱动 + 回环端到端管线锚（T4）。
-- V6 实链：ECS 自测五行 + 家宽侧五行（或 R6 降级注记）+ conformance 回归 + G4=0（T6）。
-- V7 diag 投影：nat_type 提交→快照读出两向锚 + integration 真跑（CI run 编号入证据）（T5）。
+- V1 契约冻结：C.12 [MODIFIED 2026-09-25] ≥1 处 + nat_discovery.json 存在且 **6 条** + Go 测试消费（T1）；stun_binding.json 零改动（`git diff main -- wire/vectors/stun_binding.json` 为空）；contract-v1.md `grep -c nat_type` =2。
+- V2 discovery 正确性：六向量逐字节 PASS + BuildChangePortRequest 构造逐字节锚 + 普通包与 ProcessRequest 逐字节相等锚（T1）。
+- V3 ServeAlt 三闸：viaAlt 兄弟口回包（respond_alt）/alt=nil 同口回落（respond）/decline（malformed）三锚（T2）。
+- V4 装配：恰 2 口交叉互指 + 单口退化（普通 Binding respond + CHANGE-PORT 同口回落）双用例（T3）。
+- V5 判定矩阵：27 组合+非法表驱动（natType+reason 双断言）+ 回环端到端管线锚（reason=ok）（T4）。
+- V6 实链：ECS 自测五行 + 家宽侧五行（或 R6 降级注记）+ conformance 回归（U-M2-03 T6③ 形态 5 PASS+1 skipped）+ G4 恰 0（T6）。
+- V7 diag 投影：nat_type 提交→快照读出两向锚（integration 用例）+ CI workflow_dispatch run 两例 PASS（run 编号入证据，R1-F3）（T5）。
 - V8 G7+G2：全模块 -race 绿 + `git diff --stat main -- server/go.mod server/go.sum` 空。
 
 ## §6 风险登记
@@ -146,7 +155,7 @@ Interfaces: Produces gate 证据。
 | R4 | CHANGE-REQUEST 反射滥用 | 上线后 | 放大攻击 | 可逆 | 不变量=响应只回源地址（仅换源端口）；限流先于解析不豁免；C.12 注记 |
 | R5 | 单口/多口退化路径行为漂移 | T3 | 部署面回归 | 可逆 | 退化用例钉死（Review Focus 5） |
 | R6 | SG 3478/3479 未放行 | T6 | 家宽侧不可达 | 可逆 | 降级 ECS 宿主侧+证据注明+上报用户（U-M2-03 同款） |
-| R7 | 探针重跑撞限流 20 次/60s（被拒也计数） | T6 | 假阴性 | 可逆 | 序列 ≤16 包/次；重跑间隔 >60s（U-M2-03 勘误沿用） |
+| R7 | 探针重跑撞 STUN 令牌桶（10/s×burst30，被拒不扣 token——R1-F14 实测 limiter.go） | T6 | 假阴性 | 可逆 | 单次分类 ≤16 包 < 桶容量；连续重跑间隔数秒即恢复；20 次/60s 口径仅适用于 HTTP 面（wsprobe/conformance，间隔 >60s） |
 
 ## §7 技能消费裁定节
 
