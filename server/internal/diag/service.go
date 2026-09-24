@@ -343,7 +343,9 @@ func (s *Service) Submit(ctx context.Context, deviceID string, in SubmitInput, n
 
 // Snapshot 快照响应投影（plan §6 逐字）：RecommendedPath/Bottleneck/UplinkMbps/
 // DownlinkMbps 以 *string 承接（NULL → nil，JSON null——in_progress 态常态呈现）；
-// 计量三列 *int64 读出恒非 nil（NOT NULL DEFAULT 0）。
+// NATType 同 nullable 口径（U-M2-04 补的读投影：未上报列 NULL → nil；无 json tag
+// 与全结构体一致——本包是传输无关投影，tag 归 httpapi 响应体）；计量三列 *int64
+// 读出恒非 nil（NOT NULL DEFAULT 0）。
 type Snapshot struct {
 	CheckID            string
 	Status             string
@@ -355,24 +357,26 @@ type Snapshot struct {
 	ProbeBytesUp       *int64
 	ProbeBytesDown     *int64
 	ProbeBytesViaRelay *int64
+	NATType            *string
 }
 
 // Snapshot 快照投影（plan §6 逐字）：Status 为 completed 统一谓词派生值（非列），
 // EstSeconds 为 EstBytesFor(row.profile, false) 的 seconds（表无 est 列、无 relay
 // 标志列）；mbps 以 ::text 读出十进制串（NULL → nil，JSON null——in_progress 态
-// 常态呈现）；计量三列 NOT NULL DEFAULT 0，读出恒非 nil。
+// 常态呈现）；nat_type 直读可空列（未上报 NULL → nil，U-M2-04 读投影）；计量三列
+// NOT NULL DEFAULT 0，读出恒非 nil。
 func (s *Service) Snapshot(ctx context.Context, checkID, deviceID string) (Snapshot, error) {
 	var sn Snapshot
 	var profile string
 	if err := s.DB.QueryRow(ctx,
 		`SELECT check_id, profile, recommended_path, bottleneck,
 		        uplink_mbps::text, downlink_mbps::text,
-		        probe_bytes_up, probe_bytes_down, probe_bytes_via_relay
+		        probe_bytes_up, probe_bytes_down, probe_bytes_via_relay, nat_type
 		   FROM link_checks WHERE check_id = $1 AND device_id = $2`,
 		checkID, deviceID).Scan(
 		&sn.CheckID, &profile, &sn.RecommendedPath, &sn.Bottleneck,
 		&sn.UplinkMbps, &sn.DownlinkMbps,
-		&sn.ProbeBytesUp, &sn.ProbeBytesDown, &sn.ProbeBytesViaRelay); err != nil {
+		&sn.ProbeBytesUp, &sn.ProbeBytesDown, &sn.ProbeBytesViaRelay, &sn.NATType); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Snapshot{}, ErrNotFound
 		}

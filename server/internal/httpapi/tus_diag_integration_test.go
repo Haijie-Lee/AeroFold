@@ -391,15 +391,16 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 		t.Fatalf("start quick = %v, want (30000000, 10, false)", m)
 	}
 
-	// GET in_progress 态：恰八键，可空键 null，probe 恒 0/0/0
+	// GET in_progress 态：恰九键，可空键 null（含 U-M2-04 补的 nat_type），probe 恒 0/0/0
 	code, _, raw = fx.tdJSON(http.MethodGet, "/api/v1/diag/checks/"+cid, sender.token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("get(in_progress) = %d (%s), want 200", code, raw)
 	}
 	m = sessDecode(t, raw)
-	if len(m) != 8 || m["status"] != "in_progress" || m["uplink_mbps"] != nil ||
-		m["downlink_mbps"] != nil || m["bottleneck"] != nil || m["recommended_path"] != nil {
-		t.Fatalf("get in_progress = %v, want 8 keys + null 可空键", m)
+	if len(m) != 9 || m["status"] != "in_progress" || m["uplink_mbps"] != nil ||
+		m["downlink_mbps"] != nil || m["bottleneck"] != nil || m["recommended_path"] != nil ||
+		m["nat_type"] != nil {
+		t.Fatalf("get in_progress = %v, want 9 keys + null 可空键（含 nat_type）", m)
 	}
 	if m["est_seconds"] != float64(10) {
 		t.Fatalf("est_seconds = %v, want 10", m["est_seconds"])
@@ -420,15 +421,16 @@ func TestDiagStartSubmitSnapshotPolicyChain(t *testing.T) {
 		t.Fatalf("submit body = %v, want {}", got)
 	}
 
-	// GET completed 态：status completed + mbps 十进制串读回 + 计量落表
+	// GET completed 态：status completed + nat_type 读回（上报带 nat2 → 快照 nat2，
+	// U-M2-04 T5 第三例——GET 快照含 nat_type 断言）+ mbps 十进制串读回 + 计量落表
 	code, _, raw = fx.tdJSON(http.MethodGet, "/api/v1/diag/checks/"+cid, sender.token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("get(completed) = %d (%s), want 200", code, raw)
 	}
 	m = sessDecode(t, raw)
-	if m["status"] != "completed" || m["uplink_mbps"] != "3.50" || m["downlink_mbps"] != "12.00" ||
-		m["bottleneck"] != "uplink" || m["recommended_path"] != "ipv4_punch" {
-		t.Fatalf("get completed = %v, want completed/3.50/12.00/uplink/ipv4_punch", m)
+	if m["status"] != "completed" || m["nat_type"] != "nat2" || m["uplink_mbps"] != "3.50" ||
+		m["downlink_mbps"] != "12.00" || m["bottleneck"] != "uplink" || m["recommended_path"] != "ipv4_punch" {
+		t.Fatalf("get completed = %v, want completed/nat2/3.50/12.00/uplink/ipv4_punch", m)
 	}
 	pb, _ := m["probe_bytes"].(map[string]any)
 	if pb == nil || pb["up"] != float64(100) || pb["down"] != float64(200) || pb["via_relay"] != float64(0) {
