@@ -1,0 +1,453 @@
+@import "tailwindcss";
+@import "./tokens/design-tokens.css";
+
+/* 语义层：组件只允许经这些类消费 token 色/字体，禁止在 tsx 写死色值 */
+@layer base {
+  body {
+    background: var(--color-bg-page);
+    color: var(--color-text-primary);
+    font-family: var(--font-body);
+    font-size: var(--fs-14);
+    line-height: var(--lh-body);
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* ===== 按钮（hifi .btn 语言）===== */
+  .af-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    font-family: var(--font-body);
+    font-size: var(--fs-14);
+    color: var(--color-text-primary);
+    background: var(--color-bg-surface);
+    border: 1px solid var(--color-text-primary);
+    border-radius: 4px;
+    padding: 8px 16px;
+  }
+  .af-btn-primary {
+    background: var(--color-action-primary);
+    border-color: var(--color-action-primary);
+    color: var(--color-text-inverse);
+    font-weight: 700;
+  }
+  .af-btn-primary:hover {
+    background: var(--color-action-primary-hover);
+    border-color: var(--color-action-primary-hover);
+  }
+  .af-btn-ghost {
+    background: transparent;
+    color: var(--color-action-primary);
+    border-color: transparent;
+  }
+  .af-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .af-btn-sm {
+    padding: 5px 12px;
+    font-size: var(--fs-13);
+  }
+
+  /* ===== 页面骨架（hifi .app-header / .shell）===== */
+  .af-header {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    padding: 0 32px;
+    height: 64px;
+    background: var(--color-action-primary);
+    color: var(--color-text-inverse);
+  }
+  .af-wordmark {
+    font-family: var(--font-display);
+    font-size: var(--fs-24);
+    font-weight: 700;
+    letter-spacing: 0.5px;
+  }
+  .af-endtabs {
+    display: flex;
+    gap: 4px;
+    margin-left: 16px;
+  }
+  .af-endtab {
+    font-size: var(--fs-14);
+    color: var(--color-text-inverse);
+    background: transparent;
+    border: none;
+    padding: 10px 16px;
+    cursor: pointer;
+  }
+  .af-endtab:hover {
+    background: var(--color-action-primary-hover);
+  }
+  .af-endtab-on {
+    background: var(--color-action-primary-hover);
+    font-weight: 700;
+    box-shadow: inset 0 -4px 0 var(--color-text-inverse);
+  }
+  .af-wfnote {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: var(--fs-12);
+    color: color-mix(in srgb, var(--color-text-inverse) 85%, transparent);
+  }
+  .af-shell {
+    display: grid;
+    grid-template-columns: 224px 1fr;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--color-bg-surface);
+  }
+  .af-side {
+    border-right: 1px solid var(--color-border);
+    padding: 20px 12px;
+    background: var(--color-bg-surface);
+  }
+  .af-side-title {
+    font-size: var(--fs-12);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--color-text-secondary);
+    padding: 8px 12px 6px;
+  }
+  .af-side-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    border-left: 4px solid transparent;
+    background: transparent;
+    padding: 11px 12px;
+    border-radius: 0;
+    cursor: pointer;
+    color: var(--color-text-primary);
+    font-size: var(--fs-14);
+  }
+  .af-side-item:hover {
+    background: var(--color-bg-muted);
+    color: var(--color-action-primary-hover);
+  }
+  .af-side-item-on {
+    background: var(--color-bg-muted);
+    color: var(--color-action-primary-hover);
+    font-weight: 700;
+    border-left-color: var(--color-action-primary);
+  }
+  .af-side-cap {
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+    margin-top: 2px;
+  }
+  .af-side-info {
+    margin-top: 28px;
+    padding: 14px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+    line-height: 2;
+  }
+  .af-main {
+    padding: 32px 36px 44px;
+    min-height: 580px;
+  }
+
+  /* ===== 页题与卡片（hifi .page-title / .card）===== */
+  .af-page-title {
+    font-family: var(--font-display);
+    font-size: var(--fs-36);
+    font-weight: 700;
+    line-height: var(--lh-tight);
+    color: var(--color-text-primary);
+    margin-bottom: 8px;
+  }
+  .af-page-desc {
+    font-size: var(--fs-14);
+    color: var(--color-text-secondary);
+    margin-bottom: 32px;
+    line-height: 1.6;
+  }
+  .af-card {
+    background: var(--color-bg-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    margin-bottom: 24px;
+  }
+  .af-card-h {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--color-border);
+    flex-wrap: wrap;
+  }
+  .af-card-t {
+    font-size: var(--fs-16);
+    font-weight: 700;
+    color: var(--color-text-primary);
+  }
+  .af-card-d {
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+  }
+  .af-card-h-right {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .af-card-b {
+    padding: 16px;
+  }
+
+  /* ===== 徽章 chips（hifi .tag / .badge）===== */
+  .af-tag {
+    display: inline-block;
+    font-size: var(--fs-12);
+    color: var(--color-action-primary-hover);
+    background: var(--color-bg-muted);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 2px 8px;
+  }
+  .af-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 4px 12px;
+    font-size: var(--fs-12);
+    color: var(--color-text-primary);
+    background: var(--color-bg-surface);
+  }
+  .af-badge-solid {
+    background: var(--color-action-primary);
+    color: var(--color-text-inverse);
+    border-color: var(--color-action-primary);
+    font-weight: 700;
+  }
+  .af-muted {
+    color: var(--color-text-secondary);
+  }
+  .af-panel {
+    background: var(--color-bg-muted);
+    border-radius: 4px;
+    padding: 12px;
+  }
+  .af-mono {
+    font-family: var(--font-mono);
+  }
+
+  /* ===== 拖拽区（hifi .dropzone）===== */
+  .af-dropzone {
+    border: 2px dashed var(--color-action-primary);
+    border-radius: 4px;
+    min-height: 170px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--color-text-primary);
+    background: var(--color-bg-surface);
+  }
+  .af-dropzone-big {
+    font-family: var(--font-display);
+    font-size: var(--fs-24);
+    font-weight: 700;
+  }
+  .af-dropzone-small {
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+  }
+  .af-dz-icon {
+    width: 44px;
+    height: 34px;
+    border: 2px solid var(--color-action-primary);
+    border-radius: 4px;
+    position: relative;
+  }
+  .af-dz-icon::after {
+    content: "↑";
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--fs-16);
+    color: var(--color-action-primary);
+    font-family: var(--font-mono);
+  }
+  .af-hatch {
+    border: 1px dashed var(--color-text-secondary);
+    border-radius: 4px;
+    background: var(--color-bg-surface);
+    flex: none;
+  }
+
+  /* ===== 表格（hifi .tbl）===== */
+  .af-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-14);
+  }
+  .af-tbl th {
+    text-align: left;
+    font-weight: 700;
+    font-size: var(--fs-13);
+    color: var(--color-text-primary);
+    border-bottom: 2px solid var(--color-text-primary);
+    padding: 10px 12px;
+    white-space: nowrap;
+  }
+  .af-tbl td {
+    border-bottom: 1px solid var(--color-border);
+    padding: 12px;
+    vertical-align: middle;
+    color: var(--color-text-secondary);
+  }
+  .af-tbl tr:last-child td {
+    border-bottom: none;
+  }
+  .af-tbl td b {
+    color: var(--color-text-primary);
+  }
+  .af-num {
+    font-family: var(--font-mono);
+    font-size: var(--fs-13);
+    color: var(--color-text-primary);
+  }
+
+  /* ===== 键值列表 / 状态列表 / 注记（hifi .kv / .statlist / .annot）===== */
+  .af-kv {
+    display: grid;
+    grid-template-columns: 140px 1fr;
+    font-size: var(--fs-14);
+    row-gap: 10px;
+  }
+  .af-kv dt {
+    font-size: var(--fs-13);
+    font-weight: 700;
+    color: var(--color-text-secondary);
+    padding-top: 1px;
+  }
+  .af-kv dd {
+    color: var(--color-text-primary);
+  }
+  .af-statlist-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--fs-14);
+    gap: 12px;
+  }
+  .af-statlist-row:last-child {
+    border-bottom: none;
+  }
+  .af-annot {
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+    border-top: 1px dashed var(--color-border);
+    padding-top: 10px;
+    margin-top: 14px;
+    line-height: 1.8;
+  }
+  .af-annot b {
+    color: var(--color-text-primary);
+    font-weight: 700;
+  }
+
+  /* ===== 开关（hifi .switch，展示态）===== */
+  .af-switch {
+    display: inline-flex;
+    width: 44px;
+    height: 22px;
+    border: 1px solid var(--color-text-secondary);
+    border-radius: 9999px;
+    position: relative;
+    flex: none;
+    background: var(--color-bg-surface);
+    vertical-align: middle;
+  }
+  .af-switch i {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--color-text-secondary);
+    border: 1.5px solid var(--color-text-secondary);
+  }
+  .af-switch-on {
+    border-color: var(--color-action-primary);
+    background: var(--color-action-primary);
+  }
+  .af-switch-on i {
+    left: 24px;
+    background: var(--color-text-inverse);
+    border-color: var(--color-text-inverse);
+  }
+
+  /* ===== 告警面板（hifi .alert）===== */
+  .af-alert {
+    border: 1px solid var(--color-border);
+    border-left: 5px solid var(--color-action-primary);
+    background: var(--color-bg-muted);
+    border-radius: 4px;
+    padding: 14px 20px;
+    margin-bottom: 20px;
+  }
+  .af-alert-warn {
+    border-left-color: var(--color-text-secondary);
+  }
+  .af-alert-t {
+    font-size: var(--fs-14);
+    font-weight: 700;
+    margin-bottom: 4px;
+    color: var(--color-text-primary);
+  }
+  .af-alert-b {
+    color: var(--color-text-primary);
+    font-size: var(--fs-14);
+  }
+
+  /* ===== 密钥展示（hifi .keycode / .ring）===== */
+  .af-keycode {
+    font-family: var(--font-mono);
+    font-size: var(--fs-24);
+    font-weight: 700;
+    letter-spacing: 3px;
+    color: var(--color-text-primary);
+  }
+
+  /* ===== 输入行（hifi 用 .btn 形态的只读输入）===== */
+  .af-input {
+    flex: 1;
+    text-align: left;
+    font-family: var(--font-mono);
+    font-weight: 400;
+    letter-spacing: 0.5px;
+    background: var(--color-bg-surface);
+    color: var(--color-text-secondary);
+    border: 1px solid var(--color-text-primary);
+    border-radius: 4px;
+    padding: 8px 16px;
+    font-size: var(--fs-14);
+  }
+}
