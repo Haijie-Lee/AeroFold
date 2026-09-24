@@ -66,10 +66,11 @@ const (
 
 // §3.7 出厂缺省中 relay 包未导出常量的部分（Hub 侧 relay.DefaultConfig 同值）。
 const (
-	defaultPoolCapKB    = 2048
-	defaultStallS       = 15
-	defaultWaitPeerS    = 120
-	defaultResumeGraceS = 60
+	defaultPoolCapKB      = 2048
+	defaultStallS         = 15
+	defaultWaitPeerS      = 120
+	defaultResumeGraceS   = 60
+	defaultGuestPairWaitS = 2
 )
 
 // hint_mbps 契约域（§3.1：缺省=不 clamp；越界 clamp 到界内）。
@@ -92,35 +93,37 @@ type connStats struct {
 // ---------- env 装配（§3.7 全表；缺省值=T3 DefaultConfig，G9） ----------
 
 type config struct {
-	addr          string
-	token         string
-	e4Paths       bool
-	ticketKey     []byte
-	shaperEnabled bool
-	r0Mbps        int64
-	rampKbps      int64
-	burstKB       int64
-	maxMbps       int64
-	poolCapKB     int64
-	stallS        int64
-	waitPeerS     int64
-	resumeGraceS  int64
-	metricsAddr   string
+	addr           string
+	token          string
+	e4Paths        bool
+	ticketKey      []byte
+	shaperEnabled  bool
+	r0Mbps         int64
+	rampKbps       int64
+	burstKB        int64
+	maxMbps        int64
+	poolCapKB      int64
+	stallS         int64
+	waitPeerS      int64
+	resumeGraceS   int64
+	guestPairWaitS int64 // 配对窗口秒数（M2RELAY_GUEST_PAIR_WAIT；≤0 回落 2，见 hubConfig）
+	metricsAddr    string
 }
 
 func defaultConfig() config {
 	return config{
-		addr:          ":8084",
-		shaperEnabled: true,
-		r0Mbps:        relay.DefaultR0Mbps,
-		rampKbps:      relay.DefaultRampKbpsPerS,
-		burstKB:       relay.DefaultBurstKB,
-		maxMbps:       relay.DefaultMaxMbps,
-		poolCapKB:     defaultPoolCapKB,
-		stallS:        defaultStallS,
-		waitPeerS:     defaultWaitPeerS,
-		resumeGraceS:  defaultResumeGraceS,
-		metricsAddr:   "127.0.0.1:9094",
+		addr:           ":8084",
+		shaperEnabled:  true,
+		r0Mbps:         relay.DefaultR0Mbps,
+		rampKbps:       relay.DefaultRampKbpsPerS,
+		burstKB:        relay.DefaultBurstKB,
+		maxMbps:        relay.DefaultMaxMbps,
+		poolCapKB:      defaultPoolCapKB,
+		stallS:         defaultStallS,
+		waitPeerS:      defaultWaitPeerS,
+		resumeGraceS:   defaultResumeGraceS,
+		guestPairWaitS: defaultGuestPairWaitS,
+		metricsAddr:    "127.0.0.1:9094",
 	}
 }
 
@@ -143,6 +146,7 @@ func loadConfig() config {
 	c.stallS = envInt64("M2RELAY_STALL_S", c.stallS)
 	c.waitPeerS = envInt64("M2RELAY_WAIT_PEER_S", c.waitPeerS)
 	c.resumeGraceS = envInt64("M2RELAY_RESUME_GRACE_S", c.resumeGraceS)
+	c.guestPairWaitS = envInt64("M2RELAY_GUEST_PAIR_WAIT", c.guestPairWaitS)
 	if v, ok := os.LookupEnv("M2RELAY_METRICS_ADDR"); ok {
 		c.metricsAddr = v
 	}
@@ -181,6 +185,12 @@ func (c config) hubConfig(m relay.Metrics) relay.Config {
 	hc.WaitPeer = clampSec(c.waitPeerS)
 	hc.ResumeGrace = clampSec(c.resumeGraceS)
 	hc.Stall = clampSec(c.stallS)
+	// 配对窗口不走 clampSec：≤0 回落 2s 而非下限 1s——与 NewHub 归一逻辑同口径
+	// （1s 窗口会放大 join! 双腿毫秒级到站抖动下的 guest-first 误拒；≤0 时保留
+	// DefaultConfig 的 2s 即回落语义，无需显式赋值）
+	if c.guestPairWaitS > 0 {
+		hc.GuestPairWait = time.Duration(c.guestPairWaitS) * time.Second
+	}
 	if c.poolCapKB < 1 {
 		// 0/负池容：首条消息后所有 push 永久背压 → 会话必然 stall 4001（配置事故放大器）
 		c.poolCapKB = defaultPoolCapKB

@@ -126,7 +126,7 @@ claims 全集（逐字）：
 ```
 host attach ──→ 创建会话 → WAIT_PEER(≤ M2RELAY_WAIT_PEER_S，超时→host 关 4006，会话 GC)
              ──guest attach──→ RELAYED（双向管道+CREDIT 起灌+shaper 生效+客户端此时开始 E2E 握手）
-guest 对未知/GC 后的 sid attach ──→ 关 4003（host 先到才建会话）
+guest attach 查表落空 ──→ 停靠配对窗口（M2RELAY_GUEST_PAIR_WAIT，默认 2s）等 host 同 sid 建会信号；过窗仍无会话 ──→ 关 4003 [MODIFIED 2026-09-24——真并发双腿 join! 下 guest-first 查表竞态，P0 cdc0dcf]
 同 role 对非 TOMBSTONE 会话重复 attach ──→ 关 4005（R2-RB12）
 任一腿【非正常】断（网络断/保活判死/协议关）──→ 对端关 4002 PEER_GONE；会话进 TOMBSTONE(M2RELAY_RESUME_GRACE_S)
              ──双腿在 grace 内各凭原票 re-attach（计 max_attach）──→ 重新 RELAYED（新 E2E 握手）
@@ -179,7 +179,7 @@ client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触
 
 ### C.7 env 总表（§3.7）
 
-`M2RELAY_ADDR`(:8084)、`M2RELAY_TOKEN`(E4 门控)、`M2RELAY_E4_PATHS`(false)、`M2RELAY_TICKET_KEY`(空→/pair 503 文本 `ticket key not configured`)、`M2RELAY_SHAPER_ENABLED`(true)、`M2RELAY_SHAPER_R0_MBPS`(6)、`M2RELAY_SHAPER_BURST_KB`(4096)、`M2RELAY_SHAPER_RAMP_KBPS_PER_S`(1000)、`M2RELAY_SHAPER_MAX_MBPS`(0)、`M2RELAY_POOL_CAP_KB`(2048)、`M2RELAY_STALL_S`(15)、`M2RELAY_WAIT_PEER_S`(120)、`M2RELAY_RESUME_GRACE_S`(60)、`M2RELAY_METRICS_ADDR`(127.0.0.1:9094，空=禁；**容器态 compose 覆盖为 0.0.0.0:9094**——容器内绑 lo 端口映射不可达，R1-RA9/B7)。
+`M2RELAY_ADDR`(:8084)、`M2RELAY_TOKEN`(E4 门控)、`M2RELAY_E4_PATHS`(false)、`M2RELAY_TICKET_KEY`(空→/pair 503 文本 `ticket key not configured`)、`M2RELAY_SHAPER_ENABLED`(true)、`M2RELAY_SHAPER_R0_MBPS`(6)、`M2RELAY_SHAPER_BURST_KB`(4096)、`M2RELAY_SHAPER_RAMP_KBPS_PER_S`(1000)、`M2RELAY_SHAPER_MAX_MBPS`(0)、`M2RELAY_POOL_CAP_KB`(2048)、`M2RELAY_STALL_S`(15)、`M2RELAY_WAIT_PEER_S`(120)、`M2RELAY_RESUME_GRACE_S`(60)、`M2RELAY_GUEST_PAIR_WAIT`(2)[MODIFIED 2026-09-24]、`M2RELAY_METRICS_ADDR`(127.0.0.1:9094，空=禁；**容器态 compose 覆盖为 0.0.0.0:9094**——容器内绑 lo 端口映射不可达，R1-RA9/B7)。
 
 | Go 实现点 | Rust 实现点 | 向量标识 |
 |---|---|---|

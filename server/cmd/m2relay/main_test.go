@@ -262,6 +262,7 @@ func TestLoadConfigEnv(t *testing.T) {
 	t.Setenv("M2RELAY_E4_PATHS", "true")
 	t.Setenv("M2RELAY_SHAPER_R0_MBPS", "12")
 	t.Setenv("M2RELAY_STALL_S", "notanumber") // 解析失败回落缺省并告警
+	t.Setenv("M2RELAY_GUEST_PAIR_WAIT", "7")  // 配对窗口 env 覆盖（G9）
 	c := loadConfig()
 	if c.metricsAddr != "" {
 		t.Fatalf("empty M2RELAY_METRICS_ADDR must stay empty (disable), got %q", c.metricsAddr)
@@ -271,5 +272,20 @@ func TestLoadConfigEnv(t *testing.T) {
 	}
 	if c.stallS != defaultStallS {
 		t.Fatalf("bad int env must fall back to default %d, got %d", defaultStallS, c.stallS)
+	}
+	if c.guestPairWaitS != 7 {
+		t.Fatalf("env override M2RELAY_GUEST_PAIR_WAIT not applied: %+v", c)
+	}
+	// 坏值两路回落：非整数 → envInt64 缺省；≤0 整数 → hubConfig 归一 2s（NewHub 同口径）
+	t.Setenv("M2RELAY_GUEST_PAIR_WAIT", "notanumber")
+	if c = loadConfig(); c.guestPairWaitS != defaultGuestPairWaitS {
+		t.Fatalf("bad int env must fall back to default %d, got %d", defaultGuestPairWaitS, c.guestPairWaitS)
+	}
+	t.Setenv("M2RELAY_GUEST_PAIR_WAIT", "0")
+	if c = loadConfig(); c.guestPairWaitS != 0 {
+		t.Fatalf("<=0 int env must pass through raw for hub-level normalization, got %d", c.guestPairWaitS)
+	}
+	if hc := c.hubConfig(nil); hc.GuestPairWait != 2*time.Second {
+		t.Fatalf("guestPairWaitS<=0 must normalize to 2s in hubConfig (NewHub parity), got %v", hc.GuestPairWait)
 	}
 }
