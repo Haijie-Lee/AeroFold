@@ -350,7 +350,7 @@ func (a *app) handler() http.Handler {
 	up := time.Now()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/m2relay/healthz", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"status":"ok","version":"%s","uptime_s":%d}`, version, int(time.Since(up).Seconds()))
+		_ = fmt.Fprintf(w, `{"status":"ok","version":"%s","uptime_s":%d}`, version, int(time.Since(up).Seconds()))
 	})
 
 	// E4 门控（§3.1）：E4_PATHS=true 且 token 非空才注册——「否则 404」即未注册本身

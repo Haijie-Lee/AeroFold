@@ -113,12 +113,12 @@ func nonBindingType2() []byte {
 // 且经 MappedAddress 期望值逐字节比对——源端口取客户端真实随机端口）。
 func TestServeRespondsToSource(t *testing.T) {
 	conn, stop, done := startServe(t, nil, nil)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen udp: %v", err)
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
 	writeReq(t, cli, conn.LocalAddr(), bindingReq(0x77))
 	resp := tryRead(t, cli, 2*time.Second)
@@ -140,12 +140,12 @@ func TestServeRespondsToSource(t *testing.T) {
 // 计数断言用前后差值（包级单例跨用例累计，差值口径免串扰）。
 func TestServeCounterSplit(t *testing.T) {
 	conn, stop, done := startServe(t, nil, nil)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen udp: %v", err)
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
 	snap := map[string]float64{"respond": stunCounter(t, "respond"), "drop": stunCounter(t, "drop"), "malformed": stunCounter(t, "malformed")}
 
@@ -180,12 +180,12 @@ func TestServeCounterSplit(t *testing.T) {
 func TestServeRateLimitCountsAsDrop(t *testing.T) {
 	limiter := NewRateLimiter(1, 1, nil) // 真实时钟：紧邻两包间回流不足一枚
 	conn, stop, done := startServe(t, nil, limiter)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen udp: %v", err)
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
 	snapRespond, snapDrop := stunCounter(t, "respond"), stunCounter(t, "drop")
 
@@ -210,7 +210,7 @@ func TestServeRateLimitCountsAsDrop(t *testing.T) {
 // readIdlePoll 后退出（T5 优雅停机时序上界的机器钉子）。
 func TestServeStopWithoutTraffic(t *testing.T) {
 	conn, stop, done := startServe(t, nil, nil)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	awaitStop(t, stop, done)
 }
 

@@ -284,7 +284,7 @@ func TestPairDuplicateRoleAttach4005HandlerReturns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("duplicate-role dial: %v", err)
 	}
-	defer ws.CloseNow()
+	defer func() { _ = ws.CloseNow() }()
 
 	for {
 		_, _, err = ws.Read(ctx)
