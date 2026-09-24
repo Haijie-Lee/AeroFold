@@ -1,56 +1,142 @@
-/* 设置屏骨架：静态三主题陈列（切换逻辑留 U-UI-03），行为接线留后续单元 */
+import StatusDot from "../components/ui/StatusDot";
+import Button from "../components/ui/Button";
+
+/* 设置屏：hifi.html 发送端 #sub-settings 满配展示态 1:1 重建（纯静态，无逻辑） */
 export function SettingsScreen() {
   return (
     <section>
-      <h1 className="text-xl font-bold" style={{ fontFamily: "var(--font-display)" }}>
-        设置
-      </h1>
+      <div className="af-page-title">设置 · 发送端</div>
+      <div className="af-page-desc">服务器接入、镜像备份缓存与传输参数。路径类配置保存后生效，传输类参数对下一次会话生效。</div>
 
-      <fieldset className="af-card mt-6 max-w-xl">
-        <legend className="px-2 font-bold">外观主题</legend>
-        <div className="flex flex-col gap-2">
-          <label className="flex items-center gap-2">
-            <input type="radio" name="theme" defaultChecked />
-            NHS Blue (light)
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" name="theme" />
-            Dark Clinical
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" name="theme" />
-            High Contrast
-          </label>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px" }}>
+        <div className="af-card" style={{ marginBottom: 0 }}>
+          <div className="af-card-h">
+            <span className="af-card-t">服务器连接</span>
+          </div>
+          <div className="af-card-b">
+            <dl className="af-kv">
+              <dt>服务端地址</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>relay.example.cn : 443</dd>
+              <dt>连通性探测</dt>
+              <dd className="inline-flex items-center gap-2">
+                <StatusDot state="online" />
+                延迟 28 ms · 服务端版本 v0.5.0
+              </dd>
+              <dt>备用地址</dt>
+              <dd>已配置 1 个（主地址失败自动切换）</dd>
+              <dt>自签证书</dt>
+              <dd>未启用 · 启用后走 TOFU 首次信任 + 指纹校验</dd>
+            </dl>
+            <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
+              <Button variant="default" size="sm">测试连接</Button>
+              <Button variant="default" size="sm">导入 / 导出配置</Button>
+            </div>
+          </div>
         </div>
-      </fieldset>
 
-      <div className="af-card mt-6 max-w-xl">
-        <h2 className="font-bold">镜像备份缓存</h2>
-        <p className="af-muted mt-2">
-          会话期间缓存已传分片的镜像副本；空间不足时暂停新会话并提示，不自动降级为无缓存续传
-        </p>
-        <p className="mt-2">
-          路径：<span className="af-panel inline-block">client-mirror-cache/</span>
-        </p>
+        <div className="af-card" style={{ marginBottom: 0 }}>
+          <div className="af-card-h">
+            <span className="af-card-t">镜像备份缓存文件夹</span>
+            <span className="af-tag">发送端本地 · 新增</span>
+          </div>
+          <div className="af-card-b">
+            <div style={{ display: "flex", gap: "10px", alignItems: "center", marginBottom: "16px" }}>
+              <input
+                className="af-input"
+                style={{ fontSize: "var(--fs-12)" }}
+                value="D:\AeroFold\mirror-cache"
+                readOnly
+              />
+              <Button variant="default" size="sm">浏览…</Button>
+            </div>
+            <dl className="af-kv" style={{ gridTemplateColumns: "120px 1fr" }}>
+              <dt>用途</dt>
+              <dd style={{ fontSize: "var(--fs-13)" }}>会话期间缓存已传分片镜像——原文件被移动 / 修改后仍可续传补发</dd>
+              <dt>清理策略</dt>
+              <dd style={{ fontSize: "var(--fs-13)" }}>会话 completed / failed / abandoned 后自动清理</dd>
+              <dt>当前占用</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>38.2 GB · 2 个进行中会话</dd>
+              <dt>磁盘余量</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>412 GB 可用</dd>
+            </dl>
+            <div className="af-annot" style={{ marginTop: "14px" }}>
+              空间不足时暂停新会话并提示，<b>不自动降级为无缓存续传</b>。
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="af-card mt-6 max-w-xl">
-        <label className="flex items-center gap-2 font-semibold">
-          <input type="checkbox" defaultChecked />
-          临时密钥自动刷新
-        </label>
-        <p className="af-muted mt-2">TTL 600s · 提前 120s 轮换 · 宽限 120s</p>
-      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px", marginTop: "24px" }}>
+        <div className="af-card" style={{ marginBottom: 0 }}>
+          <div className="af-card-h">
+            <span className="af-card-t">传输参数</span>
+          </div>
+          <div className="af-card-b">
+            <dl className="af-kv" style={{ gridTemplateColumns: "160px 1fr" }}>
+              <dt>单次文件数上限</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>9 个（可配置）</dd>
+              <dt>分片大小</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>8 MiB（1–32 MiB）</dd>
+              <dt>单文件并发分片</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>4</dd>
+              <dt>并行文件数</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>2</dd>
+              <dt>失败重试</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>5 次 · 指数退避 1s→16s</dd>
+              <dt>完整性校验</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>BLAKE3 + CRC32C</dd>
+              <dt>重名文件策略</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>自动重命名（覆盖 / 询问）</dd>
+            </dl>
+          </div>
+        </div>
 
-      <div className="af-card mt-6 max-w-xl">
-        <label htmlFor="settings-server" className="block font-semibold">
-          服务器地址
-        </label>
-        <input
-          id="settings-server"
-          placeholder="wss://…"
-          className="mt-2 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] px-3 py-2"
-        />
+        <div className="af-card" style={{ marginBottom: 0 }}>
+          <div className="af-card-h">
+            <span className="af-card-t">连接与路径</span>
+          </div>
+          <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+            <table className="af-tbl">
+              <thead>
+                <tr>
+                  <th>选项</th>
+                  <th>当前值</th>
+                  <th style={{ width: "64px" }}>开关</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>严格直连模式</td>
+                  <td style={{ fontSize: "var(--fs-13)" }}>禁止中继兜底，直连失败明确报错</td>
+                  <td><span className="af-switch"><i></i></span></td>
+                </tr>
+                <tr>
+                  <td>IPv6 机会性路径</td>
+                  <td className="af-num">探测超时 200 ms · 不可达即静默跳过</td>
+                  <td><span className="af-switch af-switch-on"><i></i></span></td>
+                </tr>
+                <tr>
+                  <td>UDP 端口轮换</td>
+                  <td className="af-num">周期 45 s（抗 QoS 限速）</td>
+                  <td><span className="af-switch af-switch-on"><i></i></span></td>
+                </tr>
+                <tr>
+                  <td>控制帧冗余双发</td>
+                  <td style={{ fontSize: "var(--fs-13)" }}>低流量高关键性信令多路径双发；数据分片永不双发</td>
+                  <td><span className="af-switch af-switch-on"><i></i></span></td>
+                </tr>
+                <tr>
+                  <td>回切（Failback）</td>
+                  <td className="af-num">每 120 s 重探 · ≥ 中继 1.2× 才切回</td>
+                  <td><span className="af-switch af-switch-on"><i></i></span></td>
+                </tr>
+              </tbody>
+            </table>
+            <div className="af-annot">
+              保活双阈值：探测 15 s / 判死 30 s（RFC 7675）；建链总预算 10 s。
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   );
