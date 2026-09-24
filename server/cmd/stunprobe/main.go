@@ -271,7 +271,7 @@ func runClassify(host string, ports []string, timeout time.Duration, out io.Writ
 		&net.UDPAddr{IP: ip.IP, Port: aPort}, // 第 2 口=备口
 		timeout)
 	natType, reason := classifyVerdict(res.mapping, res.filtering, res.allocation, res.filterSource)
-	fmt.Fprint(out, renderClassify(natType, res, reason))
+	_, _ = fmt.Fprint(out, renderClassify(natType, res, reason))
 	return decideExit(scenarioClassify, len(ports), nil, true)
 }
 
