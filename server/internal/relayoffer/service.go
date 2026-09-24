@@ -82,9 +82,9 @@ func AssembleURLs(origin string, stunPorts []string) URLs {
 // Service 是 minter 本体。派生无状态（同输入同输出 sid/fp），重铸只漂移
 // jti/exp；零值 Service 未配置（Key 空），由 main 构造期注入真实件。
 type Service struct {
-	Key  []byte        // M2RELAY_TICKET_KEY 原始字节（HS256 签名 key，非 hex 解码口径）
-	TTL  time.Duration // 票有效期（默认 3600s，env AEROFOLD_RELAY_TICKET_TTL_S）
-	URLs URLs          // relay_urls/stun_servers 唯一来源（AssembleURLs 产出）
+	Key  []byte           // M2RELAY_TICKET_KEY 原始字节（HS256 签名 key，非 hex 解码口径）
+	TTL  time.Duration    // 票有效期（默认 3600s，env AEROFOLD_RELAY_TICKET_TTL_S）
+	URLs URLs             // relay_urls/stun_servers 唯一来源（AssembleURLs 产出）
 	Now  func() time.Time // nil → time.Now（测试注 fake clock；调用点兜底，stunobs RateLimiter 同判例）
 }
 

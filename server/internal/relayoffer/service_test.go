@@ -30,7 +30,7 @@ var (
 // fakeClock 手动推进的确定性时钟（Now 注入点专用；不推进 = 固定时钟）。
 type fakeClock struct{ cur time.Time }
 
-func (c *fakeClock) Now() time.Time     { return c.cur }
+func (c *fakeClock) Now() time.Time          { return c.cur }
 func (c *fakeClock) Advance(d time.Duration) { c.cur = c.cur.Add(d) }
 
 // newTestService 返回金样同参服务（sample key + sslip origin + TTL 1h），
