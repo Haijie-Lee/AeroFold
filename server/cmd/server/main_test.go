@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/stunobs"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // TestEnvOr 既有 helper 的回归锚：未设/空串走 fallback，非空透传。
@@ -252,5 +253,208 @@ func TestStartSTUNAllPortsFail(t *testing.T) {
 	defer close(stop)
 	if conns := startSTUN(logger, []string{taken, taken}, stop); len(conns) != 0 {
 		t.Fatalf("全口失败应返回空列表, got %d conn", len(conns))
+	}
+}
+
+// stunCounter 读 aerofold_stun_requests_total{result} 当前值；懒注册未触达无
+// 样本 → 0。obs 计数器为 obs 包非导出单例，cmd/server 侧经
+// prometheus.DefaultGatherer 差值口径读值——stunobs/handler_test.go 同判例
+// 同实现（跨包测试文件不可引用，按同思路落本包）。
+func stunCounter(t *testing.T, result string) float64 {
+	t.Helper()
+	fams, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, f := range fams {
+		if f.GetName() != "aerofold_stun_requests_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "result" && l.GetValue() == result {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// counterDelta 轮询 result 桶相对 snap 的增量至 want（wait 上界后返回实际值）：
+// ServeAlt 的计数在 WriteTo 之后执行，客户端收到包与计数落地间存在调度窗——
+// 「收到响应即断言计数」会偶发读到旧值（T2 实证），轮询至既定增量出现消除
+// 该 flake。
+func counterDelta(t *testing.T, result string, snap, want float64, wait time.Duration) float64 {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		if got := stunCounter(t, result) - snap; got == want {
+			return got
+		} else if time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// readOne 收一个回包（3s 上界——readIdlePoll=500ms 的充裕倍数），返回报文与
+// 响应源地址。
+func readOne(t *testing.T, conn net.PacketConn) ([]byte, net.Addr) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("deadline: %v", err)
+	}
+	buf := make([]byte, 1500)
+	n, from, err := conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	return buf[:n], from
+}
+
+// loopbackTarget 装配面按 plan 逐字绑 ":"+port（通配），UDP 客户端写通配地址
+// 非法，须以具体回环地址为对端（既有用例同口径）。
+func loopbackTarget(port int) *net.UDPAddr {
+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+}
+
+// TestStartSTUNDegradedBinding 退化装配零回归锚（U-M2-04 T3 ①）：单口配置走
+// Serve 薄包装（内部 ServeAlt alt=nil，h==nil 兜底 ProcessRequestDiscovery），
+// 普通 Binding 仍得 XOR-MAPPED 回包且计数归 respond（respond_alt 不动——单口
+// 语义下结构上不存在备口回包路径）。与既有 TestStartSTUNServesBinding 的差异
+// 在计数断言：钉死退化路径迁移到 discovery 委托后普通桶归属不变。
+func TestStartSTUNDegradedBinding(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	port := freeUDPPort(t)
+
+	stop := make(chan struct{})
+	defer func() { close(stop) }()
+	conns := startSTUN(logger, []string{fmt.Sprintf("%d", port)}, stop)
+	if len(conns) != 1 {
+		t.Fatalf("STUN 口未打开: %d", len(conns))
+	}
+	defer func() { _ = conns[0].Close() }()
+
+	client, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("client bind: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	snapRespond, snapRespondAlt := stunCounter(t, "respond"), stunCounter(t, "respond_alt")
+	var txn [12]byte
+	if _, err := client.WriteTo(stunobs.BuildBindingRequest(txn), loopbackTarget(conns[0].LocalAddr().(*net.UDPAddr).Port)); err != nil {
+		t.Fatalf("write binding: %v", err)
+	}
+	resp, _ := readOne(t, client)
+	if binary.BigEndian.Uint16(resp[0:2]) != 0x0101 {
+		t.Fatalf("响应类型 = %x, want 0101", resp[0:2])
+	}
+	ip, mappedPort, ok := stunobs.ParseXORMappedAddress(resp, txn)
+	laddr := client.LocalAddr().(*net.UDPAddr)
+	if !ok || mappedPort != laddr.Port || !ip.Equal(laddr.IP) {
+		t.Fatalf("mapped = %s:%d ok=%v, want %s:%d", ip, mappedPort, ok, laddr.IP, laddr.Port)
+	}
+	// 计数在 WriteTo 之后：respond 轮询等落地；respond_alt 结构上恒 0 无调度窗
+	if got := counterDelta(t, "respond", snapRespond, 1, 2*time.Second); got != 1 {
+		t.Fatalf("respond 增量 = %v, want 1（退化路径普通桶归属漂移）", got)
+	}
+	if got := stunCounter(t, "respond_alt") - snapRespondAlt; got != 0 {
+		t.Fatalf("respond_alt 增量 = %v, want 0", got)
+	}
+}
+
+// TestStartSTUNDegradedChangePort 单口退化 fallback 闸端到端（U-M2-04 T3 ②，
+// R1-B1）：CHANGE-PORT 请求得同口响应——响应源端口 = 主口本身（禁 drop：探针
+// 据此判 server_unsupported 而非超时误判 nat3），计数归 respond 非 respond_alt。
+func TestStartSTUNDegradedChangePort(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	port := freeUDPPort(t)
+
+	stop := make(chan struct{})
+	defer func() { close(stop) }()
+	conns := startSTUN(logger, []string{fmt.Sprintf("%d", port)}, stop)
+	if len(conns) != 1 {
+		t.Fatalf("STUN 口未打开: %d", len(conns))
+	}
+	defer func() { _ = conns[0].Close() }()
+	mainPort := conns[0].LocalAddr().(*net.UDPAddr).Port
+
+	client, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("client bind: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	snapRespond, snapRespondAlt := stunCounter(t, "respond"), stunCounter(t, "respond_alt")
+	var txn [12]byte
+	if _, err := client.WriteTo(stunobs.BuildChangePortRequest(txn), loopbackTarget(mainPort)); err != nil {
+		t.Fatalf("write change-port: %v", err)
+	}
+	resp, from := readOne(t, client)
+	if got := from.(*net.UDPAddr).Port; got != mainPort {
+		t.Fatalf("响应源端口 = %d, want 主口 %d（同口回落失效）", got, mainPort)
+	}
+	if binary.BigEndian.Uint16(resp[0:2]) != 0x0101 {
+		t.Fatalf("响应类型 = %x, want 0101", resp[0:2])
+	}
+	if got := counterDelta(t, "respond", snapRespond, 1, 2*time.Second); got != 1 {
+		t.Fatalf("respond 增量 = %v, want 1（fallback 闸计数归属漂移）", got)
+	}
+	if got := stunCounter(t, "respond_alt") - snapRespondAlt; got != 0 {
+		t.Fatalf("respond_alt 增量 = %v, want 0", got)
+	}
+}
+
+// TestStartSTUNAltPair 双口交叉互指真装配集成锚（U-M2-04 T3 ③）：恰 2 口时
+// startSTUN 起双向 ServeAlt——发往主口的 CHANGE-PORT 请求经兄弟口 socket 回
+// 源（响应源端口 = 备口），计数归 respond_alt（respond 不动）。这是 T2 单元
+// 互指之外的装配面实锚：装配序（先集齐后启动）与 h=ProcessRequestDiscovery
+// 直传全在环回链上自证。
+func TestStartSTUNAltPair(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	p1 := freeUDPPort(t)
+	p2 := freeUDPPort(t)
+	for p2 == p1 { // freeUDPPort 释放后重取，极小概率撞同口——双口须互异
+		p2 = freeUDPPort(t)
+	}
+
+	stop := make(chan struct{})
+	defer func() { close(stop) }()
+	conns := startSTUN(logger, []string{fmt.Sprintf("%d", p1), fmt.Sprintf("%d", p2)}, stop)
+	if len(conns) != 2 {
+		t.Fatalf("双口应全开, got %d", len(conns))
+	}
+	defer func() {
+		_ = conns[0].Close()
+		_ = conns[1].Close()
+	}()
+	mainPort := conns[0].LocalAddr().(*net.UDPAddr).Port
+	altPort := conns[1].LocalAddr().(*net.UDPAddr).Port
+
+	client, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("client bind: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	snapRespond, snapRespondAlt := stunCounter(t, "respond"), stunCounter(t, "respond_alt")
+	var txn [12]byte
+	if _, err := client.WriteTo(stunobs.BuildChangePortRequest(txn), loopbackTarget(mainPort)); err != nil {
+		t.Fatalf("write change-port: %v", err)
+	}
+	resp, from := readOne(t, client)
+	if got := from.(*net.UDPAddr).Port; got != altPort {
+		t.Fatalf("响应源端口 = %d, want 兄弟口 %d（交叉互指未装配）", got, altPort)
+	}
+	if binary.BigEndian.Uint16(resp[0:2]) != 0x0101 {
+		t.Fatalf("响应类型 = %x, want 0101", resp[0:2])
+	}
+	if got := counterDelta(t, "respond_alt", snapRespondAlt, 1, 2*time.Second); got != 1 {
+		t.Fatalf("respond_alt 增量 = %v, want 1（真装配应走备口桶）", got)
+	}
+	if got := stunCounter(t, "respond") - snapRespond; got != 0 {
+		t.Fatalf("respond 增量 = %v, want 0", got)
 	}
 }
