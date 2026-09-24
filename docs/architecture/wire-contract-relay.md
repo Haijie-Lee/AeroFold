@@ -207,6 +207,8 @@ client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触
 
 `SessionOffer` 字段清单：sid、host_ticket、guest_ticket、E2E keying 引用（预留）、rate_hint。U-M2-03 = 唯一 minter；本单元 verify-only + dev CLI。
 
+> [MODIFIED 2026-09-24] U-M2-03 minter 产出物 = **票对**（同 sid host+guest 双票）；投递载荷 = **单角色裁剪**（最小授权——载荷只含本角色 role/ticket，信令面出站形态冻结于 C.12 `connect.session_offer`）。sid = hex(HMAC-SHA256(key, "sid:"+session_id) 前 16 字节)（32 小写 hex）；mint 时服务端日志一行 session_id↔sid 映射（`sid=%.8s` 口径，无票值）。**relay_urls/stun_servers 唯一来源 = env `AEROFOLD_PUBLIC_ORIGIN`**（Host 头兜底废除——现实入口 :8080 明文直发，Host 头必产坏值）。
+
 | Go 实现点 | Rust 实现点 | 向量标识 |
 |---|---|---|
 | T5 /pair（hint clamp 值经 rate_hint 交 U-M2-03 下发；策略学习归 U-M2-06） | 无（U-M2-03 消费面） | 无 |
@@ -220,4 +222,38 @@ client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触
 - Go 实现点：T3 leg 写泵（切块规划 ≥16B / 尾块滞留合并 / 流结束 flush 例外——R2-RB10 两边界用例）。
 - Rust 实现点：T7 发送块 64KiB 定长、尾块不足原样发（客户端消息 ≥16B 恒成立——G5 客户端侧；尾 flush 例外属流结束侧）；空闲看门狗「数据」只计 >8B 非 CREDIT 消息（R2-RB13）。
 - 向量标识：credit-v1-zero（8B 判别正值基线）、credit-truncated-7b（非 8B 长度判别拒绝面）、credit-wrong-version（版本字节判别拒绝面）。
+
+### C.12 信令面消息注册表与 STUN 观测口径（U-M2-03 T0 追加；唯一真源 = docs/plans/2026-09-24-u-m2-03-rendezvous-plan.md §3.2/§3.3/§3.5）
+
+#### 入站注册表（client→server，WS 信封 `{"type":...,"payload":...}`）
+
+| type | payload 形态 | 处理语义 | 限流 | 错误面 |
+|---|---|---|---|---|
+| `connect.candidates` | `{"session_id":"<uuid>","candidates":[...],"ipv6_enabled"?}`——**WS 专用外层结构 `wsCandidatesRequest`**（`SessionID string json:"session_id"` + 内嵌既有 `candidatesReportRequest` 的 Candidates/IPv6Enabled 字段）；注意既有 REST body `candidatesReportRequest` 不含 session_id（REST 会话 id 来自 URL param），两形态并存 | 与 REST `POST /api/v1/sessions/{id}/candidates` **完全一致**（同一核心函数单源：24 上限、type+ip+port 去重、AC-26 幽灵过滤、状态机门槛、对端推送） | 每连接手写令牌桶，默认 **20 msg/s，桶容量 = 速率**（`AEROFOLD_WS_INBOUND_RATE`；连发第 21 条触发 slow） | 坏帧（解析失败/校验失败/状态门槛拒绝）**静默 warn + 计数不断链**，不回错误帧 |
+| `device.online` | 既有内联语义 | 保留原样（G1 零回归） | 同桶 | 同上 |
+| （未注册 type） | 任意 | **忽略不断链**（ws.go §0 既有契约，零回归） | 同桶 | 静默计数，type label 记字面 `unknown`（不取原始字符串，防 label 基数爆炸） |
+
+#### 出站注册表（server→client）
+
+| type | 时机 | 消费方 |
+|---|---|---|
+| `connect.session_offer` | accept 成功后各推当事方一份（插入点 = `pair.accepted` 发出后；`M2RELAY_TICKET_KEY` 未配则跳过）；REST `GET /api/v1/sessions/{id}/relay-offer` 兜底拉取同形 | 当事双方（载荷各含本角色票，见下行角色裁剪） |
+
+`connect.session_offer` 载荷（八字段，逐字；出站事件与 REST 响应同形；金样 = `wire/vectors/session_offer.json`）：
+
+```json
+{"session_id":"<uuid>","sid":"<32hex>","role":"host|guest","ticket":"<JWT>","relay_urls":["wss://<host>/m2relay/pair"],"stun_servers":["<host>:3478","<host>:3479"],"expires_at":"<RFC3339>","rate_hint":0}
+```
+
+- `sid = hex(HMAC-SHA256(key, "sid:"+session_id) 前 16 字节)`（32 小写 hex）；`fp = hex(HMAC(key,"fp:"+session_id) 前 16 字节)`（只入票，不出现在本载荷）。
+- **角色裁剪（最小授权）**：minter 产出物 = 票对，投递载荷只含本角色 role/ticket。
+- **RoleMapping 冻结（单点常量 `relayoffer.RoleMapping`）**：`{"sender":"host","receiver":"guest"}`。
+- `relay_urls`/`stun_servers` **唯一来源 = `AEROFOLD_PUBLIC_ORIGIN`**（构造期注入；未配置 → 两数组为空，客户端回退已知配置；无 Host 头兜底，见 C.10 注记）。`rate_hint` 恒 0（U-M2-06 填充）。
+
+#### STUN 观测口径（server UDP 面）
+
+- **端口**：3478/3479 双端口（`AEROFOLD_STUN_PORTS`），观测目的 = **mapping 维**（同一源对不同目标端口，NAT 出口映射是否变化）。
+- **回包口径**：Binding Response（类型 0x0101）+ **XOR-MAPPED-ADDRESS（类型 0x0020）**单属性；X-Port = 端口 ⊕ cookie 高 16 位（0x2112）、X-Address(IPv4) = IP ⊕ cookie（0x2112A442）；事务 ID 原样回带；非 Binding 请求/畸形包**静默丢**（防放大：只回源）。
+- **filtering 维出清声明**：本部署单公网 IP，filtering 行为（地址/端口依赖过滤）无法从单 IP 出清判定——**U-M2-04 只吃 mapping 维 lite 口径**；filtering 维与双公网 IP 观测挂起（触发器 = U-M2-04 双端口不够定案）。
+- 限流：per-源 IP 令牌桶 `AEROFOLD_STUN_RATE`(10)/`AEROFOLD_STUN_BURST`(30)，超限静默丢并计数；金样向量 = `wire/vectors/stun_binding.json`（respond 两条的 response_hex 已 XOR 编码自证，消费侧逐条解码断言）。
 

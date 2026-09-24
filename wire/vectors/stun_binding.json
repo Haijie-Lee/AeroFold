@@ -1,0 +1,50 @@
+[
+  {
+    "name": "binding-ok-txn-a",
+    "request_hex": "000100002112a442a1a2a3a4a5a6a7a8a9aaabac",
+    "src_ip": "192.168.1.10",
+    "src_port": 54321,
+    "expect": "respond",
+    "response_hex": "0101000c2112a442a1a2a3a4a5a6a7a8a9aaabac002000080001f523e1baa548"
+  },
+  {
+    "name": "binding-ok-txn-b-diff-src",
+    "request_hex": "000100002112a442b7e0c1d2e3f40516273a4b5c",
+    "src_ip": "203.0.113.7",
+    "src_port": 34780,
+    "expect": "respond",
+    "response_hex": "0101000c2112a442b7e0c1d2e3f40516273a4b5c002000080001a6ceea12d545"
+  },
+  {
+    "name": "drop-short-packet-10b",
+    "request_hex": "000100002112a442a1a2",
+    "src_ip": "10.0.0.5",
+    "src_port": 40000,
+    "expect": "drop",
+    "response_hex": null
+  },
+  {
+    "name": "drop-bad-cookie",
+    "request_hex": "00010000deadbeef0102030405060708090a0b0c",
+    "src_ip": "10.0.0.6",
+    "src_port": 40001,
+    "expect": "drop",
+    "response_hex": null
+  },
+  {
+    "name": "drop-non-binding-type-0x0002",
+    "request_hex": "000200002112a442fedcba9876543210fedcba98",
+    "src_ip": "10.0.0.7",
+    "src_port": 40002,
+    "expect": "drop",
+    "response_hex": null
+  },
+  {
+    "name": "drop-truncated-attr",
+    "request_hex": "000100082112a44299887766554433221100ffee0020",
+    "src_ip": "10.0.0.8",
+    "src_port": 40003,
+    "expect": "drop",
+    "response_hex": null
+  }
+]
