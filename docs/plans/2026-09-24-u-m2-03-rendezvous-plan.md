@@ -193,3 +193,10 @@ Interfaces: Produces gate 证据。
 ## §8 交接
 
 引擎 = coding-forge。审查分席缺省（dispatch 派工）。喂 U-M2-04：STUN 双端口映射观测口径 + filtering 维出清（wire-contract C.12）；喂 U-M2-05：connect.session_offer 载荷（Rust 双吃挂序）+ relay_urls/stun_servers 字段 + session_offer.json 向量。
+
+## 执行期勘误（2026-09-25，gate 后回写；出处=evidence §6 与终审）
+
+- **V6 grep 判据**：`grep -rn 'sid=%s' server/ --include='*.go'`=0 字面恒不可达——非 _test.go 仍有 wsprobe/rendezvous.go:477 一处（实参 truncate8 已截断，非泄漏）；有效口径=「非 _test.go 仅此一处截断实参 + mint 日志 %.8s」。原式抄 U-M2-02 时丢 `--exclude='*_test.go'`。
+- **T6 步 0 fallback 命令两处**：`-w /ao` → `-w /ao/server`（容器内 /ao 无 go.mod，字面必败）；probe 运行需 `--network host`（127.0.0.1 在 bridge 网络下不可达）。
+- **T6 操作间隔**：wsprobe 任何重跑需与前次间隔 >60s（IP 维限流 20 次/60s，被拒也计数）。
+- **T3 语义张力存档**：G1「薄壳语义逐字不变」与 §4-T3「去重恰一次推送」在转发门槛上相容解=added>0（终审裁定）；残余口径（首轮推送丢失后重报不重推，GET /candidates 兜底）见 evidence §6 #7。
