@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import SessionCard from "../components/session/SessionCard";
 import { useSenderStore, useSessionStore } from "../state/store";
 import { ensureDevice, getPresence, pair, pairPrepare } from "../lib/api/rest";
 import { connectWS } from "../lib/api/ws";
@@ -258,6 +259,8 @@ export function SendScreen() {
               </div>
             </div>
           </div>
+
+          <SessionCard />
 
           <div className="af-card">
             <div className="af-card-h">
