@@ -4,6 +4,8 @@
 __pycache__/
 *.pyc
 poc/**/target/
+# 根 workspace 构建产物（U-M2-02 T6，R1-RA14）；poc 内层各行不受影响
+/target/
 .env
 tools/m2probe/m2probe.exe
 server/m2relay.exe

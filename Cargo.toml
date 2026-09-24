@@ -1,0 +1,13 @@
+# AeroFold Rust workspace（U-M2-02 T6 起）。
+# tools/ 不收编（V7）：relayprobe 自带空 [workspace] 守卫，cargo metadata 不得见 probe crate。
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+# 钉版唯一出处 = T0 实证记录（docs/architecture/wire-contract-relay.md 附录 A.1，litmus#7）。
+# T6 的 wire crate 不直接消费这四件，先在 workspace 层声明，T7 crate 侧按需 workspace = true 引用（litmus#8 形态）。
+[workspace.dependencies]
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+snow = "0.10.0"
+futures = "0.3.34"
+base64 = "0.23.1"

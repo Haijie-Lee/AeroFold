@@ -1,0 +1,15 @@
+[package]
+name = "aerofold-wire"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "AeroFold relay wire 契约 Rust 侧编解码：CREDIT 帧 + close code 注册表（U-M2-02 T6）"
+
+[dependencies]
+# 本 crate 运行时零依赖：编解码是纯字节操作，Go 侧同构实现也不引依赖（G2 对齐）
+
+[dev-dependencies]
+# 共享向量 wire/vectors/*.json 的解析（V1 向量双吃 Rust 侧）。
+# 版本自钉 = crates.io 当前最新 stable（2026-09-23 cargo search 实测 1.0.151）；
+# plan G2 只限 Go 侧，Rust 新增此依赖为任务书明示豁免项，仅入 dev-dependencies 不进运行时。
+serde_json = "1.0.151"
