@@ -51,7 +51,9 @@ var (
 	// 落地带 aerofold_ 前缀与既有业务 counter 同族）：type=注册表注册名（含
 	// device.online）|unknown（未注册/解帧失败一律记字面 unknown——不取原始
 	// 字符串，防攻击者构造 type 撑爆 label 基数，litmus C8 同源纪律）；
-	// result=ok（成功分发起）|bad（不可路由/载荷被拒）|slow（每连接令牌桶超限）。
+	// result=ok（成功消费：device.online 内联 / 注册闭包内容级成功）|bad（不可
+	// 路由/载荷被拒）|slow（每连接令牌桶超限）——每帧恰一次 result 自增（终审
+	// P1-1：分发面记可路由性，注册 type 的 ok/bad 归闭包）。
 	wsInbound = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "aerofold_ws_inbound_total",
 		Help: "WS 入站事件分发数（按 type=注册名|unknown 与 result=ok|bad|slow 分桶）",
@@ -127,7 +129,8 @@ func CountRelayOffer(result string) {
 }
 
 // CountWSInbound WS 入站分发计数（U-M2-03 §3.8；唯一调用点 = httpapi ws.go
-// 分发面与其注册闭包）：typ 只允许注册表闭集值（注册名 / device.online）或
+// 分发面与 candidates.go candidatesInboundHandler 注册闭包——每帧恰一处
+// result 自增）：typ 只允许注册表闭集值（注册名 / device.online）或
 // 字面 unknown——线上原始 type 字符串未经注册闸禁入 label（C8 纪律）；
 // result ∈ ok|bad|slow。
 func CountWSInbound(typ, result string) {

@@ -3,8 +3,9 @@ package httpapi
 // WS 入站分发单测（U-M2-03 T3，纯内存无 DB、无 build tag）：Inbound 注册表路由
 // 断言（命中/未注册/解帧失败/device.online 内联/桶超限）、每连接令牌桶（容量=
 // 速率、线性回流、出厂默认）、kind→契约码体五值逐值还原、入站外层结构解包与
-// 闭包坏载荷计数。真 PG/Redis 的端到端链路归 ws_inbound_integration_test.go
-//（integration tag；两文件同包编译，标识符命名互相避让）。
+// 闭包坏载荷计数、每帧恰一次 result 自增锁死（终审 P1-1）。真 PG/Redis 的
+// 端到端链路归 ws_inbound_integration_test.go（integration tag；两文件同包
+// 编译，标识符命名互相避让）。
 // 计数断言经 prometheus.DefaultGatherer 读默认 registry（obs 计数器为包级非导出
 // 单例，testutil 跨包不可达——candidates_integration_test /metrics 差值口径的
 // 无 HTTP 等价实现）。
@@ -21,6 +22,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
@@ -129,9 +131,10 @@ func TestInboundBucketDefaultRate(t *testing.T) {
 }
 
 // TestWSInboundDispatchRouting 注册表路由断言（T3 步骤②逐面）：命中 → 同步调
-// handler 且载荷原文透传 + ok 计数；未注册 type → 忽略不断链 + bad/unknown
-// （不取原始字符串）；解帧失败 → 同 bad/unknown；device.online → 内联 ok 不查表；
-// 桶超限 → slow 静默（handler 不调）；时钟回流后恢复 ok。
+// handler 且载荷原文透传（分发面零 ok 计数——记账权在闭包，终审 P1-1）；
+// 未注册 type → 忽略不断链 + bad/unknown（不取原始字符串）；解帧失败 → 同
+// bad/unknown；device.online → 内联 ok 不查表；桶超限 → slow 静默（handler
+// 不调）；时钟回流后恢复调用。
 func TestWSInboundDispatchRouting(t *testing.T) {
 	c := newDispatchClock()
 	deps := wsDeps{Clock: c, InboundRate: 2} // 小桶使 slow 段可达
@@ -149,7 +152,8 @@ func TestWSInboundDispatchRouting(t *testing.T) {
 	const payloadRaw = `{"session_id":"s-1","candidates":[]}`
 	frame := []byte(`{"type":"connect.candidates","payload":` + payloadRaw + `}`)
 
-	// ① 命中：handler 收 (deviceID, payload 原文) + ok/<注册名> 计数
+	// ① 命中：handler 收 (deviceID, payload 原文)；分发面零 ok 计数（stub 未计
+	// 则全链路 0——ok 归注册闭包，双击锁死见 CountedOnce 用例）
 	okBefore := inboundCounter(t, eventConnectCandidates, "ok")
 	wsDispatchInbound(ctx, deps, bucket, dev, frame)
 	if len(calls) != 1 || calls[0] != dev {
@@ -158,8 +162,8 @@ func TestWSInboundDispatchRouting(t *testing.T) {
 	if string(gotPayload) != payloadRaw {
 		t.Fatalf("handler payload = %s, want 原文 %s", gotPayload, payloadRaw)
 	}
-	if got := inboundCounter(t, eventConnectCandidates, "ok") - okBefore; got != 1 {
-		t.Fatalf("ok delta = %v, want 1", got)
+	if got := inboundCounter(t, eventConnectCandidates, "ok") - okBefore; got != 0 {
+		t.Fatalf("ok delta = %v, want 0（分发面不预记 ok——计数归注册闭包）", got)
 	}
 
 	// ② 未注册 type：handler 不调 + bad/unknown（§0 忽略不断链 + C8 label 纪律）
@@ -204,6 +208,50 @@ func TestWSInboundDispatchRouting(t *testing.T) {
 	wsDispatchInbound(ctx, deps, bucket, dev, frame)
 	if len(calls) != 2 {
 		t.Fatalf("handler calls = %d, want 2（回流后恢复）", len(calls))
+	}
+}
+
+// TestWSInboundRegisteredFrameCountedOncePerFrame 终审 P1-1 双击锁死用例：注册
+// handler 自身也计 result（复刻 candidatesInboundHandler 契约——内容级成功 →
+// ok、失败 → bad 二选一），分发面不得再记，每帧全链路恰一次自增。旧实现分发面
+// 预记 ok，本用例两断言在旧码下必红：成功帧 ok=2、坏内容帧 ok+bad 双标。
+func TestWSInboundRegisteredFrameCountedOncePerFrame(t *testing.T) {
+	c := newDispatchClock()
+	deps := wsDeps{Clock: c, InboundRate: 4}
+	deps.Inbound = map[string]InboundHandler{
+		eventConnectCandidates: func(_ context.Context, _ string, payload json.RawMessage) {
+			// 闭包侧记账契约的最小复刻：内容级结果决定 ok/bad，恰记其一
+			var body struct {
+				OK bool `json:"ok"`
+			}
+			if err := json.Unmarshal(payload, &body); err != nil || !body.OK {
+				obs.CountWSInbound(eventConnectCandidates, "bad")
+				return
+			}
+			obs.CountWSInbound(eventConnectCandidates, "ok")
+		},
+	}
+	bucket := newInboundBucket(deps.InboundRate, c)
+	dev := "dev-once-1"
+	ctx := context.Background()
+	frame := []byte(`{"type":"connect.candidates","payload":{"ok":true}}`)
+	badFrame := []byte(`{"type":"connect.candidates","payload":{"ok":false}}`)
+
+	// 成功帧：ok 恰 +1（闭包自计、分发面不叠加）
+	okBefore := inboundCounter(t, eventConnectCandidates, "ok")
+	wsDispatchInbound(ctx, deps, bucket, dev, frame)
+	if got := inboundCounter(t, eventConnectCandidates, "ok") - okBefore; got != 1 {
+		t.Fatalf("ok delta = %v, want 恰 1（旧双击实现此处为 2）", got)
+	}
+
+	// 坏内容帧：bad 恰 +1 且 ok 不动（禁 ok+bad 双标）
+	badBefore := inboundCounter(t, eventConnectCandidates, "bad")
+	wsDispatchInbound(ctx, deps, bucket, dev, badFrame)
+	if got := inboundCounter(t, eventConnectCandidates, "bad") - badBefore; got != 1 {
+		t.Fatalf("bad delta = %v, want 恰 1", got)
+	}
+	if got := inboundCounter(t, eventConnectCandidates, "ok") - okBefore; got != 1 {
+		t.Fatalf("ok delta = %v, want 仍 1（坏内容帧禁 ok+bad 双标）", got)
 	}
 }
 

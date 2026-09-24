@@ -281,6 +281,8 @@ func reportCandidates(ctx context.Context, d sessionDeps, deviceID, sessionID st
 // 注册点 = router.go ws 挂载段）。解 wsCandidatesRequest → reportCandidates
 // （与 REST 单源）；载荷解析失败与五值错误分类一律仅 warn + bad 计数，不回
 // 错误帧（G6 坏帧不断链——WS 面无 HTTP 信封可写，补报归客户端 Trickle 语义）。
+// 本闭包同时是该 type 帧唯一的 result 记账点（ok/bad 按内容级结果二选一；
+// 分发面不预记 ok——每帧恰一次自增，终审 P1-1）。
 func candidatesInboundHandler(d sessionDeps) InboundHandler {
 	return func(ctx context.Context, deviceID string, payload json.RawMessage) {
 		var req wsCandidatesRequest

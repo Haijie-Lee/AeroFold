@@ -250,8 +250,11 @@ func (b *inboundBucket) Allow() bool {
 // 信封解 type/payload → 查注册表（device.online 内联保留：Touch 已在读循环
 // 先行，此处只参与同桶限流与计数）→ 未注册/解帧失败 → 既有「忽略不断链」+
 // bad（label 记字面 unknown）→ 命中 → 每连接令牌桶 → 超限 slow 静默（不回
-// 错误帧）→ ok + 同步调 handler。候选内容级 ok/bad 细分由注册闭包自计
-// （candidatesInboundHandler）——分发面只裁「可路由性」。
+// 错误帧）→ 同步调 handler。
+// 计数口径（终审 P1-1）：每帧全链路恰一次 result 自增——分发面只记「可路由
+// 性」（bad/slow；device.online 内联无 handler，分发即成功记 ok），注册 type
+// 的 ok/bad 由注册闭包按内容级结果自计（candidatesInboundHandler）。分发面
+// 预记 ok 会与闭包叠加成每帧 +2，坏内容帧更落 ok+bad 双标。
 // label 纪律（C8）：进入计数的 type 恒为 unknown 字面或已过注册闸的注册名
 // （map 键闭集/device.online 常量），线上原始字符串到不了 label。
 func wsDispatchInbound(ctx context.Context, d wsDeps, inbound *inboundBucket, deviceID string, payload []byte) {
@@ -275,10 +278,13 @@ func wsDispatchInbound(ctx context.Context, d wsDeps, inbound *inboundBucket, de
 		obs.CountWSInbound(m.Type, "slow")
 		return
 	}
-	obs.CountWSInbound(m.Type, "ok")
 	if registered {
+		// ok/bad 由闭包按内容级结果自计（每帧恰一次 result 的闭包半边）
 		handler(ctx, deviceID, m.Payload)
+		return
 	}
+	// device.online 内联（无 handler）：分发即成功 → ok（唯一在分发面记 ok 的路径）
+	obs.CountWSInbound(m.Type, "ok")
 }
 
 // wsServe 鉴权成功后的连接生命周期：presence 上线 → Hub 注册 → 补发 → 上线推送 →
