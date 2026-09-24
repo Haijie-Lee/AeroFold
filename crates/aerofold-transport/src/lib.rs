@@ -16,7 +16,8 @@ pub use aerofold_wire::CloseCode;
 /// 连接选项（§3.9 逐字字段集）。
 #[derive(Debug, Clone)]
 pub struct ConnectOpts {
-    /// 目标 URL（`wss://host/m2relay/pair?ticket=<JWT>` 形态；票经 url query 携带）。
+    /// 目标 URL（基础端点，如 `wss://host/m2relay/pair`；ticket 由 connect 自动拼入
+    /// query——url 已含 `ticket=` 时不重复追加）。
     pub url: String,
     /// 能力票（JWT HS256；客户端只解 payload 不验签——R1-RA13）。
     pub ticket: String,

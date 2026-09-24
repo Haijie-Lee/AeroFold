@@ -72,11 +72,22 @@ pub(crate) async fn connect_relay(
     // ticket 形态先验（失败属 E2E 材料错 → Handshake，不发任何字节）
     let ticket = jwt::parse_ticket(&opts.ticket)?;
 
+    // T8 部署验证缺陷修复：服务端 /pair 硬性要求 query ticket（缺→400），而本函数此前
+    // 只把 ticket 消费作 E2E 材料、从不拼入升级 URL。ConnectOpts.url 语义自此钉死为
+    // 基础端点，ticket 由 connect 自动拼 query。幂等守卫：URL 已含 `ticket=` 不二次
+    // 追加（T7 既有调用方经 url_with_ticket 预拼的形态保持兼容）；JWT 为 base64url
+    // unpadded（URL-safe 字符集），无需百分号编码。
+    let url = if opts.url.contains("ticket=") {
+        opts.url.clone()
+    } else {
+        // 分隔符按是否已有 query 取 ?/&；无 query 的基础端点是生产形态
+        let sep = if opts.url.contains('?') { '&' } else { '?' };
+        format!("{}{}ticket={}", opts.url, sep, opts.ticket)
+    };
+
     // IntoClientRequest 保留完整 Uri（含 query 的 ticket）并按 authority 设 Host——
     // 因此 resolve 钉 IP 只改 TCP 对端，SNI/Host 仍为 url 域名
-    let request = opts
-        .url
-        .clone()
+    let request = url
         .into_client_request()
         .map_err(|e| TransportError::Upgrade(format!("url -> request: {e}")))?;
     let uri = request.uri();

@@ -494,3 +494,49 @@ async fn tls_provider_builds_client_config() {
         "rustls provider 缺失经错误面暴露: {err}"
     );
 }
+
+/// 用例 12（T8 部署验证发现，T7 回归第二处）：connect 必须把 ticket 自动拼入升级请求
+/// query——服务端 /pair 硬性要求 query ticket（缺→400），而 T7 全部用例经 url_with_ticket
+/// 预拼 URL，恒不走追加分支，故假阴性。腿 1：基础端点 URL（无 query）→ 升级 URI 含
+/// 恰一次 `ticket=`；腿 2：URL 已含 ticket= → 幂等守卫不二次追加。
+#[tokio::test]
+async fn connect_appends_ticket_query_idempotently() {
+    let ticket = fake_ticket("host");
+
+    // 腿 1：url=基础端点（生产形态）→ connect 追加 ?ticket=（分隔符取 ?，path 保留）
+    let relay = FakeRelay::start(vec![LegScript::default()]).await;
+    let opts = ConnectOpts {
+        url: format!("ws://127.0.0.1:{}/m2relay/pair", relay.port()),
+        ticket: ticket.clone(),
+        hint_mbps: None,
+        resolve: None,
+    };
+    let conn = connect_relay(&opts, &Params::default())
+        .await
+        .expect("基础端点 + ticket 字段必须能建立连接");
+    drop(conn);
+    let uris = relay.upgrade_uris();
+    assert_eq!(uris.len(), 1, "恰好一条升级请求: {uris:?}");
+    let uri = &uris[0];
+    assert!(
+        uri.contains("/m2relay/pair?ticket="),
+        "path+query 形态（? 分隔符）: {uri}"
+    );
+    assert_eq!(uri.matches("ticket=").count(), 1, "恰一次 ticket=: {uri}");
+    assert!(uri.ends_with(&ticket), "ticket 原文携带（URL-safe 免转义）: {uri}");
+
+    // 腿 2：URL 已含 ticket=（T7 既有调用形态）→ 幂等守卫不二次追加
+    let relay2 = FakeRelay::start(vec![LegScript::default()]).await;
+    let conn2 = connect_relay(&opts_for(&relay2, &ticket), &Params::default())
+        .await
+        .expect("预拼 URL 兼容形态必须能建立连接");
+    drop(conn2);
+    let uris2 = relay2.upgrade_uris();
+    assert_eq!(uris2.len(), 1, "恰好一条升级请求: {uris2:?}");
+    assert_eq!(
+        uris2[0].matches("ticket=").count(),
+        1,
+        "幂等守卫：不得二次追加: {}",
+        uris2[0]
+    );
+}

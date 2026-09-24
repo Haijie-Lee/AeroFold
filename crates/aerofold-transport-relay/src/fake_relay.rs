@@ -79,6 +79,8 @@ impl Default for LegScript {
 pub(crate) struct FakeRelay {
     port: u16,
     accept_task: JoinHandle<()>,
+    /// 各腿升级请求 URI（到达序）；T8 回归断言 connect 自动拼 ticket query 的捕获面
+    uris: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeRelay {
@@ -87,20 +89,33 @@ impl FakeRelay {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
         let port = listener.local_addr().expect("local addr").port();
         let scripts = Arc::new(Mutex::new(VecDeque::from(scripts)));
+        let uris = Arc::new(Mutex::new(Vec::new()));
+        let uris_task = Arc::clone(&uris);
         let accept_task = tokio::spawn(async move {
             loop {
                 let Ok((tcp, _)) = listener.accept().await else {
                     break;
                 };
                 let script = scripts.lock().unwrap().pop_front().unwrap_or_default();
-                tokio::spawn(run_leg(tcp, script));
+                let uris = uris_task.clone(); // 每腿一份句柄；外层副本留给 FakeRelay 结构体
+                tokio::spawn(run_leg(tcp, script, uris));
             }
         });
-        FakeRelay { port, accept_task }
+        FakeRelay {
+            port,
+            accept_task,
+            uris,
+        }
     }
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// 已捕获的升级请求 URI 快照（每腿一条；CaptureUri 在读入请求头时写槽，
+    /// 早于客户端 E2E 握手完成，connect 返回后读取无竞态）。
+    pub fn upgrade_uris(&self) -> Vec<String> {
+        self.uris.lock().unwrap().clone()
     }
 
     /// ws:// URL（query 携带 ticket；JWT = base64url unpadded，URL-safe 无需转义——litmus#5）
@@ -130,16 +145,18 @@ impl Callback for CaptureUri {
 
 type FakeWs = WebSocketStream<TcpStream>;
 
-async fn run_leg(tcp: TcpStream, script: LegScript) {
+async fn run_leg(tcp: TcpStream, script: LegScript, uris: Arc<Mutex<Vec<String>>>) {
     // 中继读上限同值（§3.1：/pair 腿单消息 ≤4MiB）
     let cfg = WebSocketConfig::default().max_message_size(Some(4 << 20));
     let uri_slot = Arc::new(Mutex::new(None));
     let ws = accept_hdr_async_with_config(tcp, CaptureUri(Arc::clone(&uri_slot)), Some(cfg)).await;
+    // URI 出槽即外泄（CaptureUri 在读入请求头时已写槽，升级失败场景也可见）
+    let uri = uri_slot.lock().unwrap().clone().unwrap_or_default();
+    uris.lock().unwrap().push(uri.clone());
     let mut ws: FakeWs = match ws {
         Ok(w) => w,
         Err(_) => return, // 客户端主动断等场景
     };
-    let uri = uri_slot.lock().unwrap().clone().unwrap_or_default();
     // 客户端 role ← query ticket（不验签同客户端口径）；对端角色 = 反面
     let client_role = uri
         .split("ticket=")
