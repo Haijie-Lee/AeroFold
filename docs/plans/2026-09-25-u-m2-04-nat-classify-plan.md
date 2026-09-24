@@ -187,5 +187,7 @@ litmus Phase 2 建议表编排者逐条裁定（采用/调整/弃用+理由）�
 
 （T0⑤ 同域登记表检查结果与收尾期勘误回写落点。）
 
+- 2026-09-25 T0⑤：docs/known-issues.md（19 条）与 docs/TODO.md（4 条）同域（diag/NAT）open 项检查——**无同域项**。相邻项 = TODO 2026-09-22「Idempotency-Key 机制三端点统补」（涉 /diag/checks 字面，属幂等机制实现域非 NAT 分类语义域，与 nat_type 增列无冲突），按其既有触发条件（M2 客户端联调或契约 REVISION 轮）另案处置，本单元不消化。
+
 ---
 *审查总结：R1 24 项（A14+B10，去重 17）→R2 14 项（A9+B5，去重 11）→R3 5 项（A3+B2）→闸口 5 项 P2（放行）→litmus 困惑 30 点；全部落修，User Challenge 0；技能消费裁定 8 任务+1 阶段级；收敛轮次 R3 过程收敛+闸口工件放行。审计全文=.caliber/review-logs/2026-09-25-u-m2-04-nat-classify-plan.md。NO UNRESOLVED。*
