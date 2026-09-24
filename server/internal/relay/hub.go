@@ -175,27 +175,34 @@ type Config struct {
 	PingEvery   time.Duration
 	PingWait    time.Duration
 	RecvDead    time.Duration
-	NewShaper   func(now time.Time) *Shaper // 每腿每 RELAYED 一个实例（env 参数由 T5 闭包注入）
-	Clock       clock
-	Metrics     Metrics
-	Logf        func(format string, args ...any)
+	// GuestPairWait guest-first attach 查表落空的配对窗口上界：窗口内等 host 同 sid 建会
+	// 信号（信号驱动，正常路径不付窗口），过窗仍无会话才按未知 sid 关 4003（§3.3
+	// steady-state 口径不变）。真并发双腿 join!（conformance attach×2）下 guest 腿先于
+	// host 建会到站是常态次序，窗口吸收该竞态；由 NewHub 归一（≤0 取默认）。
+	GuestPairWait time.Duration
+	NewShaper     func(now time.Time) *Shaper // 每腿每 RELAYED 一个实例（env 参数由 T5 闭包注入）
+	Clock         clock
+	Metrics       Metrics
+	Logf          func(format string, args ...any)
 }
 
 // DefaultConfig §3.7 出厂默认：WAIT_PEER=120s、GRACE=60s、STALL=15s、POOL_CAP=2MiB、
-// BURST=4MiB、保活 15s/10s/入站断流 30s 判死。
+// BURST=4MiB、保活 15s/10s/入站断流 30s 判死、配对窗口 2s（≫ join! 双腿到站毫秒级
+// 抖动，≪ 客户端 10s 握手超时——过窗 4003 不触雷）。
 func DefaultConfig(ticketKey []byte) Config {
 	return Config{
-		TicketKey:   ticketKey,
-		WaitPeer:    120 * time.Second,
-		ResumeGrace: 60 * time.Second,
-		Stall:       15 * time.Second,
-		PoolCap:     2048 * 1024,
-		Burst:       DefaultBurstKB * 1024,
-		PingEvery:   15 * time.Second,
-		PingWait:    10 * time.Second,
-		RecvDead:    30 * time.Second,
-		NewShaper:   DefaultShaper,
-		Clock:       realClock{},
+		TicketKey:     ticketKey,
+		WaitPeer:      120 * time.Second,
+		ResumeGrace:   60 * time.Second,
+		Stall:         15 * time.Second,
+		PoolCap:       2048 * 1024,
+		Burst:         DefaultBurstKB * 1024,
+		PingEvery:     15 * time.Second,
+		PingWait:      10 * time.Second,
+		RecvDead:      30 * time.Second,
+		GuestPairWait: 2 * time.Second,
+		NewShaper:     DefaultShaper,
+		Clock:         realClock{},
 	}
 }
 
@@ -205,9 +212,14 @@ type Hub struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
+	// pairWaits guest-first 落空停靠队列（配对窗口；Attach/newSession 均持 mu 读写）。
+	// 只做建会 wakeup 信号，不携带会话指针——唤醒方一律重查表取现状（信号与超时/GC
+	// 的竞争统一收敛在 waitSessionLocked 返回前的最终查表）。
+	pairWaits map[string][]chan struct{}
 }
 
-// NewHub 构造 Hub；nil Metrics/Clock/NewShaper 落出厂默认。
+// NewHub 构造 Hub；nil Metrics/Clock/NewShaper 落出厂默认；GuestPairWait ≤0 归一默认
+// （零值 Config 直连 NewHub 时窗口不消失——停靠永不超时比即时 4003 危险得多）。
 func NewHub(cfg Config) *Hub {
 	if cfg.Metrics == nil {
 		cfg.Metrics = noopMetrics{}
@@ -218,7 +230,10 @@ func NewHub(cfg Config) *Hub {
 	if cfg.NewShaper == nil {
 		cfg.NewShaper = DefaultShaper
 	}
-	return &Hub{cfg: cfg, sessions: make(map[string]*session)}
+	if cfg.GuestPairWait <= 0 {
+		cfg.GuestPairWait = 2 * time.Second
+	}
+	return &Hub{cfg: cfg, sessions: make(map[string]*session), pairWaits: make(map[string][]chan struct{})}
 }
 
 func (h *Hub) logf(format string, args ...any) {
@@ -278,13 +293,20 @@ func (h *Hub) Attach(token string, conn legConn) AttachResult {
 	s := h.sessions[claims.SID]
 	if s == nil {
 		if claims.Role != relayticket.RoleHost {
-			// guest-first / 进程重启后旧票（§3.3）：host 先到才建会话
-			h.mu.Unlock()
-			_ = conn.Close(CodeSessionExpired, ReasonSessionExpired)
-			h.logf("pair reject close=%s", ReasonSessionExpired)
-			return AttachResult{Done: closedDone}
+			// guest-first / 进程重启后旧票（§3.3）：host 先到才建会话。落空不即刻拒——
+			// 真并发双腿 join! 下 guest 腿先于 host 建会到站会误判「未知 sid」（2026-09-24
+			// ECS 生产回归：guest 4003 而会话滞留 WAIT_PEER）。停靠配对窗口等建会信号，
+			// 过窗仍无才按未知 sid 处置（用例 2/3 守门）。
+			s = h.waitSessionLocked(claims.SID)
+			if s == nil {
+				h.mu.Unlock()
+				_ = conn.Close(CodeSessionExpired, ReasonSessionExpired)
+				h.logf("pair reject close=%s", ReasonSessionExpired)
+				return AttachResult{Done: closedDone}
+			}
+		} else {
+			s = h.newSession(claims.SID)
 		}
-		s = h.newSession(claims.SID)
 	}
 	res, expire := h.attachLocked(s, claims, conn)
 	h.mu.Unlock()
@@ -418,9 +440,55 @@ func (h *Hub) newSession(sid string) *session {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &session{hub: h, sid: sid, ctx: ctx, cancel: cancel}
 	h.sessions[sid] = s
+	// 唤醒停靠中的 guest-first attach（配对窗口；要求持 h.mu，故 waiter 必在窗口内）。
+	// ch 缓冲 1 恒非阻塞：waiter 已被信号/超时唤醒并自摘后不在队列，投递不发生。
+	if ws, ok := h.pairWaits[sid]; ok {
+		delete(h.pairWaits, sid)
+		for _, ch := range ws {
+			ch <- struct{}{}
+		}
+	}
 	h.cfg.Metrics.SessionCreated()
 	h.cfg.Metrics.SessionActiveDelta(1)
 	return s
+}
+
+// waitSessionLocked guest-first 落空停靠：等 host 同 sid 建会信号（信号驱动，正常路径
+// μs 级醒来配对），窗口过仍无会话返回 nil（调用方按未知 sid 关 4003）。调用与返回均持
+// h.mu；停靠期间必须放锁——host 建会要拿同一把锁，持锁等信号即自锁死。定时器走注入
+// clock：测试推 fake clock 即确定性过窗，生产 realClock 实时上界。先建窗后挂牌：观察方
+// （用例 2/3 的 pairWaitCount 锚）见到 waiter 即定时器必已注册，Advance 不会早于建窗。
+// 信号与超时/GC 的竞争统一收敛于返回前最终查表（会话在则用，不在则 4003；stateGone
+// 等表内遗留态由 attachLocked 既有分支处置）。
+func (h *Hub) waitSessionLocked(sid string) *session {
+	h.mu.Unlock()
+	wt := h.cfg.Clock.NewTimer(h.cfg.GuestPairWait)
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	h.pairWaits[sid] = append(h.pairWaits[sid], ch)
+	// 挂牌与查表同临界区：建会信号恰落在上个放锁~挂牌间隙时这里直接看到会话，免付整窗
+	s := h.sessions[sid]
+	h.mu.Unlock()
+	if s == nil {
+		select {
+		case <-ch:
+		case <-wt.C():
+		}
+	}
+	wt.Stop()
+	h.mu.Lock()
+	if ls, ok := h.pairWaits[sid]; ok { // 自摘：含早退路径遗留 waiter（晚到信号落空无害）
+		for i, c := range ls {
+			if c == ch {
+				h.pairWaits[sid] = append(ls[:i], ls[i+1:]...)
+				break
+			}
+		}
+		if len(h.pairWaits[sid]) == 0 {
+			delete(h.pairWaits, sid)
+		}
+	}
+	return h.sessions[sid]
 }
 
 func (s *session) legOf(role string) *leg {

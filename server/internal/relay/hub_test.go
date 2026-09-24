@@ -50,6 +50,16 @@ func (c *fakeClock) NewTimer(d time.Duration) timer {
 	return ft
 }
 
+// timerCount 在注册定时器数（时序锚用）：腿定时器由 attach 期间 spawn 的保活
+// goroutine 注册——goroutine 起跑前 Advance 会建出「迟到的定时器」永不到期
+// （负载下假红：2026-09-24 全仓 sweep 实证，用例 13/14/15 同型）。推钟前先等
+// timerCount 就位，确定性替代 real-sleep。
+func (c *fakeClock) timerCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.timers)
+}
+
 // Advance 推进并触发全部到期 timer（一次性；周期节奏由消费方 Reset 重挂）。
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
@@ -365,6 +375,7 @@ type hubFixture struct {
 	clk *fakeClock
 	met *fakeMetrics
 	key []byte
+	cfg Config // mutate 后终值快照：配对窗口等参数断言经此取值，不抄字面量
 }
 
 func newHubFixture(mutate func(*Config)) *hubFixture {
@@ -377,6 +388,7 @@ func newHubFixture(mutate func(*Config)) *hubFixture {
 	if mutate != nil {
 		mutate(&cfg)
 	}
+	fx.cfg = cfg
 	fx.hub = NewHub(cfg)
 	return fx
 }
@@ -431,6 +443,15 @@ func (fx *hubFixture) sessionCount() int {
 	fx.hub.mu.Lock()
 	defer fx.hub.mu.Unlock()
 	return len(fx.hub.sessions)
+}
+
+// pairWaitCount 指定 sid 的 guest-first 配对窗口停靠 waiter 数。时序锚：Attach 落空后
+// 先停靠、后建窗定时器——推 fake clock 前必须等到计数就位，否则 Advance 早于定时器
+// 创建、窗口永不超时（确定性替代 real-sleep）。
+func (fx *hubFixture) pairWaitCount(sid string) int {
+	fx.hub.mu.Lock()
+	defer fx.hub.mu.Unlock()
+	return len(fx.hub.pairWaits[sid])
 }
 
 // schedWait waitFor/awaitClose 的实时上限——只容纳 goroutine 调度延迟：时序断言
@@ -511,11 +532,69 @@ func TestHubStateMachineHostFirstAndPairing(t *testing.T) {
 	}
 }
 
-// 用例 2：guest 对未知 sid attach → 4003（host 先到才建会话，§3.3）。
+// 用例 21（2026-09-24 ECS 生产回归钉）：真并发双腿 attach（客户端 conformance 以
+// tokio::join! 同时发起 host/guest 两腿）必须配对成功进 RELAYED。缺陷态：guest 腿查表
+// 先于 host 建会即 4003 误拒——是否命中取决于两 Attach 对 hub.mu 的获取次序，单测全部
+// 串行 attach 故从未覆盖（假阴性）；生产表现为 guest 4003 而会话滞留 WAIT_PEER 至超时。
+// 起跑屏障逼出最大竞争窗；多轮迭代覆盖两序。配对窗口机制见 Attach/waitSessionLocked。
+func TestHubConcurrentDualLegJoinPairing(t *testing.T) {
+	for round := 0; round < 8; round++ {
+		fx := newHubFixture(func(c *Config) { c.NewShaper = fastShaper })
+		sid := testSID(100 + round)
+		// 票先铸好：屏障后只做 Attach——与生产 join! 同构（两腿同时在途，次序不敏感）
+		hostTok := fx.ticket(t, sid, relayticket.RoleHost, 4)
+		guestTok := fx.ticket(t, sid, relayticket.RoleGuest, 4)
+		hc, gc := newFakeConn("host"), newFakeConn("guest")
+
+		barrier := make(chan struct{})
+		type outcome struct {
+			res  AttachResult
+			code websocket.StatusCode // 拒绝时的 close code
+		}
+		run := func(tok string, conn *fakeConn, out chan<- outcome) {
+			<-barrier
+			res := fx.hub.Attach(tok, conn)
+			o := outcome{res: res}
+			if !res.OK {
+				o.code = (<-conn.closeCh).code
+			}
+			out <- o
+		}
+		hostCh, guestCh := make(chan outcome, 1), make(chan outcome, 1)
+		go run(hostTok, hc, hostCh)
+		go run(guestTok, gc, guestCh)
+		close(barrier)
+		ho, go_ := <-hostCh, <-guestCh
+
+		if !ho.res.OK || !go_.res.OK {
+			t.Fatalf("round %d：并发双腿 attach 被拒 host ok=%v code=%d / guest ok=%v code=%d",
+				round, ho.res.OK, ho.code, go_.res.OK, go_.code)
+		}
+		s := fx.session(sid)
+		if s == nil {
+			t.Fatalf("round %d：配对成功但会话不在表", round)
+		}
+		s.mu.Lock()
+		st := s.state
+		s.mu.Unlock()
+		if st != stateRelayed {
+			t.Fatalf("round %d：双腿 attach 后 state=%v，应为 RELAYED", round, st)
+		}
+	}
+}
+
+// 用例 2：guest 对未知 sid attach → 4003（host 先到才建会话，§3.3）。guest 落空先进
+// 配对窗口停靠（用例 21 的机制面），推钟过窗钉住 steady-state 仍关 4003 且不建会话。
 func TestHubGuestFirstUnknownSID4003(t *testing.T) {
 	fx := newHubFixture(nil)
+	sid := testSID(2)
 	gc := newFakeConn("guest")
-	res := fx.hub.Attach(fx.ticket(t, testSID(2), relayticket.RoleGuest, 4), gc)
+	resCh := make(chan AttachResult, 1)
+	go func() { resCh <- fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), gc) }()
+	waitFor(t, schedWait, func() bool { return fx.pairWaitCount(sid) == 1 }) // 停靠就位再推钟
+	fx.clk.Advance(fx.cfg.GuestPairWait)                                     // 窗口过仍无 host 建会 → 4003
+
+	res := <-resCh
 	if res.OK {
 		t.Fatal("guest-first attach 不应成功")
 	}
@@ -528,7 +607,8 @@ func TestHubGuestFirstUnknownSID4003(t *testing.T) {
 	}
 }
 
-// 用例 3：重启语义——新 Hub（内存表清空）+ 旧票 → 4003（C3 代价口径）。
+// 用例 3：重启语义——新 Hub（内存表清空）+ 旧票 → 4003（C3 代价口径）。同用例 2：
+// 过配对窗口仍无 host 才落 4003（推 fx2 的钟；两 fixture 时钟独立，原会话不受扰）。
 func TestHubRestartSemanticsNewHubOldTicket4003(t *testing.T) {
 	fx := newHubFixture(nil)
 	sid := testSID(3)
@@ -537,7 +617,12 @@ func TestHubRestartSemanticsNewHubOldTicket4003(t *testing.T) {
 	// 同 key 新 Hub = 进程重启（内存表清空）
 	fx2 := newHubFixture(func(c *Config) { c.TicketKey = fx.key })
 	gc2 := newFakeConn("guest2")
-	res := fx2.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), gc2)
+	resCh := make(chan AttachResult, 1)
+	go func() { resCh <- fx2.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), gc2) }()
+	waitFor(t, schedWait, func() bool { return fx2.pairWaitCount(sid) == 1 })
+	fx2.clk.Advance(fx2.cfg.GuestPairWait)
+
+	res := <-resCh
 	if res.OK {
 		t.Fatal("重启后旧票 attach 不应成功")
 	}
@@ -822,6 +907,7 @@ func TestHubStallFiresBeforeKeepalive4001(t *testing.T) {
 	waitFor(t, schedWait, func() bool {
 		return fx.met.bytesFor("host", DirIngress) == 32*chunk
 	})
+	waitFor(t, schedWait, func() bool { return fx.clk.timerCount() == 2 }) // 双腿保活定时器就位再推钟
 
 	// 背压窗口推进 15s：stall（池滞留零排空 ≥15s）先于保活判死（30s 窗）触发
 	fx.clk.Advance(15 * time.Second)
@@ -848,6 +934,7 @@ func TestHubKeepaliveInboundSilence4008(t *testing.T) {
 	sid := testSID(14)
 	hc, gc := fx.pair(t, sid, 4)
 	hc.setPingErr(errors.New("no pong"))
+	waitFor(t, schedWait, func() bool { return fx.clk.timerCount() == 2 }) // 双腿保活定时器就位再推钟
 
 	fx.clk.Advance(15 * time.Second) // tick1：断流仅 15s < 30s——不判死
 	waitFor(t, schedWait, func() bool { return hc.pingCount() >= 1 })
@@ -875,6 +962,7 @@ func TestHubKeepaliveSpareWhenInboundFresh(t *testing.T) {
 	sid := testSID(15)
 	hc, gc := fx.pair(t, sid, 4)
 	hc.setPingErr(errors.New("no pong"))
+	waitFor(t, schedWait, func() bool { return fx.clk.timerCount() == 2 }) // 双腿保活定时器就位再推钟
 
 	for k := 1; k <= 4; k++ {
 		fx.clk.Advance(15 * time.Second)
@@ -988,7 +1076,7 @@ func TestHubG5ResidualFlushAtStreamEnd(t *testing.T) {
 // 用例 20（teardown×G5 保序，2026-09-24 阶段 5 V5 缺陷修复回归钉）：干净关时对端
 // 必须先收 10B 残余 Write、后收 Close(1000)——事件序错即红。旧实现 finalizeLegs
 // 直发 close 与写泵残余 flush 并发竞争同一 conn，Close 先落则 Write 失败、尾块丢失
-//（违反 G5 流结束 flush 例外的成立前提：对端先收全数据再收 close）。
+// （违反 G5 流结束 flush 例外的成立前提：对端先收全数据再收 close）。
 func TestHubG5TailFlushOrderedBeforeCloseFrame(t *testing.T) {
 	fx := newHubFixture(func(c *Config) { c.NewShaper = fastShaper })
 	sid := testSID(20)
