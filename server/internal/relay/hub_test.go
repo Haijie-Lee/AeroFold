@@ -413,6 +413,12 @@ func (fx *hubFixture) sessionCount() int {
 	return len(fx.hub.sessions)
 }
 
+// schedWait waitFor/awaitClose 的实时上限——只容纳 goroutine 调度延迟：时序断言
+// 全走 fake clock（事件要么发生要么不发生，确定性），上限放宽不弱化断言。
+// 出处：2026-09-24 阶段 5 V5 实证，全仓 12 包 go test -race 并行下调度延迟可超 2s
+// （用例 14 pingCount waitFor 2s 假红，隔离跑恒过），故自 2s 放宽至 10s。
+const schedWait = 10 * time.Second
+
 func awaitClose(t *testing.T, c *fakeConn, timeout time.Duration) fakeCloseRec {
 	t.Helper()
 	select {
@@ -493,7 +499,7 @@ func TestHubGuestFirstUnknownSID4003(t *testing.T) {
 	if res.OK {
 		t.Fatal("guest-first attach 不应成功")
 	}
-	rec := awaitClose(t, gc, 2*time.Second)
+	rec := awaitClose(t, gc, schedWait)
 	if rec.code != CodeSessionExpired {
 		t.Fatalf("close code=%d，应为 4003 SESSION_EXPIRED", rec.code)
 	}
@@ -515,7 +521,7 @@ func TestHubRestartSemanticsNewHubOldTicket4003(t *testing.T) {
 	if res.OK {
 		t.Fatal("重启后旧票 attach 不应成功")
 	}
-	if rec := awaitClose(t, gc2, 2*time.Second); rec.code != CodeSessionExpired {
+	if rec := awaitClose(t, gc2, schedWait); rec.code != CodeSessionExpired {
 		t.Fatalf("close code=%d，应为 4003", rec.code)
 	}
 	if hc.hasClose() || gc.hasClose() {
@@ -536,7 +542,7 @@ func TestHubDuplicateRoleAttach4005(t *testing.T) {
 	if res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleHost, 4), hc2); res.OK {
 		t.Fatal("WAIT_PEER 期 host 重复 attach 不应成功")
 	}
-	if rec := awaitClose(t, hc2, 2*time.Second); rec.code != CodeSlotConflict {
+	if rec := awaitClose(t, hc2, schedWait); rec.code != CodeSlotConflict {
 		t.Fatalf("close code=%d，应为 4005", rec.code)
 	}
 	// 原会话不受影响
@@ -548,7 +554,7 @@ func TestHubDuplicateRoleAttach4005(t *testing.T) {
 	if res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), gc2); res.OK {
 		t.Fatal("RELAYED 期 guest 重复 attach 不应成功")
 	}
-	if rec := awaitClose(t, gc2, 2*time.Second); rec.code != CodeSlotConflict {
+	if rec := awaitClose(t, gc2, schedWait); rec.code != CodeSlotConflict {
 		t.Fatalf("close code=%d，应为 4005", rec.code)
 	}
 }
@@ -561,11 +567,11 @@ func TestHubWaitPeerTimeout4006GC(t *testing.T) {
 	fx.attach(t, sid, relayticket.RoleHost, 4, hc)
 
 	fx.clk.Advance(fx.hub.cfg.WaitPeer)
-	rec := awaitClose(t, hc, 2*time.Second)
+	rec := awaitClose(t, hc, schedWait)
 	if rec.code != CodeWaitPeerTimeout {
 		t.Fatalf("close code=%d，应为 4006 WAIT_PEER_TIMEOUT", rec.code)
 	}
-	waitFor(t, 2*time.Second, func() bool { return fx.sessionCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
 	if a, c := fx.met.activeCount(), fx.met.createdCount(); a != 0 || c != 1 {
 		t.Fatalf("active=%d created=%d，应为 0/1", a, c)
 	}
@@ -581,11 +587,11 @@ func TestHubCleanClosePeer1000ImmediateGC(t *testing.T) {
 	hc, gc := fx.pair(t, sid, 4)
 
 	hc.closeFromPeer(websocket.StatusNormalClosure)
-	rec := awaitClose(t, gc, 2*time.Second)
+	rec := awaitClose(t, gc, schedWait)
 	if rec.code != websocket.StatusNormalClosure || rec.reason != ReasonCleanPeer {
 		t.Fatalf("对端 close=%+v，应为 1000/clean_peer", rec)
 	}
-	waitFor(t, 2*time.Second, func() bool { return fx.sessionCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
 	if got := fx.met.activeCount(); got != 0 {
 		t.Fatalf("active=%d，干净关即刻 GC 后应为 0", got)
 	}
@@ -602,10 +608,10 @@ func TestHubAbnormalDeathTombstone4002AndReattach(t *testing.T) {
 	hc, gc := fx.pair(t, sid, 4)
 
 	hc.injectErr(errors.New("boom: network reset"))
-	if rec := awaitClose(t, gc, 2*time.Second); rec.code != CodePeerGone {
+	if rec := awaitClose(t, gc, schedWait); rec.code != CodePeerGone {
 		t.Fatalf("对端 close code=%d，应为 4002 PEER_GONE", rec.code)
 	}
-	waitFor(t, 2*time.Second, func() bool { return fx.met.activeCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
 	if fx.sessionCount() != 1 {
 		t.Fatal("非正常断应进 TOMBSTONE（会话仍在表）")
 	}
@@ -635,7 +641,7 @@ func TestHubAbnormalDeathTombstone4002AndReattach(t *testing.T) {
 	}
 	// 新管道可用：host→guest 数据照常搬运
 	hc2.inject(bytes.Repeat([]byte{7}, 64))
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, schedWait, func() bool {
 		for _, w := range gc2.dataWrites() {
 			if len(w) == 64 {
 				return true
@@ -652,13 +658,13 @@ func TestHubGraceTimeoutGC(t *testing.T) {
 	hc, _ := fx.pair(t, sid, 4)
 
 	hc.injectErr(errors.New("boom"))
-	waitFor(t, 2*time.Second, func() bool { return fx.met.activeCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
 	if fx.sessionCount() != 1 {
 		t.Fatal("应先进 TOMBSTONE")
 	}
 
 	fx.clk.Advance(fx.hub.cfg.ResumeGrace)
-	waitFor(t, 2*time.Second, func() bool { return fx.sessionCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
 }
 
 // 用例 9：max_attach 耗尽 → 4005 且会话即刻 GC（§3.3「max_attach 耗尽 → GC」）。
@@ -668,16 +674,16 @@ func TestHubAttachExhausted4005ImmediateGC(t *testing.T) {
 	hc, gc := fx.pair(t, sid, 1) // max_attach=1：双腿初挂即用尽
 
 	hc.injectErr(errors.New("boom"))
-	waitFor(t, 2*time.Second, func() bool { return fx.met.activeCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
 
 	hc2 := newFakeConn("host2")
 	if res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleHost, 1), hc2); res.OK {
 		t.Fatal("max_attach 耗尽后 re-attach 不应成功")
 	}
-	if rec := awaitClose(t, hc2, 2*time.Second); rec.code != CodeSlotConflict {
+	if rec := awaitClose(t, hc2, schedWait); rec.code != CodeSlotConflict {
 		t.Fatalf("close code=%d，应为 4005 SLOT_CONFLICT", rec.code)
 	}
-	waitFor(t, 2*time.Second, func() bool { return fx.sessionCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
 	_ = gc
 }
 
@@ -713,7 +719,7 @@ func TestHubCreditExhaustedThenOverflow4000(t *testing.T) {
 	for i := 0; i < 32; i++ { // 32×64KiB = 2MiB = 首灌全额
 		hc.inject(bytes.Repeat([]byte{byte(i)}, chunk))
 	}
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, schedWait, func() bool {
 		var total int
 		for _, w := range gc.dataWrites() {
 			total += len(w)
@@ -722,13 +728,13 @@ func TestHubCreditExhaustedThenOverflow4000(t *testing.T) {
 	})
 
 	hc.inject([]byte{0xFF}) // 1 字节超发
-	if rec := awaitClose(t, hc, 2*time.Second); rec.code != CodeCreditOverflow {
+	if rec := awaitClose(t, hc, schedWait); rec.code != CodeCreditOverflow {
 		t.Fatalf("close code=%d，应为 4000 CREDIT_OVERFLOW", rec.code)
 	}
-	if rec := awaitClose(t, gc, 2*time.Second); rec.code != CodePeerGone {
+	if rec := awaitClose(t, gc, schedWait); rec.code != CodePeerGone {
 		t.Fatalf("对端 close code=%d，应为 4002", rec.code)
 	}
-	waitFor(t, 2*time.Second, func() bool { return fx.met.activeCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
 	if got := fx.met.overflowCount(); got != 1 {
 		t.Fatalf("credit_overflow=%d，应为 1", got)
 	}
@@ -793,23 +799,23 @@ func TestHubStallFiresBeforeKeepalive4001(t *testing.T) {
 	for i := 0; i < 32; i++ { // 首灌 2MiB 恰好用尽，无超发
 		hc.inject(bytes.Repeat([]byte{1}, chunk))
 	}
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, schedWait, func() bool {
 		return fx.met.bytesFor("host", DirIngress) == 32*chunk
 	})
 
 	// 背压窗口推进 15s：stall（池滞留零排空 ≥15s）先于保活判死（30s 窗）触发
 	fx.clk.Advance(15 * time.Second)
-	rec := awaitClose(t, hc, 2*time.Second)
+	rec := awaitClose(t, hc, schedWait)
 	if rec.code != CodeSlowConsumer {
 		t.Fatalf("违例腿 close code=%d，应为 4001 SLOW_CONSUMER（若为 4000/4008 即时序破）", rec.code)
 	}
-	if rec := awaitClose(t, gc, 2*time.Second); rec.code != CodeSlowConsumer {
+	if rec := awaitClose(t, gc, schedWait); rec.code != CodeSlowConsumer {
 		t.Fatalf("对端 close code=%d，应为 4001（双腿同关，§3.5）", rec.code)
 	}
 	if hc.hasClose() {
 		t.Fatal("host 出现第二枚 close（不应有 4008 误杀）")
 	}
-	waitFor(t, 2*time.Second, func() bool { return fx.met.activeCount() == 0 })
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
 	if fx.met.closesOf(ReasonSlowConsumer) != 1 {
 		t.Fatalf("close_total{SLOW_CONSUMER}=%d，应为 1", fx.met.closesOf(ReasonSlowConsumer))
 	}
@@ -824,17 +830,17 @@ func TestHubKeepaliveInboundSilence4008(t *testing.T) {
 	hc.setPingErr(errors.New("no pong"))
 
 	fx.clk.Advance(15 * time.Second) // tick1：断流仅 15s < 30s——不判死
-	waitFor(t, 2*time.Second, func() bool { return hc.pingCount() >= 1 })
+	waitFor(t, schedWait, func() bool { return hc.pingCount() >= 1 })
 	if hc.hasClose() {
 		t.Fatal("断流 15s 即杀=误杀（< recvDead 30s）")
 	}
 
 	fx.clk.Advance(15 * time.Second) // tick2：断流 30s ≥ 30s → 判死
-	rec := awaitClose(t, hc, 2*time.Second)
+	rec := awaitClose(t, hc, schedWait)
 	if rec.code != CodeKeepaliveTimeout {
 		t.Fatalf("close code=%d，应为 4008 KEEPALIVE_TIMEOUT", rec.code)
 	}
-	if rec := awaitClose(t, gc, 2*time.Second); rec.code != CodePeerGone {
+	if rec := awaitClose(t, gc, schedWait); rec.code != CodePeerGone {
 		t.Fatalf("对端 close code=%d，应为 4002", rec.code)
 	}
 	if got := fx.met.closesOf(ReasonKeepaliveTimeout); got != 1 {
@@ -853,9 +859,9 @@ func TestHubKeepaliveSpareWhenInboundFresh(t *testing.T) {
 	for k := 1; k <= 4; k++ {
 		fx.clk.Advance(15 * time.Second)
 		n := k
-		waitFor(t, 2*time.Second, func() bool { return hc.pingCount() >= n })
+		waitFor(t, schedWait, func() bool { return hc.pingCount() >= n })
 		hc.inject(bytes.Repeat([]byte{9}, 32)) // 入站活动刷新 lastIn
-		waitFor(t, 2*time.Second, func() bool {
+		waitFor(t, schedWait, func() bool {
 			total := 0
 			for _, w := range gc.dataWrites() {
 				total += len(w)
@@ -931,7 +937,7 @@ func TestHubG5TailMergeUnder16B(t *testing.T) {
 
 	hc.inject(bytes.Repeat([]byte{1}, 10)) // <16B：滞留
 	hc.inject(bytes.Repeat([]byte{2}, 100))
-	waitFor(t, 2*time.Second, func() bool { return len(gc.dataWrites()) == 1 })
+	waitFor(t, schedWait, func() bool { return len(gc.dataWrites()) == 1 })
 	writes := gc.dataWrites()
 	if len(writes[0]) != 110 {
 		t.Fatalf("合并消息 %dB，应为 110B（10+100 单条）", len(writes[0]))
@@ -946,10 +952,10 @@ func TestHubG5ResidualFlushAtStreamEnd(t *testing.T) {
 	hc, gc := fx.pair(t, sid, 4)
 
 	hc.inject(bytes.Repeat([]byte{5}, 10)) // <16B 滞留
-	waitFor(t, 2*time.Second, func() bool { return fx.met.bytesFor("host", DirIngress) == 10 })
+	waitFor(t, schedWait, func() bool { return fx.met.bytesFor("host", DirIngress) == 10 })
 	hc.closeFromPeer(websocket.StatusNormalClosure)
 
-	if rec := awaitClose(t, gc, 2*time.Second); rec.code != websocket.StatusNormalClosure {
+	if rec := awaitClose(t, gc, schedWait); rec.code != websocket.StatusNormalClosure {
 		t.Fatalf("对端 close code=%d，应为 1000", rec.code)
 	}
 	// close 已交换（finalizeLegs 等写泵落定后才发）⟹ 残余 flush 必已落定
