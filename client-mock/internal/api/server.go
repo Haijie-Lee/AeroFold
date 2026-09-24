@@ -26,6 +26,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/devices/register", s.handleRegister)
 	mux.HandleFunc("GET /api/v1/devices/me", s.handleMe)
 	mux.HandleFunc("GET /api/v1/devices/{id}/presence", s.handlePresence)
+	mux.HandleFunc("POST /api/v1/pair/prepare", s.handlePairPrepare)
+	mux.HandleFunc("POST /api/v1/pair", s.handlePair)
 	return s.auth(mux)
 }
 

@@ -15,12 +15,14 @@ import (
 	"github.com/Haijie-Lee/AeroFold/client-mock/internal/store"
 )
 
-// newTestServer — 每用例独立 store 的真 HTTP 服务器（后台 goroutine 由 Close 收敛）。
-func newTestServer(t *testing.T) *httptest.Server {
+// newTestServer — 每用例独立 store 的真 HTTP 服务器（后台 goroutine 由 Close 收敛）；
+// store 一并返回（如 T2-A2 的「/__mock 不可用前 store 直切在线态」）。
+func newTestServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
-	ts := httptest.NewServer(NewServer(store.New()).Handler())
+	st := store.New()
+	ts := httptest.NewServer(NewServer(st).Handler())
 	t.Cleanup(ts.Close)
-	return ts
+	return ts, st
 }
 
 // testDevice — 测试设备全套材料：Priv 供 WS 首帧签名（T4），Token 供 REST Bearer。
@@ -91,7 +93,7 @@ func authedReq(t *testing.T, method, url, token string, body []byte) *http.Respo
 // TestT1A3_RegisterAuthSmoke — register 200 三字段 → 无 token /me 401 → health 免鉴权 200 →
 // receiver presence 固定值（契约矩阵「设备/密钥 mock 值」行）。
 func TestT1A3_RegisterAuthSmoke(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 
 	// register：合法 ed25519 公钥 base64（测试内生成）
 	dev := registerDevice(t, ts.URL)
@@ -184,7 +186,7 @@ func TestT1A3_RegisterAuthSmoke(t *testing.T) {
 
 // TestRegisterDevSimplification — dev 简化：非法 base64 公钥注册也 200（T6 smoke 依赖此形态）。
 func TestRegisterDevSimplification(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 	body := []byte(`{"public_key":"dGVzdC1rZXk","platform":"windows","name":"smoke-sender"}`)
 	resp, err := http.Post(ts.URL+"/api/v1/devices/register", "application/json", bytes.NewReader(body))
 	if err != nil {

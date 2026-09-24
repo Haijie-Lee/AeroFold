@@ -83,6 +83,13 @@ func validationErr(w http.ResponseWriter, r *http.Request, fields ...string) {
 	writeErr(w, r, "VALIDATION_FAILED", map[string]any{"fields": fields})
 }
 
+// writeRaw — 原样写响应字节（幂等重放专用：缓存字节与首发字节同源，天然逐字节一致）。
+func writeRaw(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(body)
+}
+
 // writeJSON — 统一 JSON 出口：状态先行、Content-Type 显式；json.Marshal 对
 // map 键按字典序输出（编码确定 → T2 幂等缓存「逐字节重放」有稳定字节源）。
 func writeJSON(w http.ResponseWriter, status int, v any) {
