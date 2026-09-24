@@ -1,0 +1,94 @@
+// HTTP 装配层 — ServeMux 方法路由（Go 1.22+，方案选定记录：不引 chi）+ Bearer 鉴权中间件。
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Haijie-Lee/AeroFold/client-mock/internal/store"
+)
+
+// Server — 持 store 的路由装配体；测试经 Handler() 套 httptest 真服务器（禁 fake conn）。
+type Server struct {
+	st *store.Store
+}
+
+// NewServer — 装配入口。
+func NewServer(st *store.Store) *Server { return &Server{st: st} }
+
+// Handler — 注册全部路由并包鉴权；后续任务（T2 pair、T3 sessions、T4 ws/__mock）
+// 在此追加 HandleFunc 行。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/devices/register", s.handleRegister)
+	mux.HandleFunc("GET /api/v1/devices/me", s.handleMe)
+	mux.HandleFunc("GET /api/v1/devices/{id}/presence", s.handlePresence)
+	return s.auth(mux)
+}
+
+// handleHealth — 契约 §3.1；capabilities 取发送端消费子集（契约矩阵 T1 行）。
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":      "mock-1.0.0",
+		"time":         nowRFC3339(),
+		"capabilities": []string{"pair", "fixed_key", "temp_key"},
+	})
+}
+
+// authExempt — 鉴权豁免面（契约矩阵「鉴权豁免面」行）：health、register、ws（WS 鉴权走
+// 首帧 device.auth，T4）、/__mock/*（mock 控制面，dev 工具）。
+func authExempt(r *http.Request) bool {
+	if r.Method == http.MethodGet && r.URL.Path == "/api/v1/health" {
+		return true
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/devices/register" {
+		return true
+	}
+	if r.URL.Path == "/api/v1/ws" {
+		return true
+	}
+	return strings.HasPrefix(r.URL.Path, "/__mock/")
+}
+
+// auth — Bearer 中间件：豁免面放行；其余必须持注册 token，无效 → 401 DEVICE_AUTH_FAILED；
+// 命中设备挂入 context（handleMe 等取「本设备」的唯一来源）。
+func (s *Server) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if authExempt(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		dev := s.st.DeviceByToken(bearerToken(r))
+		if dev == nil {
+			writeErr(w, r, "DEVICE_AUTH_FAILED", nil)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), deviceCtxKey{}, dev)))
+	})
+}
+
+type deviceCtxKey struct{}
+
+// deviceFrom — 取鉴权中间件挂入的本设备。
+func deviceFrom(r *http.Request) *store.Device {
+	dev, _ := r.Context().Value(deviceCtxKey{}).(*store.Device)
+	return dev
+}
+
+// bearerToken — 解 `Authorization: Bearer <token>`；形态不符返回空串（必然查表失败 → 401）。
+func bearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(h, prefix) {
+		return ""
+	}
+	return strings.TrimPrefix(h, prefix)
+}
+
+// nowRFC3339 — 契约 §2.4 时间约定：RFC 3339 UTC（…Z）。
+func nowRFC3339() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
