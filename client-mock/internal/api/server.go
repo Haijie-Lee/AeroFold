@@ -28,6 +28,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/devices/{id}/presence", s.handlePresence)
 	mux.HandleFunc("POST /api/v1/pair/prepare", s.handlePairPrepare)
 	mux.HandleFunc("POST /api/v1/pair", s.handlePair)
+	mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleSessionGet)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/accept", s.handleSessionAccept)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/reject", s.handleSessionReject)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/candidates", s.handleSessionCandidatesPost)
+	mux.HandleFunc("GET /api/v1/sessions/{id}/candidates", s.handleSessionCandidatesGet)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/path", s.handleSessionPath)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/resume-state", s.handleSessionResumeState)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/files", s.handleSessionFiles)
 	return s.auth(mux)
 }
 

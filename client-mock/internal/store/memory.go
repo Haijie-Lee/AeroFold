@@ -8,9 +8,21 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"sync"
 	"time"
 )
+
+// ErrNotFound — MutateSession 目标会话不存在（api 层映射 404 SESSION_NOT_FOUND）。
+var ErrNotFound = errors.New("session not found")
+
+// Candidate — ICE 候选（契约 §3.6：type ∈ lan|ipv4_srflx|ipv6|relay，仅地址不含密钥材料）。
+type Candidate struct {
+	Type     string `json:"type"`
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+	Priority int    `json:"priority"`
+}
 
 // Device — 注册设备或预置接收端。PublicKey 为注册时提交公钥的解码字节
 // （base64 std/raw 双尝试；dev 简化：解码失败也收，存 nil，WS 验签时自然 4401）。
@@ -65,6 +77,8 @@ type Session struct {
 	TotalBytes  int64
 	PathType    string // lan|ipv6|udp_punch|tcp_punch|relay（/path 上报或场景驱动）
 	Reason      string // pair.rejected/connect.failed 等携带的 reason（场景用）
+	Candidates  []Candidate
+	ResumeState map[string]any // /resume-state 上报原样留存（云端转发发送端语义的 mock 占位）
 }
 
 // FileMeta — /sessions/{id}/files 声明的文件元数据。
@@ -187,17 +201,20 @@ func (s *Store) LatestSessionID() string {
 }
 
 // MutateSession — 会话唯一写点：fn 在持锁下原地改（T3 端点推进与 T4 场景 goroutine
-// 共用，防双路径直改字段产生竞态）。返回 false = 会话不存在。
-func (s *Store) MutateSession(id string, fn func(*Session)) bool {
+// 共用，防双路径直改字段产生竞态）。ErrNotFound = 会话不存在；fn 返回非 nil 时
+// UpdatedAt 不动（调用方用哨兵 error 表达 404/409 语义）。
+func (s *Store) MutateSession(id string, fn func(*Session) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[id]
 	if !ok {
-		return false
+		return ErrNotFound
 	}
-	fn(sess)
-	sess.UpdatedAt = time.Now()
-	return true
+	err := fn(sess)
+	if err == nil {
+		sess.UpdatedAt = time.Now()
+	}
+	return err
 }
 
 // GetIdem — 幂等命中查询；超 24h 视为未命中并惰性删除。
