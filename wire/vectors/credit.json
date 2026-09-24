@@ -1,0 +1,38 @@
+[
+  {
+    "name": "credit-v1-zero",
+    "hex": "0100000000000000",
+    "expect": "accept",
+    "note": "v1 零信用：ver=0x01 + u56(0) 大端 7 字节；decode_credit -> 0（0 值授予合法——授予泵下限 0，R2-RB13）"
+  },
+  {
+    "name": "credit-burst-4096kb",
+    "hex": "0100000000400000",
+    "expect": "accept",
+    "note": "BURST=4096KB=4194304=0x400000（shaper 桶容量，plan 3.6）"
+  },
+  {
+    "name": "credit-initial-2mib",
+    "hex": "0100000000200000",
+    "expect": "accept",
+    "note": "attach 进入 RELAYED 首灌 min(BURST,POOL_CAP)=min(4MiB,2MiB)=2MiB=2097152=0x200000（R2-RB3）"
+  },
+  {
+    "name": "credit-u56-max",
+    "hex": "01ffffffffffffff",
+    "expect": "accept",
+    "note": "u56 编码域上限 2^56-1=72057594037927935（编码上界，非授予节奏实际值）"
+  },
+  {
+    "name": "credit-wrong-version",
+    "hex": "0200000000400000",
+    "expect": "reject",
+    "note": "ver=0x02 非 1 → 拒绝（decode_credit Err：ver!=1）"
+  },
+  {
+    "name": "credit-truncated-7b",
+    "hex": "01000000004000",
+    "expect": "reject",
+    "note": "7 字节截断（非 8B）→ 拒绝（decode_credit Err：长度!=8；G5 帧区分判别面）"
+  }
+]

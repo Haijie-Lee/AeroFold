@@ -87,3 +87,136 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 - 六项结论全部由源码直接实证（`~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/` 下 0.30.0 三 crate 实读 + grep），无遗留疑点，**未跑最小探针**；最关键的 ④（读取消）由 `tokio-tungstenite/src/lib.rs:201-216` 的 `# Cancel safety` 文档块直接承诺。
 - Scratch crate `$TEMP/wsprobe-pin` 保留不删（T6 版本核对/litmus#8 回取钉版）。
 - 网络现实：crates.io 直连可用（`cargo fetch` 一步成功），未启用 rsproxy-sparse 镜像。
+
+---
+
+## 契约矩阵正文（U-M2-02 T1 追加；唯一真源 = docs/plans/2026-09-24-u-m2-02-relay-prod-plan.md §3.1–§3.10）
+
+> 标注约定：每行附 **Go 实现点 / Rust 实现点 / 向量标识**；向量标识 = `wire/vectors/*.json` 中 `name` 字段值（litmus#14），无共享向量的行记「无」。向量双吃（V1）：Go（T3/T5）与 Rust（T6）测试消费同一 `wire/vectors/*.json`。
+
+### C.1 端点与连接（§3.1）
+
+| 项 | 契约值（誊录） | Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|---|---|
+| 配对端点 | `GET /m2relay/pair?ticket=<JWT>[&hint_mbps=<1..1000>]`（WS 升级；hint 缺省=不 clamp；越界 clamp 到界内） | T5 main.go 路由注册 + T3 Hub.Attach（hint clamp [1,1000] 存而不用，经 §3.10 rate_hint 交 U-M2-03） | T7 transport-relay connect（wss；`resolve` 可钉 IP 直拨） | 无 |
+| 既有健康端点 | `/m2relay/healthz` 原样保留（不产 conn 日志） | T5 main.go 既有（不动） | 不涉及（服务器端点） | 无 |
+| E4 端点 | `/m2relay/{source,sink,echo}`：`M2RELAY_E4_PATHS=true` 且 token 非空才注册，行为逐字同 U-M2-01；否则 404 | T5 main.go 门控注册（G1：E4 路径永不整形） | 不涉及（服务器端点） | 无 |
+| WS 消息上限 | /pair 腿单消息 ≤4MiB：relay `SetReadLimit(4MiB)`；Rust 侧 tungstenite `max_message_size` 同值（T0 附录 A① 表定配置点） | T3 leg 读泵 `SetReadLimit(4<<20)` | T7 `WebSocketConfig.max_message_size(4<<20)`（附录 A①：超限不自动关，调用方处置） | 无 |
+| TLS | Caddy 终结（沿用，Caddyfile 不改——/pair 已被 `/m2relay*` 覆盖）；metrics 不经 Caddy | T5 compose.yaml（Caddyfile 不改） | T7 tokio-tungstenite + rustls（webpki-roots） | 无 |
+
+### C.2 Ticket claims（§3.2；JWT HS256；`server/internal/relayticket` 唯一定义点）
+
+claims 全集（逐字）：
+
+```json
+{ "v":1, "sid":"<32 hex>", "role":"host"|"guest", "fp":"<≤64 字节不透明指纹>",
+  "iat":<unix>, "exp":<unix>, "jti":"<随机>", "max_attach":<int> }
+```
+
+| 项 | 契约值（誊录） | Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|---|---|
+| Verify 范围 | **只做前四步**：alg==HS256 → 签名 → exp → sid/role 形态；第 5 步（该 sid attach 次数 < max_attach）是有状态检查，**由 Hub 承担**（失败→4005） | T2 `relayticket.Verify`（前四步）+ T3 Hub（第 5 步→4005） | 不验签（见下行 sid 提取） | 无（claims 形态边界测试在 T2 表驱动 ≥8 用例） |
+| 客户端 sid 来源 | base64url（**unpadded、URL-safe——JWT 标准编码，标准 base64 引擎解码必失败，litmus#5**）解 JWT payload（不验签，仅用于 E2E prologue——R1-RA13） | 无（中继不解析客户端 payload） | T7 base64 `URL_SAFE_NO_PAD` 引擎解 payload 取 sid | 无 |
+| dev CLI | `server/cmd/m2relay-ticket`：**缺省铸一对**（同 sid host+guest 两张，stdout 两行 `HOST_TICKET=...`/`GUEST_TICKET=...`）；`-role host`/`-role guest` 单行；`-sid <hex|auto>`、`-ttl 3600`、`-max-attach 16`；key 读 env | T2 cmd/m2relay-ticket | 无（测试票据经 CLI 产出入 env） | 无 |
+
+### C.3 会话生命周期（§3.3）
+
+状态机（逐字）：
+
+```
+host attach ──→ 创建会话 → WAIT_PEER(≤ M2RELAY_WAIT_PEER_S，超时→host 关 4006，会话 GC)
+             ──guest attach──→ RELAYED（双向管道+CREDIT 起灌+shaper 生效+客户端此时开始 E2E 握手）
+guest 对未知/GC 后的 sid attach ──→ 关 4003（host 先到才建会话）
+同 role 对非 TOMBSTONE 会话重复 attach ──→ 关 4005（R2-RB12）
+任一腿【非正常】断（网络断/保活判死/协议关）──→ 对端关 4002 PEER_GONE；会话进 TOMBSTONE(M2RELAY_RESUME_GRACE_S)
+             ──双腿在 grace 内各凭原票 re-attach（计 max_attach）──→ 重新 RELAYED（新 E2E 握手）
+任一腿【干净】关（WS close 1000/1001）──→ 对端也以 1000 关（metrics reason=clean_peer），会话**即刻 GC 不进 TOMBSTONE**（R2-RB8）
+grace 超时 / max_attach 耗尽 ──→ 会话 GC
+relay 进程重启 ──→ 内存表清空，全部 attach 得 4003（客户端回 U-M2-03 信令面重取票，C3 代价）
+```
+
+| 项 | 契约值（誊录） | Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|---|---|
+| attach 语义 | 一条 WS 腿 = 一次 attach | T3 Hub.Attach | T7 connect | 无 |
+| 活跃会话 gauge | `relay_sessions_active` 只计 WAIT_PEER+RELAYED 两态（R2-RB8） | T3/T5 | 不涉及 | 无 |
+| 客户侧重挂 | grace 内双腿各凭原票 re-attach（计 max_attach）；重启后 attach 得 4003 | T3 Hub.Reattach | T7 `reattach()` 助手 + 内置 45s 空闲看门狗（R1-RA16；「数据」只计 >8B 非 CREDIT 消息，R2-RB13） | 无 |
+
+### C.4 CREDIT 帧（§3.4；v1 冻结；唯一带内消息；方向仅 relay→client）
+
+| 项 | 契约值（誊录） | Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|---|---|
+| 帧格式 | WS BINARY 恰 8 字节：`[0x01][credit:u56 big-endian]`（credit = 本次**新增**可发送字节数，非累计） | T3 读泵识别 8B 帧 + 授予泵组帧 | T6 `CREDIT_FRAME_LEN=8`/`decode_credit`/`encode_credit` | credit-v1-zero、credit-wrong-version、credit-truncated-7b（格式判别面） |
+| 溢出 | 客户端累计发送超累计授予 → 中继关 **4000 CREDIT_OVERFLOW** | T3 记账→4000 | T7 发送前检查窗口、本地先拒防溢出 | 无 |
+| 首灌 | attach RELAYED 时双腿各首灌 **min(BURST, POOL_CAP)**（默认 min(4MiB,2MiB)=2MiB，恒 ≤ 池容——R1-RA4） | T3 Hub 进 RELAYED 起灌 | T7 连接后收到首 CREDIT 帧 | credit-initial-2mib（R2-RB3） |
+| 周期授予 | 此后每 1s 授予 **对端腿 shaper 的 rate(t)×1s**（下限 0；**不消耗 shaper 桶 token**——桶 token 只被「向该腿的写泵」消耗，R1-RA5）；每腿一个 Shaper 实例 | T3 `Hub.GrantTick()`（T5 只挂 1s ticker 调用——litmus#6） | T7 收 CREDIT 帧即 +（8B CREDIT 帧不重置看门狗，R2-RB13） | credit-burst-4096kb、credit-u56-max（编码域） |
+| 计量 | `relay_leg_bytes_total` 只计**数据字节**，CREDIT 帧不计（R1-RA12）；**E2E 握手消息与密文 tag 属管道数据，计入**（R2-RB1——计量断言为有界区间，V4） | T3 计数/T5 暴露 | T7 ConnStats 同口径（只计数据消息字节） | 无 |
+
+向量文件 `wire/vectors/credit.json`（schema `{"name","hex","expect":"accept|reject","note"}`）：4096KB 编码 hex `0100000000400000`；首灌 2MiB 编码 hex `0100000000200000`（R2-RB3）。
+
+### C.5 WS close code 注册表（§3.5；relay→client；向量 `wire/vectors/closecodes.json`，hex=u16 大端 2 字节）
+
+| code | 名 | 语义（誊录） | Go 实现点 | Rust 实现点 | 向量标识(hex) |
+|---|---|---|---|---|---|
+| 4000 | CREDIT_OVERFLOW | 客户端超信用发送 | T3 close code 常量 | T6 `CloseCode` 枚举 + u16 互转 + `hex()` | CREDIT_OVERFLOW(`0fa0`) |
+| 4001 | SLOW_CONSUMER | 会话池滞留且 ≥M2RELAY_STALL_S 零排空（双腿同关） | T3 stall 探测（**恒先于保活判死**） | 同上 | SLOW_CONSUMER(`0fa1`) |
+| 4002 | PEER_GONE | 对端腿断（含对端被 CGNAT 切） | T3 腿断广播 | 同上（映射 `TransportError::Closed`） | PEER_GONE(`0fa2`) |
+| 4003 | SESSION_EXPIRED | ticket exp 到期 / sid 未知或已 GC / 进程重启后重挂 | T3 Attach 检查 | 同上 | SESSION_EXPIRED(`0fa3`) |
+| 4004 | TICKET_INVALID | 验签/claims 失败 | T2 Verify 失败→T3 关 | 同上 | TICKET_INVALID(`0fa4`) |
+| 4005 | SLOT_CONFLICT | max_attach 耗尽（Hub 检查，见 C.2） | T3 attach 计数检查 | 同上 | SLOT_CONFLICT(`0fa5`) |
+| 4006 | WAIT_PEER_TIMEOUT | host 等待对端超时 | T3 wait-peer 定时器 | 同上 | WAIT_PEER_TIMEOUT(`0fa6`) |
+| 4007 | SERVER_SHUTDOWN | 优雅停机 | T5 SIGTERM/INT 向全部在途腿广播（EG-6：非死注册） | 同上 | SERVER_SHUTDOWN(`0fa7`) |
+| 4008 | KEEPALIVE_TIMEOUT | 腿保活判死（入站断流 ≥30s；R2-RB14） | T3 保活判死关 4008 | 同上 | KEEPALIVE_TIMEOUT(`0fa8`) |
+
+client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触发**——停读-保活冲突的时序解（R1）。
+
+### C.6 shaper（§3.6；写侧令牌桶，爬坡；**只绑 /pair 会话腿，每腿一个实例；E4 路径永不整形**）
+
+| 项 | 契约值（誊录） | Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|---|---|
+| 速率公式 | 速率(t) = min(MAX, R0 + RAMP×t) | T4 `Shaper{R0,Ramp,Burst,Max}`（字节域）+ `Take(n, now)`/`Wait(ctx, n)` | T7 fake relay 按 §3.6 复刻整形注入（爬坡用例，测试数据每腿 ≥4MiB） | 无 |
+| 令牌桶 | **桶容量 = BURST（4096KB）；初始水位 = R0 首秒额度（R0/8 = 750,000 字节），非满水位**；此后按速率(t) 注入、桶容量封顶。首秒总放行 ≈ 750,000 + 812,500 ≈ **1.56MB ≪ 9MB 切流线**（U-M2-01 实测 2026-09-24；R1-RA18）。BURST 只限制停顿后一次可补的量（抖动恢复） | T4 fake clock 断言：t=0 Take(4MB) ≤1_600_000、t=1.2s 累计 ≤1_740_000 | T7 首秒爬坡断言：每腿**接收** 0–1s ≤1_600_000（t=0=attach 进 RELAYED 时刻；仅 `--mib ≥8` 非空洞；发送方向不设此断言） | 无（数值界断言，非 JSON 向量） |
+| 参数 | R0=M2RELAY_SHAPER_R0_MBPS=6、RAMP=M2RELAY_SHAPER_RAMP_KBPS_PER_S=1000（**KBPS=千比特：1000 kbps/s = 125,000 B/s²——勿读成千字节（litmus#4）**）、MAX=M2RELAY_SHAPER_MAX_MBPS=0(不设限)、`M2RELAY_SHAPER_ENABLED` 默认 true；手写实现（G2，不引 x/time） | T4/T5 | 不涉及 | 无 |
+
+### C.7 env 总表（§3.7）
+
+`M2RELAY_ADDR`(:8084)、`M2RELAY_TOKEN`(E4 门控)、`M2RELAY_E4_PATHS`(false)、`M2RELAY_TICKET_KEY`(空→/pair 503 文本 `ticket key not configured`)、`M2RELAY_SHAPER_ENABLED`(true)、`M2RELAY_SHAPER_R0_MBPS`(6)、`M2RELAY_SHAPER_BURST_KB`(4096)、`M2RELAY_SHAPER_RAMP_KBPS_PER_S`(1000)、`M2RELAY_SHAPER_MAX_MBPS`(0)、`M2RELAY_POOL_CAP_KB`(2048)、`M2RELAY_STALL_S`(15)、`M2RELAY_WAIT_PEER_S`(120)、`M2RELAY_RESUME_GRACE_S`(60)、`M2RELAY_METRICS_ADDR`(127.0.0.1:9094，空=禁；**容器态 compose 覆盖为 0.0.0.0:9094**——容器内绑 lo 端口映射不可达，R1-RA9/B7)。
+
+| Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|
+| T5 main.go 装配（G9：全参数 env 可调、默认值出厂）+ compose.yaml 透传 | 无（客户端不读中继 env；仅 ConnectOpts.url/ticket/hint_mbps） | 无 |
+
+### C.8 指标（§3.8；Prometheus；禁 session_id 标签；字节计数只含数据帧，CREDIT 不计）
+
+`relay_sessions_active`(gauge，只计 WAIT_PEER+RELAYED)、`relay_sessions_created_total`、`relay_session_close_total{reason}`(reason∈C.5 名+`normal`+`clean_peer`)、`relay_leg_bytes_total{role,dir}`(dir∈ingress|egress；**{host,guest}×{ingress,egress} 四组合启动时预初始化为 0**——带标签 counter 首观测前无序列，R2-RB7)、`relay_shaper_wait_seconds_total`、`relay_credit_overflow_total`。
+
+| Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|
+| T5 metrics handler（独立 mux 监听 METRICS_ADDR；`prometheus/testutil` 验证；metrics 不经 Caddy） | T7 `ConnStats{bytes_in,bytes_out}`（客户端侧统计，非 Prometheus 面） | 无 |
+
+### C.9 Rust 侧类型与 E2E（§3.9；阶段 4 消费面）
+
+| 项 | 契约值（誊录） | Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|---|---|
+| workspace 布局 | 根 `Cargo.toml` workspace：`crates/aerofold-transport`、`crates/aerofold-transport-relay`（tokio-tungstenite + rustls 实现：credit 记账、snow Noise_XX、重挂助手、`conformance` example）、`crates/aerofold-wire`（CREDIT 编解码 + close code 表，**测试消费 `../../wire/vectors/*.json`**） | 无 | T6/T7 | aerofold-wire 消费 C.4/C.5 全部向量（向量计数两侧一致，V1） |
+| Transport 契约 | `trait Transport { async fn connect(opts: ConnectOpts) -> Result<Box<dyn TransportConn>, TransportError> }` 工厂面、`trait TransportConn: AsyncRead + AsyncWrite { fn stats(&self) -> ConnStats }`、`ConnectOpts{url, ticket, hint_mbps: Option<u16>, resolve: Option<IpAddr>}`、`TransportError{Upgrade|Handshake|Credit|Closed(CloseCode)|Io|Timeout}`、`ConnStats{bytes_in: u64, bytes_out: u64}`——R1-RA21。契约 = 「机密、认证的字节流」（AsyncRead+AsyncWrite），QUIC 未来实现同契约 | 无（中继零解析 DATA 帧，G3） | T6/T7 | 无 |
+| 客户端 sid 来源 | base64url（unpadded）解 JWT payload 取 sid（不验签，R1-RA13；litmus#5 同口径） | 无 | T7 | 无 |
+| **Noise_XX 角色契约** | **initiator=host、responder=guest（由 ticket role claim 推导）——跨端握手参数唯一真源在本行（exit-gate EG-4 补），T7 按此实现** | **端到端仅客户端实现，中继零解析无 Go 实现点** | T7 snow Noise_XX，role 由 ticket claims 推导 | 无 |
+| **prologue** | **prologue 的 sid_bytes = sid 32 字符 hex 的 ASCII 原文（不做 hex 解码为 16 字节——litmus#12 钉形）**；T7 组装口径 = `b"aerofold-relay-v1" + sid 的 32 字符 hex ASCII 原文`，握手超时 10s，失败 = `TransportError::Handshake` **硬失败不降级明文**（R5） | 无（同上） | T7 | 无 |
+
+### C.10 交接面（§3.10；喂 U-M2-03）
+
+`SessionOffer` 字段清单：sid、host_ticket、guest_ticket、E2E keying 引用（预留）、rate_hint。U-M2-03 = 唯一 minter；本单元 verify-only + dev CLI。
+
+| Go 实现点 | Rust 实现点 | 向量标识 |
+|---|---|---|
+| T5 /pair（hint clamp 值经 rate_hint 交 U-M2-03 下发；策略学习归 U-M2-06） | 无（U-M2-03 消费面） | 无 |
+
+### C.11 帧区分不变量（G5，单列）
+
+- **relay→client 方向，恰 8 字节的消息 ⇔ CREDIT；数据消息恒 ≥16 字节**（中继切块规划保证每块 ≥16B；尾块 <16B 滞留与后续字节合并）。
+- **唯一例外 = 流结束（对端关/EOF）时的残余尾块原样 flush**——此时对端读循环已退出，无误判窗口。
+- client→relay 方向无此约束（中继全读为数据）。
+- Go 实现点：T3 leg 写泵（切块规划 ≥16B / 尾块滞留合并 / 流结束 flush 例外——R2-RB10 两边界用例）。
+- Rust 实现点：T7 发送块 64KiB 定长、尾块不足原样发（客户端消息 ≥16B 恒成立——G5 客户端侧；尾 flush 例外属流结束侧）；空闲看门狗「数据」只计 >8B 非 CREDIT 消息（R2-RB13）。
+- 向量标识：credit-v1-zero（8B 判别正值基线）、credit-truncated-7b（非 8B 长度判别拒绝面）、credit-wrong-version（版本字节判别拒绝面）。
+
