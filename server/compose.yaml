@@ -87,7 +87,8 @@ services:
       caddy:
         condition: service_started
 
-  # E4 gate 最小 WS 中继（U-M2-01）；生产化归 U-M2-02。内部 8084 不发布宿主，仅 Caddy /m2relay* 反代可达
+  # WS 中继数据面（U-M2-02 生产化：/pair 票据配对 + E4 标定三路径 env 门控）。
+  # 内部 8084 不发布宿主，仅 Caddy /m2relay* 反代可达；metrics 经 loopback 发布供本机抓取
   m2relay:
     build:
       context: .
@@ -97,6 +98,21 @@ services:
     profiles: ["m2relay"]
     environment:
       M2RELAY_TOKEN: ${M2RELAY_TOKEN:-}
+      M2RELAY_TICKET_KEY: ${M2RELAY_TICKET_KEY:-}
+      M2RELAY_E4_PATHS: ${M2RELAY_E4_PATHS:-false}
+      M2RELAY_SHAPER_ENABLED: ${M2RELAY_SHAPER_ENABLED:-true}
+      M2RELAY_SHAPER_R0_MBPS: ${M2RELAY_SHAPER_R0_MBPS:-6}
+      M2RELAY_SHAPER_RAMP_KBPS_PER_S: ${M2RELAY_SHAPER_RAMP_KBPS_PER_S:-1000}
+      M2RELAY_SHAPER_BURST_KB: ${M2RELAY_SHAPER_BURST_KB:-4096}
+      M2RELAY_SHAPER_MAX_MBPS: ${M2RELAY_SHAPER_MAX_MBPS:-0}
+      M2RELAY_POOL_CAP_KB: ${M2RELAY_POOL_CAP_KB:-2048}
+      M2RELAY_STALL_S: ${M2RELAY_STALL_S:-15}
+      M2RELAY_WAIT_PEER_S: ${M2RELAY_WAIT_PEER_S:-120}
+      M2RELAY_RESUME_GRACE_S: ${M2RELAY_RESUME_GRACE_S:-60}
+      # 容器内绑 lo 端口映射不可达（R1-RA9/B7）：容器态默认 0.0.0.0；宿主侧发布仅 loopback
+      M2RELAY_METRICS_ADDR: ${M2RELAY_METRICS_ADDR:-0.0.0.0:9094}
+    ports:
+      - "127.0.0.1:9094:9094" # metrics 仅绑 loopback（R1-RA9，与 postgres/redis 同口径）
     depends_on:
       caddy:
         condition: service_started

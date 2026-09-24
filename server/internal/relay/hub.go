@@ -487,13 +487,18 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 		return
 	}
 	host, guest := s.host, s.guest
+	legs := make([]*leg, 0, 2)
 	for _, lg := range []*leg{host, guest} {
 		if lg == nil {
 			continue
 		}
+		legs = append(legs, lg)
 		lg.dead.Store(true)
-		lg.cancel() // 停该腿泵/保活：挂起的 Read/Write/Ping 尽快返回（无害化语义同 main.go）
-		// 先关池：写泵「先排空存货后报关」——干净关/异常关的尾块残余仍会被 flush（G5）
+		// 刻意不在此处 cancel：coder/websocket 对 Read/Write ctx 取消的处置是 Abrupt
+		// close（conn.go setupReadTimeout/setupWriteTimeout 的 AfterFunc c.close()，TCP
+		// FIN 无 close 帧）——cancel 先行会让 closings 里的 close code 永远到不了客户端
+		//（U-M2-02 T5 真 conn 实测：客户端只见 EOF）。停泵统一下沉到 finalizeLegs：
+		// close 帧落地之后再 cancel。池先关：写泵「先排空存货后报关」路径不依赖 cancel。
 		lg.pool.close()
 	}
 	var grace timer
@@ -505,7 +510,7 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 		s.graceTimer = grace
 	} else {
 		s.state = stateGone
-		s.cancel() // 会话终结：waitPeerWatch 等以 s.ctx 退出的守卫一并收尾
+		// s.cancel 下沉到 finalizeLegs（同上：先 close 帧、后停 ctx）
 	}
 	if s.waitPeerTimer != nil {
 		s.waitPeerTimer.Stop()
@@ -552,18 +557,35 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 	if grace != nil {
 		go h.graceWatch(s, grace)
 	}
-	go h.finalizeLegs(closings)
+	// s.cancel 的决定在此刻做出（状态已定）：TOMBSTONE 会话必须保住 s.ctx——graceWatch
+	// 挂其上等宽限期、grace 内重挂的新腿也派生自它；其余（即刻 GC）才随 finalizeLegs 终结
+	go h.finalizeLegs(s, kind != teardownTombstone, legs, closings)
 }
 
-// finalizeLegs 等各腿泵落定（池存货已排空、尾块残余已 flush）后再发 close 交换并
-// 落 leg 生命周期——保证对端在收到 close 前已收全数据。
-func (h *Hub) finalizeLegs(closings []legClose) {
+// finalizeLegs 腿收尾唯一出口。顺序不可换：先对在途腿发 close 帧（此刻 conn 尚活着、
+// 尚无任何 cancel——§3.5 close code 注册表因此才可达客户端），再 cancel 兜底停掉池外
+// 残余（保活定时器、挂起的 Ping 等）；Close 本身会解除该腿 Read/Ping 阻塞，不依赖
+// cancel。cancelSession=true 时终结会话 ctx（即刻 GC 类收尾）；TOMBSTONE 收尾传 false
+// ——graceWatch 与重挂新腿都挂在 s.ctx 上。最后等全部腿（含未获 close 帧的死腿——
+// 对端先断者）泵落定才关 done：/pair handler 挂在 done 上，漏关任意一腿都会让它永挂
+// （也拖死 srv.Shutdown 的 drain）。
+func (h *Hub) finalizeLegs(s *session, cancelSession bool, legs []*leg, closings []legClose) {
 	for _, lc := range closings {
-		lc.lg.wg.Wait()
+		if lc.code != 0 { // code=0 = 该腿 conn 已死，无帧可发（语义同原实现）
+			_ = lc.lg.conn.Close(lc.code, lc.reason)
+		}
 	}
-	for _, lc := range closings {
-		_ = lc.lg.conn.Close(lc.code, lc.reason)
-		close(lc.lg.done)
+	if cancelSession {
+		s.cancel()
+	}
+	for _, lg := range legs {
+		lg.cancel()
+	}
+	for _, lg := range legs {
+		lg.wg.Wait()
+	}
+	for _, lg := range legs {
+		close(lg.done)
 	}
 }
 
@@ -598,11 +620,20 @@ func (h *Hub) expireTombstone(s *session) bool {
 		closings = append(closings, legClose{lg, CodePeerGone, ReasonPeerGone})
 	}
 	s.stopTimersLocked()
-	s.cancel()
 	s.mu.Unlock()
 	h.removeSession(s)
-	go h.finalizeLegs(closings)
+	go h.finalizeLegs(s, true, legsOf(closings), closings)
 	return true
+}
+
+// legsOf closings 里的腿集合（expireTombstone 的全部在途腿都在 closings 中：dead 腿
+// 已由前次 teardown 的 finalizeLegs 收口，不在本场）。
+func legsOf(closings []legClose) []*leg {
+	ls := make([]*leg, 0, len(closings))
+	for _, lc := range closings {
+		ls = append(ls, lc.lg)
+	}
+	return ls
 }
 
 // waitPeerWatch WAIT_PEER 超时（§3.3）：host 关 4006，会话 GC（无对端不进 TOMBSTONE）。
