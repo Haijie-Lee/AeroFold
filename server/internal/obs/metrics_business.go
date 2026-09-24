@@ -60,12 +60,14 @@ var (
 	}, []string{"type", "result"})
 	// stunRequests STUN 观测面请求计数器（U-M2-03 T4 plan §3.8 简写
 	// stun_requests_total，落地带 aerofold_ 前缀同族）：result=respond（按
-	// Binding 子集产出响应）|drop（非 Binding 报头或限流超限——limited 计入
-	// drop）|malformed（报头合而结构坏/非 IPv4 源）。唯一调用点 = stunobs
-	// Serve 分流面。
+	// Binding 子集产出响应，含 alt=nil 同口回落——U-M2-04 fallback 闸）|drop
+	// （非 Binding 报头或限流超限——limited 计入 drop）|malformed（报头合而
+	// 结构坏/非 IPv4 源，含 discovery decline）|respond_alt（经备口 socket
+	// 发出的行为发现响应，U-M2-04 CHANGE-PORT-lite）。唯一调用点 = stunobs
+	// ServeAlt 分流面（T2 起自 Serve 迁入）。
 	stunRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "aerofold_stun_requests_total",
-		Help: "STUN 观测面请求数（按 result=respond|drop|malformed 分桶；限流超限计入 drop）",
+		Help: "STUN 观测面请求数（按 result=respond|drop|malformed|respond_alt 分桶；限流超限计入 drop；respond_alt=经备口回包）",
 	}, []string{"result"})
 )
 
@@ -139,8 +141,9 @@ func CountWSInbound(typ, result string) {
 }
 
 // CountSTUNRequest STUN 观测面请求计数（U-M2-03 §3.8；唯一调用点 = stunobs
-// Serve 分流面）：result ∈ respond|drop|malformed，label 只经该闭集字面值
-// 进入（C8 纪律同上）。
+// ServeAlt 分流面——U-M2-04 T2 起自 Serve 迁入）：result ∈
+// respond|drop|malformed|respond_alt，label 只经该闭集字面值进入（C8 纪律
+// 同上）。
 func CountSTUNRequest(result string) {
 	metricsOnce.Do(registerBusinessMetrics)
 	stunRequests.WithLabelValues(result).Inc()

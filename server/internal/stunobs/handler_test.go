@@ -226,3 +226,220 @@ func TestServeReturnsOnClosedConn(t *testing.T) {
 	}
 	awaitStop(t, stop, done)
 }
+
+// ---- U-M2-04 T2：ServeAlt 双口分流 + fallback 闸 ----
+
+// tryReadFrom 读一包并连同源地址返回；wait 内无包 → (nil, nil)（超时属预期
+// 路径时不 Fatal）。ServeAlt 断言需按响应源地址判主口/备口，tryRead 不返回
+// addr 故另立此helper。
+func tryReadFrom(t *testing.T, c net.PacketConn, wait time.Duration) ([]byte, net.Addr) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	buf := make([]byte, maxPacketSize)
+	n, addr, err := c.ReadFrom(buf)
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return nil, nil
+		}
+		t.Fatalf("read udp: %v", err)
+	}
+	return buf[:n], addr
+}
+
+// changeIPReq 构造 change-ip-only 请求（CHANGE-REQUEST 值 = changeIPFlag）：
+// decline 判据——单公网 IP 硬约束下换地址请求无第二地址可换（C.12）。
+func changeIPReq(txnByte byte) []byte {
+	b := bindingReq(txnByte)
+	b[2], b[3] = 0x00, 0x08 // msgLen = 单 CHANGE-REQUEST 属性（4B 头 + 4B 值）
+	return append(b, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04)
+}
+
+// counterDelta 轮询 result 桶相对 snap 的增量至 want（wait 上界后返回实际值）：
+// ServeAlt 的计数在 WriteTo 之后执行，客户端收到包与计数落地间存在调度窗——
+// 「收到响应即断言计数」会偶发读到旧值，轮询至既定增量出现消除该 flake。
+func counterDelta(t *testing.T, result string, snap, want float64, wait time.Duration) float64 {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		if got := stunCounter(t, result) - snap; got == want {
+			return got
+		} else if time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// fillTxn 以单一字节填充 12B 事务 ID（多包区分；与 bindingReq 同惯例）。
+func fillTxn(v byte) [12]byte {
+	var txn [12]byte
+	for i := range txn {
+		txn[i] = v
+	}
+	return txn
+}
+
+// TestServeAltCrossSocketsRespondAlt 双口交叉互指（T3 装配形态的进程内锚）：
+// CHANGE-PORT 请求经主口进入、响应经备口 socket 发出——客户端收到的响应源
+// 端口 = 兄弟口（filtering 维 alt_ok 判据的机器钉子）；响应内容与普通响应
+// 逐字节相同（viaAlt 只改发送 socket——litmus B2）；计数 respond_alt=1、
+// respond 不动。
+func TestServeAltCrossSocketsRespondAlt(t *testing.T) {
+	primary, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp primary: %v", err)
+	}
+	defer func() { _ = primary.Close() }()
+	alt, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp alt: %v", err)
+	}
+	defer func() { _ = alt.Close() }()
+
+	stop := make(chan struct{})
+	donePrimary := make(chan struct{})
+	doneAlt := make(chan struct{})
+	go func() {
+		defer close(donePrimary)
+		ServeAlt(primary, alt, ProcessRequestDiscovery, nil, stop)
+	}()
+	go func() {
+		defer close(doneAlt)
+		ServeAlt(alt, primary, ProcessRequestDiscovery, nil, stop)
+	}()
+
+	snapRespondAlt, snapRespond := stunCounter(t, "respond_alt"), stunCounter(t, "respond")
+
+	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp client: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	txn := fillTxn(0x33)
+	writeReq(t, cli, primary.LocalAddr(), BuildChangePortRequest(txn))
+	resp, from := tryReadFrom(t, cli, 2*time.Second)
+	if resp == nil {
+		t.Fatal("CHANGE-PORT 请求 2s 内未收到备口响应")
+	}
+	altPort := alt.LocalAddr().(*net.UDPAddr).Port
+	if got := from.(*net.UDPAddr).Port; got != altPort {
+		t.Fatalf("响应源端口 = %d, want 备口 %d（viaAlt 兄弟口回包）", got, altPort)
+	}
+	want := MappedAddress(net.IPv4(127, 0, 0, 1), cli.LocalAddr().(*net.UDPAddr).Port, txn)
+	if !bytes.Equal(resp, want) {
+		t.Fatalf("响应 = %x, want %x（应与普通响应逐字节相同）", resp, want)
+	}
+	if got := counterDelta(t, "respond_alt", snapRespondAlt, 1, 2*time.Second); got != 1 {
+		t.Fatalf("respond_alt 增量 = %v, want 1", got)
+	}
+	if got := stunCounter(t, "respond") - snapRespond; got != 0 {
+		t.Fatalf("respond 增量 = %v, want 0（备口回包不占 respond 桶）", got)
+	}
+
+	close(stop)
+	for _, d := range []chan struct{}{donePrimary, doneAlt} {
+		select {
+		case <-d:
+		case <-time.After(3 * time.Second):
+			t.Fatal("stop 关闭后 ServeAlt 3s 未退出")
+		}
+	}
+}
+
+// TestServeAltFallbackSameSocket fallback 闸（§2 Review Focus 3 / R1-B1）：
+// Serve 薄包装（alt=nil 路径）下 CHANGE-PORT 请求获得同口回落响应——禁
+// drop（drop 会致探针超时误判 nat3），计数 respond=1、respond_alt=0。
+func TestServeAltFallbackSameSocket(t *testing.T) {
+	conn, stop, done := startServe(t, nil, nil) // Serve = ServeAlt(conn, nil, …)
+	defer func() { _ = conn.Close() }()
+	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	snapRespond, snapRespondAlt := stunCounter(t, "respond"), stunCounter(t, "respond_alt")
+
+	writeReq(t, cli, conn.LocalAddr(), BuildChangePortRequest(fillTxn(0x44)))
+	resp, from := tryReadFrom(t, cli, 2*time.Second)
+	if resp == nil {
+		t.Fatal("CHANGE-PORT 请求应有同口回落响应（fallback 闸禁 drop）")
+	}
+	mainPort := conn.LocalAddr().(*net.UDPAddr).Port
+	if got := from.(*net.UDPAddr).Port; got != mainPort {
+		t.Fatalf("响应源端口 = %d, want 主口 %d（alt=nil 应同口回落）", got, mainPort)
+	}
+	if got := counterDelta(t, "respond", snapRespond, 1, 2*time.Second); got != 1 {
+		t.Fatalf("respond 增量 = %v, want 1（同口回落计 respond）", got)
+	}
+	if got := stunCounter(t, "respond_alt") - snapRespondAlt; got != 0 {
+		t.Fatalf("respond_alt 增量 = %v, want 0", got)
+	}
+	awaitStop(t, stop, done)
+}
+
+// TestServeAltPlainBindingRegression plain Serve 薄包装回归（U-M2-03 子集语义
+// 零回归）：普通 Binding 请求行为与计数不变——响应源端口=主口、respond=1、
+// respond_alt=0。
+func TestServeAltPlainBindingRegression(t *testing.T) {
+	conn, stop, done := startServe(t, nil, nil)
+	defer func() { _ = conn.Close() }()
+	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	snapRespond, snapRespondAlt := stunCounter(t, "respond"), stunCounter(t, "respond_alt")
+
+	txn := fillTxn(0x55)
+	writeReq(t, cli, conn.LocalAddr(), BuildBindingRequest(txn))
+	resp, from := tryReadFrom(t, cli, 2*time.Second)
+	if resp == nil {
+		t.Fatal("普通 Binding 请求 2s 内未收到响应")
+	}
+	mainPort := conn.LocalAddr().(*net.UDPAddr).Port
+	if got := from.(*net.UDPAddr).Port; got != mainPort {
+		t.Fatalf("响应源端口 = %d, want 主口 %d", got, mainPort)
+	}
+	want := MappedAddress(net.IPv4(127, 0, 0, 1), cli.LocalAddr().(*net.UDPAddr).Port, txn)
+	if !bytes.Equal(resp, want) {
+		t.Fatalf("响应 = %x, want %x", resp, want)
+	}
+	if got := counterDelta(t, "respond", snapRespond, 1, 2*time.Second); got != 1 {
+		t.Fatalf("respond 增量 = %v, want 1", got)
+	}
+	if got := stunCounter(t, "respond_alt") - snapRespondAlt; got != 0 {
+		t.Fatalf("respond_alt 增量 = %v, want 0（普通 Binding 不入备口桶）", got)
+	}
+	awaitStop(t, stop, done)
+}
+
+// TestServeAltDeclineChangeIP decline 判据（change-ip-only）：change-IP 参与
+// 即 decline——无响应 + malformed=1（§3.3「decline 亦落 malformed 桶」，与
+// 既有「h 拒=malformed」同源）。
+func TestServeAltDeclineChangeIP(t *testing.T) {
+	conn, stop, done := startServe(t, nil, nil)
+	defer func() { _ = conn.Close() }()
+	cli, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	snapMalformed, snapRespond := stunCounter(t, "malformed"), stunCounter(t, "respond")
+
+	writeReq(t, cli, conn.LocalAddr(), changeIPReq(0x66))
+	if got := tryRead(t, cli, 300*time.Millisecond); got != nil {
+		t.Fatal("change-ip-only 不应有响应（decline）")
+	}
+	if got := stunCounter(t, "malformed") - snapMalformed; got != 1 {
+		t.Fatalf("malformed 增量 = %v, want 1（decline 归 malformed 桶）", got)
+	}
+	if got := stunCounter(t, "respond") - snapRespond; got != 0 {
+		t.Fatalf("respond 增量 = %v, want 0", got)
+	}
+	awaitStop(t, stop, done)
+}

@@ -138,13 +138,16 @@ func TestWSInboundCounter(t *testing.T) {
 }
 
 // TestSTUNRequestCounter U-M2-03 T4 STUN 观测面请求计数器：与既有 counter
-// 共用 metricsOnce（同进程双注册即 panic——幂等判例同上）、result 三桶计数、
-// 名称哨兵（plan §3.8 简写 stun_requests_total 的落地名逐字）。
+// 共用 metricsOnce（同进程双注册即 panic——幂等判例同上）、result 桶计数、
+// 名称哨兵（plan §3.8 简写 stun_requests_total 的落地名逐字）；U-M2-04 T2 扩
+// respond_alt 桶（名称哨兵同族扩展——枚举三处同步 [常量/help/本哨兵] 的 obs
+// 侧钉子，§2 Review Focus 4）。
 func TestSTUNRequestCounter(t *testing.T) {
 	CountSTUNRequest("respond")
 	CountSTUNRequest("respond")
 	CountSTUNRequest("drop")
 	CountSTUNRequest("malformed")
+	CountSTUNRequest("respond_alt")
 
 	if got := testutil.ToFloat64(stunRequests.WithLabelValues("respond")); got != 2 {
 		t.Errorf(`stunRequests{respond} = %v, want 2`, got)
@@ -155,8 +158,17 @@ func TestSTUNRequestCounter(t *testing.T) {
 	if got := testutil.ToFloat64(stunRequests.WithLabelValues("malformed")); got != 1 {
 		t.Errorf(`stunRequests{malformed} = %v, want 1`, got)
 	}
+	if got := testutil.ToFloat64(stunRequests.WithLabelValues("respond_alt")); got != 1 {
+		t.Errorf(`stunRequests{respond_alt} = %v, want 1（U-M2-04 备口回包桶）`, got)
+	}
 	if !strings.Contains(stunRequests.WithLabelValues("respond").Desc().String(), `fqName: "aerofold_stun_requests_total"`) {
 		t.Errorf("counter desc = %s, want fqName aerofold_stun_requests_total（plan §3.8 名称逐字）",
 			stunRequests.WithLabelValues("respond").Desc().String())
+	}
+	// 枚举哨兵：help 文本须列明 respond_alt（Desc().String() 含 help 全文——
+	// 面板 PromQL 按 result 枚举抓取，help 漏列即枚举漂移）
+	if !strings.Contains(stunRequests.WithLabelValues("respond_alt").Desc().String(), "respond_alt") {
+		t.Errorf("counter help 未列 respond_alt 枚举（help 文本同步）：%s",
+			stunRequests.WithLabelValues("respond_alt").Desc().String())
 	}
 }
