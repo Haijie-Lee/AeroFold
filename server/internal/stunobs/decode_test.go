@@ -5,7 +5,6 @@ package stunobs
 // 生产处理路径回环后取回原源地址」为判据，而非自写双向对照。
 
 import (
-	"bytes"
 	"crypto/rand"
 	"net"
 	"testing"
@@ -37,7 +36,7 @@ func TestParseRoundtrip(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: 解析失败 resp=% x", a.ip, resp)
 		}
-		if port != a.port || !bytes.Equal(ip, net.ParseIP(a.ip).To4()) {
+		if port != a.port || !ip.Equal(net.ParseIP(a.ip)) {
 			t.Fatalf("环回失配: got %s:%d, want %s:%d", ip, port, a.ip, a.port)
 		}
 	}

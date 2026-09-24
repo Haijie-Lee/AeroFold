@@ -218,7 +218,7 @@ func TestServeStopWithoutTraffic(t *testing.T) {
 // 热循环；stop 与 conn 关闭双触发同安全（退出路径幂等）。
 func TestServeReturnsOnClosedConn(t *testing.T) {
 	conn, stop, done := startServe(t, nil, nil)
-	conn.Close()
+	_ = conn.Close()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):

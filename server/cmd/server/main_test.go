@@ -227,7 +227,7 @@ func TestStartSTUNServesBinding(t *testing.T) {
 		t.Fatalf("响应解析失败: % x", buf[:n])
 	}
 	laddr := client.LocalAddr().(*net.UDPAddr)
-	if mappedPort != laddr.Port || !bytes.Equal(ip, laddr.IP.To4()) {
+	if mappedPort != laddr.Port || !ip.Equal(laddr.IP) {
 		t.Fatalf("mapped = %s:%d, want %s:%d", ip, mappedPort, laddr.IP, laddr.Port)
 	}
 	// 回包报文自证：0x0101 成功响应
