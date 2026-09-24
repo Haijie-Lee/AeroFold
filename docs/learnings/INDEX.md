@@ -13,3 +13,4 @@
 | 2026-09-24 | [2026-09-24-relay-integration-false-greens.md](2026-09-24-relay-integration-false-greens.md) | 给带真库/真网络语义的集成层写测试与验收时；部署验收判「通过」前；评审「测试全绿所以没问题」时；rustls/tungstenite 集成前 |
 | 2026-09-24 | [2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md](2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md) | M2 中继面收口后下一程序立项排期时；按「M0–M5」编号对表 campaign 与 SRS §8 做进度推断前 |
 | 2026-09-25 | [2026-09-25-ui-slice-frontend-stack-pitfalls.md](2026-09-25-ui-slice-frontend-stack-pitfalls.md) | 写 client/ 前端脚手架或钉 TS/ESLint/Vite 版本时；Tailwind v4 给自定义类配状态变体时；ZCode/campaign 编排会话中途重启暂停与恢复时 |
+| 2026-09-25 | [2026-09-25-integration-evidence-traps.md](2026-09-25-integration-evidence-traps.md) | 浏览器/WebView 连 Go websocket 服务时；内存态 mock 重启后的客户端身份处理；给 WebView 交互录证（OS 合成输入失效）；编排者后台服务与执行者验证的进程生命周期交叉时 |
