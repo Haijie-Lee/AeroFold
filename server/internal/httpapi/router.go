@@ -27,6 +27,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
@@ -80,11 +81,20 @@ type Config struct {
 	Redis *redisc.Client
 	// Presence 在线状态服务（U-M1-03 T3）。
 	Presence *presence.Service
+	// RelayOffer 中继票 minter（U-M2-03 T2）。sessions 组内 GET relay-offer 路由
+	// 以它为挂载前置（Files/Candidates 同判例——组内既有路由不受影响）；accept 的
+	// connect.session_offer 双推消费同一字段，缺席时推送静默跳过（nil 容忍口径）。
+	// 装配位 = cmd/server/main.go 构造（T5；key 未配 → Configured=false，路由照挂
+	// 走 503 降级）。
+	RelayOffer *relayoffer.Service
 	// Hub 进程内连接注册表与订阅表（U-M1-03 T3）。
 	Hub *ws.Hub
 	// Clock 注入时钟（U-M1-03 T3；R-CONTRACT-5：全部定时判定经注入时钟）。
 	// nil → ws.NewRealClock()（生产由 main.go 显式装配，测试可注入 fakeClock）。
 	Clock ws.Clock
+	// WSInboundRate WS 入站每连接令牌桶速率 msg/s（U-M2-03 T3/G9；桶容量=速率，
+	// env AEROFOLD_WS_INBOUND_RATE 解析归 T5 装配注入；0 → 桶构造处出厂默认 20）。
+	WSInboundRate int
 }
 
 func NewRouter(cfg Config) (http.Handler, error) {
@@ -129,13 +139,28 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		}
 		nonces := &auth.NonceStore{DB: cfg.Pool}
 		deps := wsDeps{
-			Pool:     cfg.Pool,
-			Signer:   cfg.Signer,
-			Nonces:   nonces,
-			Presence: cfg.Presence,
-			Hub:      cfg.Hub,
-			Limiter:  cfg.Limiter,
-			Clock:    clock,
+			Pool:        cfg.Pool,
+			Signer:      cfg.Signer,
+			Nonces:      nonces,
+			Presence:    cfg.Presence,
+			Hub:         cfg.Hub,
+			Limiter:     cfg.Limiter,
+			Clock:       clock,
+			InboundRate: cfg.WSInboundRate,
+		}
+		// connect.candidates 入站注册（U-M2-03 T3 步骤③，C.12）：Sessions+
+		// Candidates 齐备才注册（Files/Candidates 挂载前置同判例——缺席时该
+		// type 落「未注册」走既有忽略不断链，主面不受损）。闭包捕获会话面
+		// 最小件组装 sessionDeps 调共享核心 reportCandidates（与 REST 单源，
+		// §3.2）；限流不经 REST Limiter——每连接令牌桶在 ws.go 承担（G6）。
+		if cfg.Sessions != nil && cfg.Candidates != nil {
+			deps.Inbound = map[string]InboundHandler{
+				eventConnectCandidates: candidatesInboundHandler(sessionDeps{
+					Sessions:   cfg.Sessions,
+					Hub:        cfg.Hub,
+					Candidates: cfg.Candidates,
+				}),
+			}
 		}
 		// FR-4.6d 接线（Task 6 步骤③ brief 逐字）：接收端离线判定 → 其 transferring
 		// 会话迁移 paused（pause_reason='peer_offline'）→ 向发送端推 transfer.paused。
@@ -227,6 +252,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				Limiter:    cfg.Limiter,
 				Files:      cfg.Files,
 				Candidates: cfg.Candidates,
+				RelayOffer: cfg.RelayOffer,
 			}
 			sr.Get("/{id}", getSessionHandler(sdeps))
 			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
@@ -241,6 +267,12 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			if cfg.Candidates != nil {
 				sr.Post("/{id}/candidates", postCandidatesHandler(sdeps))
 				sr.Get("/{id}/candidates", getCandidatesHandler(sdeps))
+			}
+			// GET relay-offer（U-M2-03 T2）：RelayOffer 缺席不挂（Files/Candidates
+			// 同判例——组内追加路由以自身依赖为挂载前置）；accept 推送同走 sdeps
+			// 内部 nil 判断，两处缺席口径单源
+			if cfg.RelayOffer != nil {
+				sr.Get("/{id}/relay-offer", relayOfferHandler(sdeps))
 			}
 			sr.Post("/{id}/path", pathHandler(sdeps))
 			sr.Post("/{id}/resume-state", resumeStateHandler(sdeps))

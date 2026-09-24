@@ -12,3 +12,4 @@
 | 2026-09-24 | [2026-09-24-cgnat-domain-direct-path-research.md](2026-09-24-cgnat-domain-direct-path-research.md) | 评估 CGNAT/域名绑定/DDNS/IPv6/公网 IP/PCP/反向拨号等直连可行性（决策门② 收口、直连路径选型、E 系列实验设计）前 |
 | 2026-09-24 | [2026-09-24-relay-integration-false-greens.md](2026-09-24-relay-integration-false-greens.md) | 给带真库/真网络语义的集成层写测试与验收时；部署验收判「通过」前；评审「测试全绿所以没问题」时；rustls/tungstenite 集成前 |
 | 2026-09-24 | [2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md](2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md) | M2 中继面收口后下一程序立项排期时；按「M0–M5」编号对表 campaign 与 SRS §8 做进度推断前 |
+| 2026-09-25 | [u-m2-03-rendezvous-lessons.md](2026-09-25-u-m2-03-rendezvous-lessons.md) | 分支推后跑 workflow_dispatch CI 的时机；改 compose.yaml 端口须核对目标机 override 锁步；核销锚不得引用未实跑用例（stub 规避型计数缺陷）；added>0 残余口径 |

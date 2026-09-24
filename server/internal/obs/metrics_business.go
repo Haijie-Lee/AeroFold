@@ -39,12 +39,40 @@ var (
 		Name: "aerofold_diag_probe_bytes_total",
 		Help: "探针流量字节累计（按 direction=up|down|via_relay 分桶，Submit 各非 nil 才 Add）",
 	}, []string{"direction"})
+	// relayOffers 中继票 offer 发放计数器（U-M2-03 plan §3.8 简写
+	// relay_offers_total，落地带 aerofold_ 前缀与既有业务 counter 同族）：
+	// result=minted（成功产出一个角色裁剪载荷）| not_configured（票 key 未配，
+	// accept 推送跳过 / GET relay-offer 503）。
+	relayOffers = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_relay_offers_total",
+		Help: "中继票 offer 发放数（按 result=minted|not_configured 分桶；accept 推送与 GET relay-offer 共用）",
+	}, []string{"result"})
+	// wsInbound WS 入站分发计数器（U-M2-03 plan §3.8 简写 ws_inbound_total，
+	// 落地带 aerofold_ 前缀与既有业务 counter 同族）：type=注册表注册名（含
+	// device.online）|unknown（未注册/解帧失败一律记字面 unknown——不取原始
+	// 字符串，防攻击者构造 type 撑爆 label 基数，litmus C8 同源纪律）；
+	// result=ok（成功消费：device.online 内联 / 注册闭包内容级成功）|bad（不可
+	// 路由/载荷被拒）|slow（每连接令牌桶超限）——每帧恰一次 result 自增（终审
+	// P1-1：分发面记可路由性，注册 type 的 ok/bad 归闭包）。
+	wsInbound = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_ws_inbound_total",
+		Help: "WS 入站事件分发数（按 type=注册名|unknown 与 result=ok|bad|slow 分桶）",
+	}, []string{"type", "result"})
+	// stunRequests STUN 观测面请求计数器（U-M2-03 T4 plan §3.8 简写
+	// stun_requests_total，落地带 aerofold_ 前缀同族）：result=respond（按
+	// Binding 子集产出响应）|drop（非 Binding 报头或限流超限——limited 计入
+	// drop）|malformed（报头合而结构坏/非 IPv4 源）。唯一调用点 = stunobs
+	// Serve 分流面。
+	stunRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_stun_requests_total",
+		Help: "STUN 观测面请求数（按 result=respond|drop|malformed 分桶；限流超限计入 drop）",
+	}, []string{"result"})
 )
 
-// registerBusinessMetrics 五计数器一次性挂默认 registry（仅经 metricsOnce 达；
+// registerBusinessMetrics 八计数器一次性挂默认 registry（仅经 metricsOnce 达；
 // sync.Once 守护 MustRegister——测试内重复触达不 panic，判例同上三计数器）。
 func registerBusinessMetrics() {
-	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes)
+	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers, wsInbound, stunRequests)
 }
 
 // CountIPv6CandidateSession 口径①：首次出现有效 ipv6 候选的会话数 +1（Task 3
@@ -89,4 +117,31 @@ func CountProbeBytes(up, down, viaRelay *int64) {
 	if viaRelay != nil {
 		diagProbeBytes.WithLabelValues("via_relay").Add(float64(*viaRelay))
 	}
+}
+
+// CountRelayOffer 中继票 offer 发放计数（U-M2-03 §3.8）：accept 推送与 GET
+// relay-offer 每成功产出一个角色裁剪载荷记 minted；票 key 未配（推送跳过 /
+// GET 503）记 not_configured。label 只经调用点两处字面值进入（litmus C8 防
+// 基数膨胀同源纪律）。
+func CountRelayOffer(result string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	relayOffers.WithLabelValues(result).Inc()
+}
+
+// CountWSInbound WS 入站分发计数（U-M2-03 §3.8；唯一调用点 = httpapi ws.go
+// 分发面与 candidates.go candidatesInboundHandler 注册闭包——每帧恰一处
+// result 自增）：typ 只允许注册表闭集值（注册名 / device.online）或
+// 字面 unknown——线上原始 type 字符串未经注册闸禁入 label（C8 纪律）；
+// result ∈ ok|bad|slow。
+func CountWSInbound(typ, result string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	wsInbound.WithLabelValues(typ, result).Inc()
+}
+
+// CountSTUNRequest STUN 观测面请求计数（U-M2-03 §3.8；唯一调用点 = stunobs
+// Serve 分流面）：result ∈ respond|drop|malformed，label 只经该闭集字面值
+// 进入（C8 纪律同上）。
+func CountSTUNRequest(result string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	stunRequests.WithLabelValues(result).Inc()
 }

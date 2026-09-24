@@ -4,8 +4,10 @@ package httpapi
 // 不区分原因防探测、不写 HTTP 信封——连接已升级）；鉴权成功 → presence.Connect →
 // Hub 注册 → Replay → 上线推送 → 读循环（45 s 离线判定 = 每连接定时器，禁轮询，
 // Review Focus 1）+ 服务端心跳。
-// 事件面：入站仅 device.online 参与判定语义（等价 Touch），其余读 type → debug 忽略
-// 不关连接（契约 §0 健壮性）；出站事件由 Hub 投递，事件名逐字 SRS §6.6（R-CONTRACT-2）。
+// 事件面（U-M2-03 T3 起为注册表分发，C.12）：入站 device.online 保留内联判定语义
+//（等价 Touch）；其余查 Inbound 注册表——未注册 type → debug 忽略不关连接
+//（契约 §0 健壮性零回归）+ bad 计数；命中 → 每连接令牌桶限流（G6）→ 同步调
+// handler。出站事件由 Hub 投递，事件名逐字 SRS §6.6（R-CONTRACT-2）。
 
 import (
 	"context"
@@ -22,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
@@ -30,6 +33,15 @@ import (
 
 // deviceOnlineEvent 入站事件名（SRS §6.6 逐字，R-CONTRACT-2）。
 const deviceOnlineEvent = "device.online"
+
+// wsInboundUnknown 未注册/解帧失败 type 的计数 label 字面（§3.8：不取原始字符串
+// ——攻击者可构造任意 type，直塞 label 会撑爆基数，litmus C8）。
+const wsInboundUnknown = "unknown"
+
+// InboundHandler 入站注册表处理器签名（U-M2-03 T3，C.12）：payload = 信封内
+// payload 原文，目标形态由各注册闭包自行解析（解析失败自归 bad 计数——分发面
+// 不感知各事件的 shape）。同步调用；错误不回错误帧（G6，由闭包内部消化）。
+type InboundHandler func(ctx context.Context, deviceID string, payload json.RawMessage)
 
 // wsDeps WS 端点聚合注入（plan §6 逐字）；OnPeerOffline 钩子由 Task 6 注入具体实现
 // （session.PauseByPeerOffline + transfer.paused 推送），nil 容忍跳过——T3 不反向依赖
@@ -42,6 +54,13 @@ type wsDeps struct {
 	Hub      *ws.Hub
 	Limiter  *ratelimit.Limiter
 	Clock    ws.Clock
+	// Inbound 入站事件注册表（U-M2-03 T3，C.12）：type → 载荷处理器。未注册
+	// type → 既有「忽略不断链」（§0 零回归）；device.online 不入表（内联语义
+	// 保留）。nil/缺注册 = 纯透传面，主链路不受影响。
+	Inbound map[string]InboundHandler
+	// InboundRate 每连接入站令牌桶速率 msg/s（桶容量=速率，G9
+	// AEROFOLD_WS_INBOUND_RATE；env 解析归 T5 装配注入，0 → 桶构造处出厂默认）。
+	InboundRate int
 	// OnPeerOffline 为「本机某设备判定离线」钩子；nil → 跳过（T3 独立可测）。
 	OnPeerOffline func(ctx context.Context, deviceID string, lastSeen time.Time)
 }
@@ -184,11 +203,98 @@ func wsAuthenticate(conn *ws.Conn, r *http.Request, d wsDeps, clock ws.Clock) (d
 	return f.DeviceID, f.LastSeq, now, true
 }
 
+// defaultWSInboundRate 入站令牌桶出厂默认（G9：AEROFOLD_WS_INBOUND_RATE=20；
+// env 解析归 T5 装配，此处是 0 值兜底口径的唯一出处）。桶容量=速率（§3.6：
+// 「连发第 21 条触发 slow」即 capacity=20 口径）。
+const defaultWSInboundRate = 20
+
+// inboundBucket 每连接入站令牌桶（G6；手写不引 x/time——G2，relay.Shaper 同判）：
+// 容量=速率，构造即满桶，时间按线性速率回流。读写都在读循环单 goroutine，
+// 仍上锁（与「定时器跨 goroutine」同源的防御性口径，成本可忽略）。
+type inboundBucket struct {
+	rate   int
+	clock  ws.Clock // 速率与时钟均经构造参数注入（exit-gate F6：fakeClock 推进可确定性测「恰 5 slow」）
+	mu     sync.Mutex
+	tokens float64
+	last   time.Time
+}
+
+// newInboundBucket 构造满桶；rate ≤ 0 → 出厂默认（装配未注入时的兜底口径）。
+func newInboundBucket(rate int, clock ws.Clock) *inboundBucket {
+	if rate <= 0 {
+		rate = defaultWSInboundRate
+	}
+	return &inboundBucket{rate: rate, clock: clock, tokens: float64(rate), last: clock.Now()}
+}
+
+// Allow 消一枚令牌；不足即 false（不预支不排队——超限静默丢弃口径）。
+func (b *inboundBucket) Allow() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.clock.Now()
+	if el := now.Sub(b.last); el > 0 {
+		b.tokens += el.Seconds() * float64(b.rate)
+		if full := float64(b.rate); b.tokens > full {
+			b.tokens = full // 封顶容量
+		}
+		b.last = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+// wsDispatchInbound 入站事件分发（U-M2-03 T3 步骤②，C.12 注册表语义）：
+// 信封解 type/payload → 查注册表（device.online 内联保留：Touch 已在读循环
+// 先行，此处只参与同桶限流与计数）→ 未注册/解帧失败 → 既有「忽略不断链」+
+// bad（label 记字面 unknown）→ 命中 → 每连接令牌桶 → 超限 slow 静默（不回
+// 错误帧）→ 同步调 handler。
+// 计数口径（终审 P1-1）：每帧全链路恰一次 result 自增——分发面只记「可路由
+// 性」（bad/slow；device.online 内联无 handler，分发即成功记 ok），注册 type
+// 的 ok/bad 由注册闭包按内容级结果自计（candidatesInboundHandler）。分发面
+// 预记 ok 会与闭包叠加成每帧 +2，坏内容帧更落 ok+bad 双标。
+// label 纪律（C8）：进入计数的 type 恒为 unknown 字面或已过注册闸的注册名
+// （map 键闭集/device.online 常量），线上原始字符串到不了 label。
+func wsDispatchInbound(ctx context.Context, d wsDeps, inbound *inboundBucket, deviceID string, payload []byte) {
+	var m struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(payload, &m); err != nil {
+		obs.CountWSInbound(wsInboundUnknown, "bad")
+		slog.Debug("ws inbound frame ignored", "device_id", deviceID, "err", err)
+		return
+	}
+	handler, registered := d.Inbound[m.Type]
+	if !registered && m.Type != deviceOnlineEvent {
+		// 契约 §0：未处理事件读 type → debug 忽略且不关连接（零回归）
+		obs.CountWSInbound(wsInboundUnknown, "bad")
+		slog.Debug("ws inbound event ignored", "type", m.Type, "device_id", deviceID)
+		return
+	}
+	if !inbound.Allow() {
+		obs.CountWSInbound(m.Type, "slow")
+		return
+	}
+	if registered {
+		// ok/bad 由闭包按内容级结果自计（每帧恰一次 result 的闭包半边）
+		handler(ctx, deviceID, m.Payload)
+		return
+	}
+	// device.online 内联（无 handler）：分发即成功 → ok（唯一在分发面记 ok 的路径）
+	obs.CountWSInbound(m.Type, "ok")
+}
+
 // wsServe 鉴权成功后的连接生命周期：presence 上线 → Hub 注册 → 补发 → 上线推送 →
 // 读循环（每入站数据帧刷新 45 s 离线定时器）+ 心跳旁路；fire 与读循环退出共用同一
 // sync.Once 清理（幂等——客户端 close 与定时器双触发只执行一次）。
 func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, deviceID string, lastSeq uint64, now time.Time) {
 	outbound := ws.NewOutbound(conn, clock)
+	// 每连接入站令牌桶（G6）：随连接生灭，速率取装配注入值（0 → 出厂默认）。
+	// 变量名避让读循环既有 inbound 时间戳局部变量
+	bucket := newInboundBucket(d.InboundRate, clock)
 
 	// lastInbound 由读循环写、清理路径读（跨 goroutine）——atomic 承载（UnixNano）
 	var lastInbound atomic.Int64
@@ -296,14 +402,9 @@ func wsServe(ctx context.Context, conn *ws.Conn, d wsDeps, clock ws.Clock, devic
 			slog.Warn("ws presence touch failed", "device_id", deviceID, "err", err)
 		}
 		if kind == ws.MessageText {
-			var m struct {
-				Type string `json:"type"`
-			}
-			_ = json.Unmarshal(payload, &m)
-			if m.Type != deviceOnlineEvent {
-				// 契约 §0：未处理事件读 type → debug 忽略且不关连接
-				slog.Debug("ws inbound event ignored", "type", m.Type, "device_id", deviceID)
-			}
+			// 注册表分发（U-M2-03 T3；Touch/定时器重挂已先行——G1 判定语义
+			// 不受限流与分发结果影响）
+			wsDispatchInbound(ctx, d, bucket, deviceID, payload)
 		}
 	}
 }

@@ -39,6 +39,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
@@ -60,10 +61,17 @@ type sessFixture struct {
 	fc    *fakeClock
 	base  time.Time // fc 原点：各用例期望值以此为锚（不用包级 wsItBase——fixture 每用例新建）
 	ip    string
-	cands *candidates.Store // candidates 双路由消费同一实例（U-M1-04 T3；终态清理用例直调 Drop）
+	cands *candidates.Store   // candidates 双路由消费同一实例（U-M1-04 T3；终态清理用例直调 Drop）
+	relay *relayoffer.Service // 注入的 minter（nil = 未注入——票 Verify 用例经它取同 key）
 }
 
-func newSessFixture(t *testing.T) *sessFixture {
+func newSessFixture(t *testing.T) *sessFixture { return newSessFixtureRelay(t, nil) }
+
+// newSessFixtureRelay 同上栈但注入 relayoffer.Service（U-M2-03 T2 集成测试专用；
+// relay nil = 既有行为：不挂 relay-offer 路由、accept 推送静默跳过）。非 nil 时
+// accept 后当事方各多收一帧 connect.session_offer（插入点 = pair.accepted 后）——
+// 消费既有帧序的用例一律不得改走本构造器。
+func newSessFixtureRelay(t *testing.T, relay *relayoffer.Service) *sessFixture {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
 	redisAddr := os.Getenv("REDIS_ADDR")
@@ -107,13 +115,14 @@ func newSessFixture(t *testing.T) *sessFixture {
 	// filesSvc 单实例双注入（Files 与 Tus.Files 同源——tus 落库全程经 files 扩展方法）
 	filesSvc := &files.Service{DB: pool}
 	fx := &sessFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc, base: base,
-		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1), cands: candStore}
+		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1), cands: candStore, relay: relay}
 	mux, err := NewRouter(Config{
 		Version: "sess-it", Pool: pool, Signer: signer,
 		Limiter: &ratelimit.Limiter{DB: pool}, Keys: keySvc,
 		Allowlist: &allowlist.Service{DB: pool}, Auditor: &audit.Logger{DB: pool},
 		Sessions: &session.Service{DB: pool}, Files: filesSvc,
 		Candidates: candStore,
+		RelayOffer: relay,
 		Diag:       diag.NewService(pool), Tus: tus.NewService(pool, filesSvc),
 		Redis: rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
 	})
