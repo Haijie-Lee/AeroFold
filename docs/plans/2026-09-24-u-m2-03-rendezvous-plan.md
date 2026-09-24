@@ -67,7 +67,7 @@ T0（侦察+契约冻结+向量）→ T1（relayoffer 包）→ T2（accept 集�
 
 ### 3.4 relayoffer 包接口（`server/internal/relayoffer`）
 
-- `type URLs struct{ RelayBase string; STUNServers []string }`（main 构造期由 AEROFOLD_PUBLIC_ORIGIN 预组装，如 `wss://<host>/m2relay/pair`、`["<host>:3478","<host>:3479"]`）。
+- `type URLs struct{ RelayBase string; STUNServers []string }`（main 构造期由 `AEROFOLD_PUBLIC_ORIGIN` 预组装——**变换规则钉死（litmus C5）：origin 形如 `https://host` → RelayBase = origin 中 scheme `https`→`wss` 替换后 + `/m2relay/pair`；STUNServers = [URL.Host+":"+p for p in STUN_PORTS]；origin 非 http(s) 开头 → 视为裸 host，RelayBase=`wss://<host>/m2relay/pair`**；未配置 → 零值 URLs 空数组）。
 - `type Service struct{ Key []byte; TTL time.Duration; URLs URLs; Now func() time.Time }`；`Configured() bool`（Key 非空）；**Now nil → time.Now（构造处兜底，stunobs RateLimiter 同判例）**。
 - `(s) Pair(sessionID string) (sid, hostTicket, guestTicket string, expiresAt time.Time, err error)`——HMAC 派生 sid/fp + relayticket.Mint×2（3.3 Claims 填值；无状态重铸=同 sid 新 jti/exp）；**副作用：`slog.Info("relay offer minted","session_id",sessionID,"sid",fmt.Sprintf("%.8s",sid))` 映射行（D8 归因；无票值）**；key 空 → ErrNotConfigured。
 - `(s) Payload(sessionID, role string) (OfferPayload, error)`——role ∉{host,guest} → ErrBadRole。
@@ -93,7 +93,7 @@ T0（侦察+契约冻结+向量）→ T1（relayoffer 包）→ T2（accept 集�
 
 ### 3.8 指标
 
-`ws_inbound_total{type,result}`（ok|bad|slow）、`stun_requests_total{result}`（respond|drop|malformed——limited 计入 drop）、`relay_offers_total{result}`（minted|not_configured）。
+`ws_inbound_total{type,result}`（ok|bad|slow；**type label：已注册类型记注册名，未注册记字面 `unknown`（不取原始字符串——防 label 基数爆炸，litmus C8）**）、`stun_requests_total{result}`（respond|drop|malformed——limited 计入 drop）、`relay_offers_total{result}`（minted|not_configured）。
 
 ### 3.9 既有接口复用点（不重写）
 
@@ -104,7 +104,7 @@ T0（侦察+契约冻结+向量）→ T1（relayoffer 包）→ T2（accept 集�
 ### T0 侦察 + 契约冻结 + 向量
 画像: 性质=文档; 难度=判断; 领域词=[契约冻结, wire-contract, 向量, 侦察]
 步骤：①摘录入口事实：compose :25-26（8080 直发）+ wsprobe 实录 URL 形态（.campaign/evidence/m1/u03/u04 证据）入 T6 引用；②`docs/architecture/wire-contract-relay.md`：C.10 增 [MODIFIED 2026-09-24] 注记（角色裁剪/HMAC sid/mint 映射日志/废除 Host 兜底）+ 追加 **C.12「信令面消息注册表与 STUN 观测口径」**节（3.2 入站注册表+外层结构、`connect.session_offer` 出站、3.3 载荷逐字、RoleMapping 冻结、**STUN 双端口 mapping 维 + filtering 维出清声明**）——原地追加不改旧行；③写 `wire/vectors/session_offer.json`（3.3 金样，ticket 字段 `<jwt-sample>` 占位+note 声明）与 `wire/vectors/stun_binding.json`（**≥6 条**：正常 bind×2[异 txn/异 src]、短包 drop、坏 cookie drop、非 Binding drop、截断属性 drop；3.5 schema，hex 用 Python `struct` 手工编码逐条复核）。
-验证期望：`grep -c 'MODIFIED 2026-09-24' docs/architecture/wire-contract-relay.md` **≥5（基线 4**，R1 实测——恒真守卫）且 `grep -c 'C.12' docs/architecture/wire-contract-relay.md` ≥1；`grep -c 'connect.session_offer' docs/architecture/wire-contract-relay.md` ≥2；`grep -c 'filtering' docs/architecture/wire-contract-relay.md` ≥1；`test -f wire/vectors/session_offer.json && test -f wire/vectors/stun_binding.json`；python json.load 双 0 且 stun 向量数 ≥6。
+验证期望：`grep -c 'MODIFIED 2026-09-24' docs/architecture/wire-contract-relay.md` **≥5（基线 4**，R1 实测——恒真守卫）且 `grep -c 'C.12' docs/architecture/wire-contract-relay.md` ≥1；`grep -c 'connect.session_offer' docs/architecture/wire-contract-relay.md` ≥2；`grep -c 'filtering' docs/architecture/wire-contract-relay.md` ≥1；`python -c "import json; json.load(open('wire/vectors/session_offer.json')); json.load(open('wire/vectors/stun_binding.json')); print('OK')"` → OK（litmus C4 可执行化）且 stun 向量数 ≥6（python 计数）。
 Interfaces: Produces C.12（T2/T3/T5 消费）+ 两向量（T1/T4）。
 
 ### T1 relayoffer 包
@@ -133,19 +133,19 @@ Interfaces: Consumes T0 stun 向量；Produces Handler/Serve/RateLimiter（T5/T6
 
 ### T5 装配 + 验收仪器
 画像: 性质=配置; 难度=集成; 领域词=[go, compose, env, 优雅停机, wsprobe, stunprobe]
-步骤：①`cmd/server/main.go`：relayoffer.Service 构造（key 空→Configured=false+warn）；URLs 由 `AEROFOLD_PUBLIC_ORIGIN` 预组装（未配→零值 URLs，空数组）；STUN 双口 Serve goroutine（`AEROFOLD_STUN_PORTS` 解析；**单口打开失败 warn+跳过该口，主面不退**）；优雅停机关 UDP；指标注册；六项 env 解析。②compose.yaml：server env 增 M2RELAY_TICKET_KEY+六项+ports 两条 udp。③**验收仪器（T6 依赖，本任务交付）**：`cmd/wsprobe` 增 `-scenario rendezvous` 模式——**自含双设备编排（不再依赖外部脚本），时序逐字（exit-gate F1-F3 修正后形态）**：①设备 A、B 各自 `POST /api/v1/devices/register` 注册（内收 wsprobe main.go:38 前例的外部脚本逻辑）→ ②**每设备两次独立 challenge**：challenge①→签名→`POST /api/v1/devices/auth/token` 得 REST token（A=token①、B=token②；prepare/pair/accept/relay-offer/keys 用）；challenge②→签名→**WS 首帧鉴权**（nonce 单次，REST 与 WS 禁复用——main.go:208-209 陷阱）；②b **A、B 先各建 WS 连接（首帧各用 challenge② 签名）——必须在 prepare 之前**（presence 在线仅由 WS 鉴权路径设置 ws.go:233/:294；/pair 有 receiver 在线二次校验 pair.go:246-253；accept 时点 offer 推送只达当前连接集 ws.Hub 无离线缓冲——晚建连则 offer 永收不到）；③REST 序列（**行为者钉死**：prepare 与 /pair 是 sender 端点、accept 是 receiver 端点，pair.go:167-180/218-232、sessions.go:207-211）：**B（receiver，token②）`POST /api/v1/receive/keys` 建 temp key（keys.go:43，明文仅回显一次，进程内变量交 A）** → A（token①）`POST /api/v1/pair/prepare`（req.Key=明文）→ A（token①）`POST /api/v1/pair`（key+files 照 pairRequest 结构）→ **响应含 session_id，记 `$SESSION_ID`** → B（token②）`POST /api/v1/sessions/{id}/accept`；同步点：**A 旁听收 `pair.accepted`（accept 只推 sender，sessions.go:255-259），B 以自身 accept 的 200 响应为同步点（B 收不到 pair.accepted——G1 禁改投递面）**；④accept 时点双方各收 `connect.session_offer`（WS 前置建连保证在册）→ 各解析本角色票；⑤**stdout 四行 NAME=value：`SESSION_ID=<uuid>`、`SID=<票面 sid>`、`HOST_TICKET=<jwt>`、`GUEST_TICKET=<jwt>`（每变量一行；SESSION_ID 与 SID 语义不同——前者=会话 UUID 供 relay-offer URL，后者=票面 HMAC sid；GUEST_TICKET 经 GET relay-offer 以 token② 拉取兜底通道实测）**；帧 dump 中 ticket 值截断前 8 字符。新增 `cmd/stunprobe`（server module 内，复用 stunobs codec）：`stunprobe -host <h> -ports 3478,3479` 发 Binding（随机 txn）→ 解 XOR-MAPPED-ADDRESS → 每口输出一行 `<port> <ip>:<port>`；④本地 `go build ./...` 全量。
+步骤：①`cmd/server/main.go`：relayoffer.Service 构造（key 空→Configured=false+warn）；URLs 由 `AEROFOLD_PUBLIC_ORIGIN` 预组装（未配→零值 URLs，空数组）；STUN 双口 Serve goroutine（`AEROFOLD_STUN_PORTS` 解析；**单口打开失败 warn+跳过该口，主面不退**）；优雅停机关 UDP；指标注册；六项 env 解析。②compose.yaml：server env 增 M2RELAY_TICKET_KEY+六项+ports 两条 udp。③**验收仪器（T6 依赖，本任务交付；下列 ①-⑤ 为场景子步序号，非任务层步骤——litmus C6 消撞号）**：`cmd/wsprobe` 增 `-scenario rendezvous` 模式——**自含双设备编排（不再依赖外部脚本），时序逐字（exit-gate F1-F3 修正后形态）**：①设备 A、B 各自 `POST /api/v1/devices/register` 注册（内收 wsprobe main.go:38 前例的外部脚本逻辑）→ ②**每设备两次独立 challenge**：challenge①→签名→`POST /api/v1/devices/auth/token` 得 REST token（A=token①、B=token②；prepare/pair/accept/relay-offer/keys 用）；challenge②→签名→**WS 首帧鉴权**（nonce 单次，REST 与 WS 禁复用——main.go:208-209 陷阱）；②b **A、B 先各建 WS 连接（首帧各用 challenge② 签名）——必须在 prepare 之前**（presence 在线仅由 WS 鉴权路径设置 ws.go:233/:294；/pair 有 receiver 在线二次校验 pair.go:246-253；accept 时点 offer 推送只达当前连接集 ws.Hub 无离线缓冲——晚建连则 offer 永收不到）；③REST 序列（**行为者钉死**：prepare 与 /pair 是 sender 端点、accept 是 receiver 端点，pair.go:167-180/218-232、sessions.go:207-211）：**B（receiver，token②）`POST /api/v1/receive/keys` 建 temp key（keys.go:43，明文仅回显一次，进程内变量交 A）** → A（token①）`POST /api/v1/pair/prepare`（req.Key=明文）→ A（token①）`POST /api/v1/pair`（key+files 照 pairRequest 结构）→ **响应含 session_id，记 `$SESSION_ID`** → B（token②）`POST /api/v1/sessions/{id}/accept`；同步点：**A 旁听收 `pair.accepted`（accept 只推 sender，sessions.go:255-259），B 以自身 accept 的 200 响应为同步点（B 收不到 pair.accepted——G1 禁改投递面）**；④accept 时点双方各收 `connect.session_offer`（WS 前置建连保证在册）→ 各解析本角色票；⑤**stdout 五行 NAME=value：`SESSION_ID=<uuid>`、`SID=<票面 sid>`、`HOST_TICKET=<jwt>`、`GUEST_TICKET=<jwt>`、`TOKEN_A=<设备 REST JWT>`（每变量一行；SESSION_ID 与 SID 语义不同——前者=会话 UUID 供 relay-offer URL，后者=票面 HMAC sid；GUEST_TICKET 经 GET relay-offer 以 token② 拉取兜底通道实测；TOKEN_A=A 的 REST token 供运维侧 curl 复验——litmus C1；凭据通道=stdout 终端回显允许、证据文件一律脱敏）**；WS 连接地址推导规则钉死（litmus C2）：由 `-api` 推导——`http://H:P` → `ws://H:P/api/v1/ws`、`https://H:P` → `wss://H:P/api/v1/ws`；帧 dump 中 ticket/token 值截断前 8 字符。新增 `cmd/stunprobe`（server module 内，复用 stunobs codec）：`stunprobe -host <h> -ports 3478,3479` 发 Binding（随机 txn）→ 解 XOR-MAPPED-ADDRESS → 每口输出一行 `<port> <ip>:<port>`；④本地 `go build ./...` 全量。
 验证期望：`go build ./...` 成功；`go test -race ./cmd/server/ ./cmd/wsprobe/ ./cmd/stunprobe/ ./internal/httpapi/` 全 PASS；`grep -c 'M2RELAY_TICKET_KEY' server/compose.yaml` ≥2；`grep -c '3478:3478/udp' server/compose.yaml` =1；`go vet ./cmd/... ./internal/...` 干净。
 Interfaces: Consumes T1-T4；Produces 部署面+两仪器（T6）。
 
 ### T6 ECS 部署 + 全链验收
 画像: 性质=操作; 难度=集成; 领域词=[ecs, deploy, 实链, stun, conformance]
-步骤：总则同 U-M2-02 T8（ssh 别名/单引号包裹/判据 ECS 侧）。**步 0 工具链前置**：`ssh ecs-prod 'go version && cd /opt/aerofold/server && go env GOPROXY'` → 无 go 或 GOPROXY 不可用时 fallback=两 probe 经 golang docker 镜像跑（`docker run --rm -v /opt/aerofold:/ao -w /ao -e GOPROXY=https://goproxy.cn,direct golang:1.27 sh -c 'go run ./cmd/…'`——ecs-environment.md :25-26 境内真相）或本地侧对公网入口跑。①部署：`git archive HEAD server/ | gzip > /tmp/m2c.tgz` → scp → `tar xzf -C /opt/aerofold` → `.env` 追加幂等行 `AEROFOLD_PUBLIC_ORIGIN`（`grep -q '^AEROFOLD_PUBLIC_ORIGIN=' .env || echo "AEROFOLD_PUBLIC_ORIGIN=https://203-0-113-10.sslip.io" >> .env`；TICKET_KEY 已在 U-M2-02 配置）→ `docker compose config` CFG_OK → `up -d --build server` → healthz ok；②STUN 监听：`ssh ecs-prod 'ss -lunp | grep -E "347[89]"'` 两口在听；公网探：**`go run ./cmd/stunprobe -host 203.0.113.10 -ports 3478,3479`（本地家宽侧）** → 两行各含映射地址——**记录型观测：两行原值入证据；相同→注明 EIM；不同→注明映射依赖 NAT 并联动挂起项（filtering/双 IP）——不设「必相同」硬断言（R2 修：非 EIM NAT 非缺陷）**——**SG 未放行（超时/拒绝）则降级 ECS 宿主机 `go run ./cmd/stunprobe -host 127.0.0.1 -ports 3478,3479` + 证据注明「公网面待 SG 放行」并上报用户**；③全链王牌（ECS 侧）：`go run ./cmd/wsprobe -scenario rendezvous -api http://127.0.0.1:8080`（compose 直发口）→ stdout **四行** NAME=value → `eval "$(…)"` 得 `$SESSION_ID/$SID/$HOST_TICKET/$GUEST_TICKET`（值不落盘不回显）→ conformance 复用 **U-M2-02 T8⑤ 全段命令形态（含 base64 rsproxy cargo config 前缀——docker run 不持久 CARGO_HOME registry 缓存，缺此步 cargo 拉取必挂死，ecs-environment.md :26）** → 期望键名级：`upgrade`/`e2e`/`pattern_host_to_guest`/`pattern_guest_to_host`/`clean_close` 全 "PASS"、`first_second_ramp`="skipped"；④**P6 复核行**：conformance 传输窗口（数秒）< TTL 3600s 即为 attach 后传输不查 exp 的行为背书（m2relay Verify-only-at-attach 实现事实，U-M2-02 代码审查锚）；⑤G4 断言：`ssh ecs-prod 'cd /opt/aerofold/server && docker compose logs server | grep -c "eyJhbGciOi" || true'` → **输出恰为 0**（grep 零命中退出码 1 经 ssh 传播会假红——R2 修）；`grep -rn --include='*.go' 'sid=%s' server/ | wc -l` → 0（本地）；⑥既有回归：healthz ok、**`curl -sk https://203-0-113-10.sslip.io/api/v1/health` → 404（经 Caddy 公开面口径；直连 :8080 为 200 属正常——exit-gate F7 钉判据对象）**、m2relay 计量面 `relay_sessions_active` 回落 0、conformance 后 `relay_sessions_created_total` 增 1（信令票→数据面闭环计数）；⑦**offer 载荷逐字断言**：`curl -s -H "Authorization: Bearer <token①>" http://127.0.0.1:8080/api/v1/sessions/$SESSION_ID/relay-offer`（**URL 用 $SESSION_ID=会话 UUID——exit-gate F4 修：非票面 sid**）→ `relay_urls` 逐字 `["wss://203-0-113-10.sslip.io/m2relay/pair"]` 且 `stun_servers` 为 host:port 两口形态。
+步骤：总则同 U-M2-02 T8（ssh 别名/单引号包裹/判据 ECS 侧）。**步 0 工具链前置**：`ssh ecs-prod 'go version && cd /opt/aerofold/server && go env GOPROXY'` → 无 go 或 GOPROXY 不可用时 fallback=两 probe 经 golang docker 镜像跑（`docker run --rm -v /opt/aerofold:/ao -w /ao -e GOPROXY=https://goproxy.cn,direct golang:1.27 sh -c 'go run ./cmd/…'`——ecs-environment.md :25-26 境内真相）或本地侧对公网入口跑。①部署：`git archive HEAD server/ | gzip > /tmp/m2c.tgz` → scp → `tar xzf -C /opt/aerofold` → `.env` 追加幂等行 `AEROFOLD_PUBLIC_ORIGIN`（`grep -q '^AEROFOLD_PUBLIC_ORIGIN=' .env || echo "AEROFOLD_PUBLIC_ORIGIN=https://203-0-113-10.sslip.io" >> .env`；TICKET_KEY 已在 U-M2-02 配置）→ `docker compose config` CFG_OK → `up -d --build server` → healthz ok；②STUN 监听：`ssh ecs-prod 'ss -lunp | grep -E "347[89]"'` 两口在听；公网探：**`go run ./cmd/stunprobe -host 203.0.113.10 -ports 3478,3479`（本地家宽侧）** → 两行各含映射地址——**记录型观测：两行原值入证据；相同→注明 EIM；不同→注明映射依赖 NAT 并联动挂起项（filtering/双 IP）——不设「必相同」硬断言（R2 修：非 EIM NAT 非缺陷）**——**SG 未放行（超时/拒绝）则降级 ECS 宿主机 `go run ./cmd/stunprobe -host 127.0.0.1 -ports 3478,3479` + 证据注明「公网面待 SG 放行」并上报用户**；③全链王牌（ECS 侧）：`go run ./cmd/wsprobe -scenario rendezvous -api http://127.0.0.1:8080`（compose 直发口）→ stdout **五行** NAME=value → `eval "$(…)"` 得 `$SESSION_ID/$SID/$HOST_TICKET/$GUEST_TICKET/$TOKEN_A`（值不落盘不回显；**$TOKEN_A 仅供 ⑦，不入证据——litmus C1**）→ conformance 复用 **U-M2-02 T8⑤ 全段命令形态（含 base64 rsproxy cargo config 前缀——docker run 不持久 CARGO_HOME registry 缓存，缺此步 cargo 拉取必挂死，ecs-environment.md :26）** → 期望键名级：`upgrade`/`e2e`/`pattern_host_to_guest`/`pattern_guest_to_host`/`clean_close` 全 "PASS"、`first_second_ramp`="skipped"；④**P6 复核行**：conformance 传输窗口（数秒）< TTL 3600s 即为 attach 后传输不查 exp 的行为背书（m2relay Verify-only-at-attach 实现事实，U-M2-02 代码审查锚）；⑤G4 断言：`ssh ecs-prod 'cd /opt/aerofold/server && docker compose logs server | grep -c "eyJhbGciOi" || true'` → **输出恰为 0**（grep 零命中退出码 1 经 ssh 传播会假红——R2 修）；`grep -rn --include='*.go' 'sid=%s' server/ | wc -l` → 0（本地）；⑥既有回归：healthz ok、**`curl -sk https://203-0-113-10.sslip.io/api/v1/health` → 404（经 Caddy 公开面口径；直连 :8080 为 200 属正常——exit-gate F7 钉判据对象）**、m2relay 计量面 `relay_sessions_active` 回落 0、conformance 后 `relay_sessions_created_total` 增 1（信令票→数据面闭环计数）；⑦**offer 载荷逐字断言**：`curl -s -H "Authorization: Bearer $TOKEN_A" http://127.0.0.1:8080/api/v1/sessions/$SESSION_ID/relay-offer`（**URL 用 $SESSION_ID=会话 UUID——exit-gate F4 修：非票面 sid；鉴权用 $TOKEN_A——litmus C1**）→ `relay_urls` 逐字 `["wss://203-0-113-10.sslip.io/m2relay/pair"]` 且 `stun_servers` 为 host:port 两口形态。
 验证期望：全链 conformance 键名级 5 PASS+1 skipped；STUN 两行记录入证据（或降级注明）；G4 断言「恰 0」/0；offer 载荷断言过；回归断言过。
 Interfaces: Consumes T5 + U-M2-02 conformance；Produces 全链证据（T7）。
 
 ### T7 gate 证据 + 收尾
 画像: 性质=文档; 难度=机械; 领域词=[证据, gate, 收尾]
-步骤：写 `.campaign/evidence/m2/u03-rendezvous.md`（全链 conformance JSON 键名级结果、STUN 实测两行/降级注明、G4 断言、SG 状态、V1-V8 核销表；**wsprobe 实录若入证据：session_offer 的 ticket 字段截断前 8 字符+…**——RAW 全文留 .caliber/exec/ 不入 git）；SRS §6.6 差异说明（connect.session_offer 新增事件；SRS 修订走 spec 域另行收编——登记待办）。
+步骤：写 `.campaign/evidence/m2/u03-rendezvous.md`（全链 conformance JSON 键名级结果、STUN 实测两行/降级注明、G4 断言、SG 状态、V1-V8 核销表；**wsprobe 实录若入证据：session_offer 的 ticket 字段截断前 8 字符+…**——RAW 全文留 .caliber/exec/ 不入 git）；SRS §6.6 差异说明（connect.session_offer 新增事件；SRS 修订走 spec 域另行收编——**登记落点=evidence 文件「差异与待办」节 + 本台账各一行，litmus C7**）。
 验证期望：`test -f .campaign/evidence/m2/u03-rendezvous.md`；证据含上列锚。
 Interfaces: Produces gate 证据。
 
@@ -154,7 +154,7 @@ Interfaces: Produces gate 证据。
 - V1 契约冻结：C.10 [MODIFIED]（总计数 ≥5 含基线 4）+ C.12 节 + filtering 出清行 + `connect.session_offer` ≥2 处；两向量文件存在且 Go 测试消费
 - V2 minter 正确性：accept 双推角色裁剪 + GET 重铸同 sid 异 jti + Verify 环回 MaxAttach=16 + 映射日志行（T1/T2 用例）
 - V3 Trickle 双向：WS 入站→对端推送 + 双通道去重恰一次 + 限流/坏帧不断链（T3 用例）
-- V4 STUN：向量全 PASS + 实测双口同映射（或降级注明）
+- V4 STUN：向量全 PASS + 实测双口**三种合格终态任一：两行相同（注明 EIM）/两行不同（注明映射依赖 NAT，联动挂起项）/降级注明（SG 未放行）**（litmus C3 口径对齐 T6②）
 - V5 全链王牌：wsprobe scenario→真票→conformance 键名级 5 PASS+1 skipped（ECS）
 - V6 G4：`docker logs | grep -c "eyJhbGciOi" || true` 输出恰为 0；`grep -rn 'sid=%s' server/ --include='*.go'`=0；映射日志无票值（T1 用例锚）；证据脱敏
 - V7 G1 回归网：§0 未知类型忽略、device.online、REST candidates、healthz/404 维持
@@ -175,7 +175,20 @@ Interfaces: Produces gate 证据。
 
 ## §7 技能消费裁定节
 
-（工序 4 彩排后回写预绑定；当前占位。）
+（工序 4 litmus 彩排后预绑定——**默认消费**，dispatch 边界偏离须记 ledger Ruling。litmus：8 条执行级困惑全落修（C1 TOKEN_A 通道/C2 WS 地址推导/C3 V4 三终态/C4 断言可执行化/C5 URLs 变换规则/C6 撞号/C7 登记落点/C8 label 基数），总体判断修正后「可一次走通」。）
+
+| 任务 | 预绑定组件（routing.yaml 名） | 用途 |
+|---|---|---|
+| T0 | contract-first | C.12 信令注册表+两向量 schema 冻结 |
+| T1 | test-driven-development; golang-testing | 先红后绿；表驱动 ≥9+-race |
+| T2 | api-design; error-handling; golang-testing | relay-offer 端点幂等/错误语义；typed error kind→码还原；集成 ≥7 |
+| T3 | golang-patterns; error-handling; golang-testing | Inbound 注册表+限流接线；坏帧分级不回错误帧；fakeClock 确定性 |
+| T4 | test-driven-development; golang-testing; golang-patterns | 编解码先红后绿；向量表驱动+fake clock；UDP 生命周期 |
+| T5 | deployment-patterns; golang-patterns | compose env/端口发布；双 UDP goroutine 优雅关停 |
+| T6 | deployment-patterns; systematic-debugging（触发式：实链异常时） | ECS 步序/健康检查/回滚锚；根因归因 |
+| T7 | （无——机械证据写作） | — |
+
+审查面（分席消费，不属执行者）：code-review、security-review（routing stages=[review]）。
 
 ## §8 交接
 
