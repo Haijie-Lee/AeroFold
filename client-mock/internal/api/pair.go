@@ -11,7 +11,7 @@ import (
 
 // keyTable — 有效密钥恰两把（契约矩阵「设备/密钥 mock 值」行）；表外一律 KEY_INVALID 403。
 var keyTable = map[string]string{
-	"AF7K-2M9Q":                 "temp",
+	"AF7K-2M9Q":                  "temp",
 	"AF-2M9QX8VHKND4TQEC7RJ1PW5": "fixed",
 }
 
@@ -64,7 +64,7 @@ type pairReq struct {
 // 两密钥形态字段并给（{session_id} ⊂ {session_id,state,expires_at,...}）：契约 §3.5 是
 // 「或」关系，§0 允许字段超集，下游 consent/GET 均需 session_id（plan T2 定稿）。
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
-	dev := deviceFrom(r)
+	dev, _ := deviceFrom(r)
 	idemKey := r.Header.Get("Idempotency-Key")
 	if idemKey == "" {
 		validationErr(w, r, "Idempotency-Key")
@@ -109,9 +109,9 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		resp = map[string]any{"session_id": sess.SessionID}
 	} else {
 		resp = map[string]any{
-			"session_id":             sess.SessionID,
-			"state":                  "pending",
-			"expires_at":             expiresAt.UTC().Format(time.RFC3339),
+			"session_id":              sess.SessionID,
+			"state":                   "pending",
+			"expires_at":              expiresAt.UTC().Format(time.RFC3339),
 			"confirm_timeout_seconds": 120,
 		}
 	}

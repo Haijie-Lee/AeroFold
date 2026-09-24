@@ -5,18 +5,25 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Haijie-Lee/AeroFold/client-mock/internal/store"
 )
 
-// Server — 持 store 的路由装配体；测试经 Handler() 套 httptest 真服务器（禁 fake conn）。
+// Server — 持 store 的路由装配体；hub = WS 连接表，consents = 会话降级确认决策通道。
+// 测试经 Handler() 套 httptest 真服务器（禁 fake conn）。
 type Server struct {
-	st *store.Store
+	st       *store.Store
+	hub      *wsHub
+	mu       sync.Mutex
+	consents map[string]chan string
 }
 
 // NewServer — 装配入口。
-func NewServer(st *store.Store) *Server { return &Server{st: st} }
+func NewServer(st *store.Store) *Server {
+	return &Server{st: st, hub: newWSHub(), consents: map[string]chan string{}}
+}
 
 // Handler — 注册全部路由并包鉴权；后续任务（T2 pair、T3 sessions、T4 ws/__mock）
 // 在此追加 HandleFunc 行。
@@ -36,6 +43,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{id}/path", s.handleSessionPath)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/resume-state", s.handleSessionResumeState)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/files", s.handleSessionFiles)
+	mux.HandleFunc("GET /api/v1/ws", s.handleWS)
+	// /__mock/* 控制面（MOCK-ONLY，免鉴权——鉴权豁免面）
+	mux.HandleFunc("POST /__mock/receiver/online", s.handleMockReceiverOnline)
+	mux.HandleFunc("POST /__mock/scenario", s.handleMockScenario)
+	mux.HandleFunc("POST /__mock/consent", s.handleMockConsent)
+	mux.HandleFunc("GET /__mock/state", s.handleMockState)
 	return s.auth(mux)
 }
 
@@ -71,8 +84,8 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		dev := s.st.DeviceByToken(bearerToken(r))
-		if dev == nil {
+		dev, ok := s.st.DeviceByToken(bearerToken(r))
+		if !ok {
 			writeErr(w, r, "DEVICE_AUTH_FAILED", nil)
 			return
 		}
@@ -82,10 +95,10 @@ func (s *Server) auth(next http.Handler) http.Handler {
 
 type deviceCtxKey struct{}
 
-// deviceFrom — 取鉴权中间件挂入的本设备。
-func deviceFrom(r *http.Request) *store.Device {
-	dev, _ := r.Context().Value(deviceCtxKey{}).(*store.Device)
-	return dev
+// deviceFrom — 取鉴权中间件挂入的本设备（值拷贝）。
+func deviceFrom(r *http.Request) (store.Device, bool) {
+	dev, ok := r.Context().Value(deviceCtxKey{}).(store.Device)
+	return dev, ok
 }
 
 // bearerToken — 解 `Authorization: Bearer <token>`；形态不符返回空串（必然查表失败 → 401）。

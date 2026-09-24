@@ -110,12 +110,12 @@ func New() *Store {
 }
 
 // RegisterDevice — 动态注册：device_id = dev-+12hex，server_nonce = 32hex，
-// token = mocktok-+16hex（矩阵「token」「device_id」行）。
-func (s *Store) RegisterDevice(pub []byte, platform, name string) *Device {
+// token = mocktok-+16hex（矩阵「token」「device_id」行）。返回值拷贝（读不持内指针）。
+func (s *Store) RegisterDevice(pub []byte, platform, name string) Device {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dev := &Device{
-		DeviceID:  "dev-" + randHex(6),  // 6 字节 = 12 hex
+	dev := Device{
+		DeviceID:  "dev-" + randHex(6), // 6 字节 = 12 hex
 		Platform:  platform,
 		Name:      name,
 		PublicKey: pub,
@@ -124,28 +124,38 @@ func (s *Store) RegisterDevice(pub []byte, platform, name string) *Device {
 		Nonce:     randHex(16), // 16 字节 = 32 hex
 		Token:     "mocktok-" + randHex(8),
 	}
-	s.devices[dev.DeviceID] = dev
-	s.tokens[dev.Token] = dev
+	s.devices[dev.DeviceID] = &dev
+	s.tokens[dev.Token] = &dev
 	return dev
 }
 
-// DeviceByToken — Bearer 鉴权查表；未命中返回 nil（调用方回 401 DEVICE_AUTH_FAILED）。
-func (s *Store) DeviceByToken(token string) *Device {
+// DeviceByToken — Bearer 鉴权查表；未命中 ok=false（调用方回 401 DEVICE_AUTH_FAILED）。
+// 返回拷贝：读路径持锁取快照，防与字段写并发（R4，-race 实证）。
+func (s *Store) DeviceByToken(token string) (Device, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.tokens[token]
+	d, ok := s.tokens[token]
+	if !ok {
+		return Device{}, false
+	}
+	return *d, true
 }
 
-// DeviceByID — presence/会话归属查表。
-func (s *Store) DeviceByID(id string) *Device {
+// DeviceByID — presence/会话归属查表（值拷贝，同上）。
+func (s *Store) DeviceByID(id string) (Device, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.devices[id]
+	d, ok := s.devices[id]
+	if !ok {
+		return Device{}, false
+	}
+	return *d, true
 }
 
-// Receiver — 预置接收端（pair 在线复检、presence、场景驱动的目标）。
-func (s *Store) Receiver() *Device {
-	return s.DeviceByID("dev-receiver-01")
+// Receiver — 预置接收端（New 必播种，直接解引用安全）。
+func (s *Store) Receiver() Device {
+	d, _ := s.DeviceByID("dev-receiver-01")
+	return d
 }
 
 // SetReceiverOnline — 接收端在线切换：/__mock/receiver/online（T4）与测试直切（T2-A2 备注的
@@ -162,7 +172,8 @@ func (s *Store) SetReceiverOnline(online bool) {
 
 // CreateSession — 建会话并按创建序入账（sessionOrder 尾部 = 最新会话，
 // /__mock/scenario 省略 session_id 时取它）。state 由调用方给（fixed→accepted、temp→pending）。
-func (s *Store) CreateSession(devID, key, keyType, state string, files []FileMeta, ipv6Enabled bool, expiresAt *time.Time) *Session {
+// 返回值拷贝（读不持内指针，R4）。
+func (s *Store) CreateSession(devID, key, keyType, state string, files []FileMeta, ipv6Enabled bool, expiresAt *time.Time) Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -180,14 +191,18 @@ func (s *Store) CreateSession(devID, key, keyType, state string, files []FileMet
 	}
 	s.sessions[sess.SessionID] = sess
 	s.sessionOrder = append(s.sessionOrder, sess.SessionID)
-	return sess
+	return *sess
 }
 
-// SessionByID — 属主校验由调用方做（404 语义含「不属于本设备」）。
-func (s *Store) SessionByID(id string) *Session {
+// SessionByID — 会话查询（值拷贝；归属校验由调用方做，404 语义含「不属于本设备」）。
+func (s *Store) SessionByID(id string) (Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sessions[id]
+	sess, ok := s.sessions[id]
+	if !ok {
+		return Session{}, false
+	}
+	return *sess, true
 }
 
 // LatestSessionID — 最新创建的会话；无会话返回空串。
@@ -237,6 +252,28 @@ func (s *Store) PutIdem(key, devID string, status int, body []byte) {
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
 	s.idem[key+"|"+devID] = IdemEntry{Status: status, Body: body, At: time.Now()}
+}
+
+// Devices — 全量设备快照（/__mock/state dump 用；浅拷贝只读）。
+func (s *Store) Devices() []Device {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		out = append(out, *d)
+	}
+	return out
+}
+
+// Sessions — 全量会话快照（/__mock/state dump 用；浅拷贝只读）。
+func (s *Store) Sessions() []Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		out = append(out, *sess)
+	}
+	return out
 }
 
 // randHex — crypto/rand 出 n 字节并 hex 编码（测试断言依赖 hex 小写与定长）。

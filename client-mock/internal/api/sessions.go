@@ -21,11 +21,12 @@ var candidateTypes = map[string]bool{"lan": true, "ipv4_srflx": true, "ipv6": tr
 
 // sessionOf — 归属校验一体化的读点：不存在或不属本设备一律 404 SESSION_NOT_FOUND
 // （契约语义：404 同时覆盖「不存在」与「不属于本设备」，不泄露他人会话存在性）。
-func (s *Server) sessionOf(r *http.Request, id string) (*store.Session, bool) {
-	dev := deviceFrom(r)
-	sess := s.st.SessionByID(id)
-	if sess == nil || sess.DeviceID != dev.DeviceID {
-		return nil, false
+// 返回值拷贝：读路径持锁取快照，与场景 goroutine 的 MutateSession 写隔离（R4，-race 实证）。
+func (s *Server) sessionOf(r *http.Request, id string) (store.Session, bool) {
+	dev, _ := deviceFrom(r)
+	sess, ok := s.st.SessionByID(id)
+	if !ok || sess.DeviceID != dev.DeviceID {
+		return store.Session{}, false
 	}
 	return sess, true
 }
@@ -53,7 +54,7 @@ func (s *Server) handleSessionGet(w http.ResponseWriter, r *http.Request) {
 // transition — accept/reject 共用推进：pending → 目标态；其余 409（T3「同冲突规则」）。
 func (s *Server) transition(w http.ResponseWriter, r *http.Request, target string, apply func(*store.Session)) {
 	id := r.PathValue("id")
-	dev := deviceFrom(r)
+	dev, _ := deviceFrom(r)
 	err := s.st.MutateSession(id, func(sess *store.Session) error {
 		if sess.DeviceID != dev.DeviceID {
 			return store.ErrNotFound
@@ -106,7 +107,7 @@ type candidatesReq struct {
 // handleSessionCandidatesPost — Idempotency-Key 必带（契约 §2.4 强制面）；C6：
 // ipv6_enabled=false（创建时记录）时候选含 `:` 的 ipv6 地址 → 400 VALIDATION_FAILED。
 func (s *Server) handleSessionCandidatesPost(w http.ResponseWriter, r *http.Request) {
-	dev := deviceFrom(r)
+	dev, _ := deviceFrom(r)
 	idemKey := r.Header.Get("Idempotency-Key")
 	if idemKey == "" {
 		validationErr(w, r, "Idempotency-Key")

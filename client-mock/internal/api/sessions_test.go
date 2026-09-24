@@ -8,16 +8,15 @@ import (
 	"testing"
 )
 
-// createSession — 受保护端点前置：register → receiver 直切 online → pair（临时密钥）
-// → pending session_id。idemKey 必须逐调用唯一（幂等缓存会回放）。
-func createSession(t *testing.T, ts *apiTestEnv, ipv6Enabled bool) string {
+// createSessionFor — 指定设备的会话创建（T4-A3 每客户端独立设备/会话用）。
+func createSessionFor(t *testing.T, env *apiTestEnv, dev *testDevice, ipv6Enabled bool) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
 		"key":          "AF7K-2M9Q",
 		"files":        []map[string]any{{"rel_path": "a.txt", "size": 10}},
 		"ipv6_enabled": ipv6Enabled,
 	})
-	status, respBody := postJSON(t, ts.URL+"/api/v1/pair", ts.Dev.Token, fmt.Sprintf("t3-%d", ts.nextIdem()), body)
+	status, respBody := postJSON(t, env.URL+"/api/v1/pair", dev.Token, fmt.Sprintf("t3-%d", env.nextIdem()), body)
 	if status != http.StatusOK {
 		t.Fatalf("pair status = %d, want 200（resp=%s）", status, respBody)
 	}
@@ -29,6 +28,12 @@ func createSession(t *testing.T, ts *apiTestEnv, ipv6Enabled bool) string {
 		t.Fatalf("pair 响应缺 session_id: %s", respBody)
 	}
 	return out.SessionID
+}
+
+// createSession — 用环境默认设备建会话。
+func createSession(t *testing.T, env *apiTestEnv, ipv6Enabled bool) string {
+	t.Helper()
+	return createSessionFor(t, env, env.Dev, ipv6Enabled)
 }
 
 // apiTestEnv — 一个用例的完整前置（真服务器 URL + 已注册设备 + idem 序列）。

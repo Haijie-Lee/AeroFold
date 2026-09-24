@@ -37,7 +37,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 // handleMe — 本设备信息。mock 单连接语义下 online 恒 true（契约矩阵「devices 读面」行）。
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	dev := deviceFrom(r)
+	dev, _ := deviceFrom(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_id":    dev.DeviceID,
 		"platform":     dev.Platform,
@@ -59,8 +59,8 @@ type presenceResp struct {
 // （mock 简化，不回 404——入对账注记，T5）。
 func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	dev := s.st.DeviceByID(id)
-	if dev == nil {
+	dev, ok := s.st.DeviceByID(id)
+	if !ok {
 		writeJSON(w, http.StatusOK, presenceResp{DeviceID: id, Online: false})
 		return
 	}
