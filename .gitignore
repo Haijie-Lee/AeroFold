@@ -6,3 +6,4 @@ __pycache__/
 poc/**/target/
 .env
 tools/m2probe/m2probe.exe
+server/m2relay.exe
