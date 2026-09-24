@@ -1,6 +1,7 @@
 // hub.go 承载 m2relay 会话数据面的会话中枢（U-M2-02 plan T3）：
 //   - §3.3 生命周期状态机（WAIT_PEER/RELAYED/TOMBSTONE + attach 计数第 5 步在本层）
-//   - leg 双腿泵：读泵（credit 扣减→有界池）/ 写泵（池→Shaper→对端，G5 切块规划）
+//   - leg 双腿泵：读泵（credit 扣减→有界池）/ 写泵（池→Shaper→对端，G5 切块规划；
+//     teardown 的 close 帧由该腿写泵末位代发——数据→close 同 goroutine 结构保序）
 //   - §3.4 CREDIT 记账与 GrantTick 授予泵体（litmus#6：T5 只挂 1s ticker 调用）
 //   - §3.5 close code 注册表（含 4008）与 stall 先行于保活判死的时序解（G6/R1）
 //   - Metrics 计量钩子经接口注入（装配归 T5，本包不 import prometheus）
@@ -494,12 +495,12 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 		}
 		legs = append(legs, lg)
 		lg.dead.Store(true)
-		// 刻意不在此处 cancel：coder/websocket 对 Read/Write ctx 取消的处置是 Abrupt
-		// close（conn.go setupReadTimeout/setupWriteTimeout 的 AfterFunc c.close()，TCP
-		// FIN 无 close 帧）——cancel 先行会让 closings 里的 close code 永远到不了客户端
-		//（U-M2-02 T5 真 conn 实测：客户端只见 EOF）。停泵统一下沉到 finalizeLegs：
-		// close 帧落地之后再 cancel。池先关：写泵「先排空存货后报关」路径不依赖 cancel。
-		lg.pool.close()
+		// 刻意不在此处 cancel leg ctx：coder/websocket 对 Read/Write ctx 取消的处置是
+		// Abrupt close（conn.go setupReadTimeout/setupWriteTimeout 的 AfterFunc c.close()，
+		// TCP FIN 无 close 帧）——cancel 先行会让 close code 永远到不了客户端（U-M2-02
+		// T5 真 conn 实测：客户端只见 EOF）。leg ctx 停泵统一下沉到 finalizeLegs：close
+		// 帧落地之后再 cancel。关池与写泵 ctx 的 cancel 在下方收编段（close 意图投递
+		// 之后，顺序不可换）。
 	}
 	var grace timer
 	if kind == teardownTombstone && s.state == stateRelayed {
@@ -544,6 +545,36 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 			closings = append(closings, legClose{p, CodePeerGone, ReasonPeerGone})
 		}
 	}
+	// 收编（两段式，段间顺序不可换）：①对全部有泵腿投递 close 意图——写泵排空池
+	// 存货+carry 残余后由泵末位代发 close 帧，数据→close 同 goroutine 结构保序（G5
+	// 尾块例外成立前提；2026-09-24 阶段 5 V5：旧直发与写泵残余 flush 并发竞争同一
+	// conn，Close 先落则尾块丢失）。无泵腿（WAIT_PEER 等）留 finalizeLegs 直发。
+	// ②再统一关池+停泵 ctx。两段不可交错：泵与池交叉（guest 泵阻塞在 host 池上），
+	// 边投边关会让先关的池提前唤醒对腿泵，抢在其意图投递前退出——意图孤儿、close
+	// 永不到达（2026-09-24 用例 11 实证）。投递全部先于关池，泵退出循环时意图必已
+	// 就位。pumpCancel 只解阻塞泵的 Wait/pop，不触碰 conn（与 leg ctx 不同）。
+	intents := make(map[*leg]legClose, len(closings))
+	for _, lc := range closings {
+		if lc.code != 0 { // code=0 = 该腿 conn 已死，无帧可发
+			intents[lc.lg] = lc
+		}
+	}
+	direct := make([]legClose, 0, len(closings))
+	for _, lg := range legs {
+		if lc, ok := intents[lg]; ok {
+			if lg.shaper != nil {
+				lg.depositClose(lc)
+			} else {
+				direct = append(direct, lc)
+			}
+		}
+	}
+	for _, lg := range legs {
+		lg.pool.close()
+		if lg.pumpCancel != nil {
+			lg.pumpCancel()
+		}
+	}
 	gone := s.state == stateGone
 	s.mu.Unlock()
 
@@ -559,18 +590,21 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 	}
 	// s.cancel 的决定在此刻做出（状态已定）：TOMBSTONE 会话必须保住 s.ctx——graceWatch
 	// 挂其上等宽限期、grace 内重挂的新腿也派生自它；其余（即刻 GC）才随 finalizeLegs 终结
-	go h.finalizeLegs(s, kind != teardownTombstone, legs, closings)
+	go h.finalizeLegs(s, kind != teardownTombstone, legs, direct)
 }
 
-// finalizeLegs 腿收尾唯一出口。顺序不可换：先对在途腿发 close 帧（此刻 conn 尚活着、
-// 尚无任何 cancel——§3.5 close code 注册表因此才可达客户端），再 cancel 兜底停掉池外
-// 残余（保活定时器、挂起的 Ping 等）；Close 本身会解除该腿 Read/Ping 阻塞，不依赖
-// cancel。cancelSession=true 时终结会话 ctx（即刻 GC 类收尾）；TOMBSTONE 收尾传 false
-// ——graceWatch 与重挂新腿都挂在 s.ctx 上。最后等全部腿（含未获 close 帧的死腿——
-// 对端先断者）泵落定才关 done：/pair handler 挂在 done 上，漏关任意一腿都会让它永挂
-// （也拖死 srv.Shutdown 的 drain）。
-func (h *Hub) finalizeLegs(s *session, cancelSession bool, legs []*leg, closings []legClose) {
-	for _, lc := range closings {
+// finalizeLegs 腿收尾唯一出口。顺序不可换：有泵腿的 close 帧已由写泵末位代发
+// （teardown 收编段——直发会与写泵残余 flush 并发竞争同一 conn），此处先有界等写泵
+// 退出（awaitWritePumps：病态未退才兜底强关），再对无泵腿直发 close 帧（此刻 conn
+// 尚活着、尚无任何 leg cancel——§3.5 close code 注册表因此才可达客户端），最后
+// cancel 兜底停掉池外残余（保活定时器、挂起的 Ping 等）；Close 本身会解除该腿
+// Read/Ping 阻塞，不依赖 cancel。cancelSession=true 时终结会话 ctx（即刻 GC 类收尾）；
+// TOMBSTONE 收尾传 false——graceWatch 与重挂新腿都挂在 s.ctx 上。最后等全部腿（含
+// 未获 close 帧的死腿——对端先断者）泵落定才关 done：/pair handler 挂在 done 上，
+// 漏关任意一腿都会让它永挂（也拖死 srv.Shutdown 的 drain）。
+func (h *Hub) finalizeLegs(s *session, cancelSession bool, legs []*leg, direct []legClose) {
+	h.awaitWritePumps(legs)
+	for _, lc := range direct {
 		if lc.code != 0 { // code=0 = 该腿 conn 已死，无帧可发（语义同原实现）
 			_ = lc.lg.conn.Close(lc.code, lc.reason)
 		}
@@ -586,6 +620,32 @@ func (h *Hub) finalizeLegs(s *session, cancelSession bool, legs []*leg, closings
 	}
 	for _, lg := range legs {
 		close(lg.done)
+	}
+}
+
+// pumpDrainWindow finalizeLegs 等写泵末位代发 close 的实时窗口上界。正常路径泵在池关
+// 后 μs 级退出（awaitWritePumps 即刻返回，不付窗口）；超时=泵病态（如 conn 写挂死）。
+// 独立常量：生产侧自有界限，不复用测试侧 schedWait。
+const pumpDrainWindow = 5 * time.Second
+
+// awaitWritePumps 有界等待各腿写泵退出。超时兜底=旧实现「finalizeLegs 直发 close」
+// 语义：意图仍在（泵未取走）则按意图码直发；随后强关 conn 解除泵可能挂死的写（泵的
+// 写败路径自会无害退场）。takeClose 恰一次语义保证泵与兜底不双发同一意图帧；真库
+// conn.Close 二次调用仅报错不发帧，fake 仅病态路径可达此处。
+func (h *Hub) awaitWritePumps(legs []*leg) {
+	for _, lg := range legs {
+		if lg.shaper == nil {
+			continue // 无泵腿：无 pumpDone 可等（close 由直发路径处理）
+		}
+		select {
+		case <-lg.pumpDone:
+		case <-time.After(pumpDrainWindow):
+			if ci := lg.takeClose(); ci != nil {
+				_ = lg.conn.Close(ci.code, ci.reason)
+			} else {
+				_ = lg.conn.Close(CodePeerGone, ReasonPeerGone)
+			}
+		}
 	}
 }
 
@@ -610,30 +670,32 @@ func (h *Hub) expireTombstone(s *session) bool {
 		return false
 	}
 	s.state = stateGone
+	var legs []*leg
 	var closings []legClose
 	for _, lg := range []*leg{s.host, s.guest} {
 		if lg == nil || lg.dead.Load() {
 			continue
 		}
 		lg.dead.Store(true)
+		legs = append(legs, lg)
+		lc := legClose{lg, CodePeerGone, ReasonPeerGone}
+		if lg.shaper != nil {
+			// 防御对齐 teardown 收编段：TOMBSTONE 在途腿理论无写泵（双腿到齐即离开
+			// TOMBSTONE）；若配置演进出了泵，同走投递路径保住「尾块先于 close」不变量
+			lg.depositClose(lc)
+		} else {
+			closings = append(closings, lc)
+		}
 		lg.pool.close()
-		closings = append(closings, legClose{lg, CodePeerGone, ReasonPeerGone})
+		if lg.pumpCancel != nil {
+			lg.pumpCancel()
+		}
 	}
 	s.stopTimersLocked()
 	s.mu.Unlock()
 	h.removeSession(s)
-	go h.finalizeLegs(s, true, legsOf(closings), closings)
+	go h.finalizeLegs(s, true, legs, closings)
 	return true
-}
-
-// legsOf closings 里的腿集合（expireTombstone 的全部在途腿都在 closings 中：dead 腿
-// 已由前次 teardown 的 finalizeLegs 收口，不在本场）。
-func legsOf(closings []legClose) []*leg {
-	ls := make([]*leg, 0, len(closings))
-	for _, lc := range closings {
-		ls = append(ls, lc.lg)
-	}
-	return ls
 }
 
 // waitPeerWatch WAIT_PEER 超时（§3.3）：host 关 4006，会话 GC（无对端不进 TOMBSTONE）。
@@ -670,6 +732,32 @@ type leg struct {
 	dead   atomic.Bool
 	wg     sync.WaitGroup
 	done   chan struct{}
+
+	// 写泵句柄（startWritePump 置值；调用点 enterRelayedLocked 与 teardown 均持
+	// s.mu，读写无竞争）。pumpCtx 只归写泵：teardown cancel 它以解阻塞 Wait/pop，
+	// 绝不触碰 conn（与 leg ctx 的 Abrupt-close 语义隔离，保 close code 可达）。
+	pumpCtx    context.Context
+	pumpCancel context.CancelFunc
+	pumpDone   chan struct{}
+
+	closeMu     sync.Mutex
+	closeIntent *legClose // teardown 投递 → 写泵末位取走代发（takeClose 恰一次）
+}
+
+// depositClose 投递 close 意图（teardown 收编段专用；teardown 幂等保证单次投递）。
+func (lg *leg) depositClose(lc legClose) {
+	lg.closeMu.Lock()
+	lg.closeIntent = &lc
+	lg.closeMu.Unlock()
+}
+
+// takeClose 取走 close 意图：写泵末位与 finalizeLegs 兜底二选一，恰一次。
+func (lg *leg) takeClose() *legClose {
+	lg.closeMu.Lock()
+	ci := lg.closeIntent
+	lg.closeIntent = nil
+	lg.closeMu.Unlock()
+	return ci
 }
 
 func (lg *leg) touchIn() { lg.lastIn.Store(lg.hub.cfg.Clock.Now().UnixNano()) }
@@ -853,14 +941,23 @@ func (h *Hub) stalled(s *session) bool {
 
 // startWritePump 写泵：src 池 → dest.shaper 整形 → dest conn。relay→client 切块
 // 规划（G5）：carry 累计，恒以 ≥16B 消息发出；尾块 <16B 滞留与后续字节合并；流结束
-// （池关/会话终）残余尾块原样 flush——G5 唯一例外。
+// （池关/会话终）残余尾块原样 flush——G5 唯一例外。收尾序（2026-09-24 阶段 5 V5
+// 裁定）：①不再整形，排空池存货+carry 残余原样 flush（pop 先排空存货再报关闭）；
+// ②末位代发 teardown 投递的 close 帧——数据→close 同 goroutine 结构保序，尾块永不
+// 因并行 Close 而丢失；close 写失败静默（conn 已死 harmless，语义同旧直发的 _ = 忽略）。
 func (h *Hub) startWritePump(dest, src *leg) {
 	dest.wg.Add(1)
+	// 泵私有 ctx：父链挂 leg ctx（finalizeLegs 级联兜底）；teardown 只 cancel 它
+	// 解阻塞 Wait/pop——cancel 泵 ctx 不触碰 conn，close code 可达性不受影响
+	pctx, pcancel := context.WithCancel(dest.ctx)
+	dest.pumpCtx, dest.pumpCancel, dest.pumpDone = pctx, pcancel, make(chan struct{})
 	go func() {
 		defer dest.wg.Done()
+		defer close(dest.pumpDone)
+		defer pcancel()
 		var carry []byte
 		for {
-			chunk, ok := src.pool.pop(dest.ctx)
+			chunk, ok := src.pool.pop(pctx)
 			if !ok {
 				break
 			}
@@ -869,22 +966,37 @@ func (h *Hub) startWritePump(dest, src *leg) {
 				continue // 尾块滞留：与后续字节合并（G5）
 			}
 			if !h.shapeAndWrite(dest, carry) {
-				return
+				break // 收尾：Wait 被泵 ctx 打断，或写败（teardown 已在 shapeAndWrite 内触发）
 			}
 			carry = carry[:0]
 		}
-		// G5 唯一例外：流结束残余尾块原样 flush（≤15B；会话终态，绕过整形降低拆链延迟）
+		// G5 唯一例外：流结束残余原样 flush（会话终态，绕过整形降低拆链延迟）。
+		// pop 先排空存货再报关闭 ⟹ 此循环把池内滞留（含 stall 积压）一并带走
+		for {
+			chunk, ok := src.pool.pop(pctx)
+			if !ok {
+				break
+			}
+			carry = append(carry, chunk...)
+		}
 		if len(carry) > 0 {
 			_ = dest.conn.Write(context.Background(), websocket.MessageBinary, carry)
+		}
+		// 末位代发 close 帧：teardown 不再直发（防与上方 flush 竞争同一 conn）
+		if ci := dest.takeClose(); ci != nil {
+			_ = dest.conn.Close(ci.code, ci.reason)
 		}
 	}()
 }
 
 // shapeAndWrite 整形后整块写给 dest 腿。整形用 Wait（全有或全无）：部分授予会把
-// ≥16B 块切碎成 <16B 消息破 G5，故整块等足再发。返回 false=会话收尾，写泵退出。
+// ≥16B 块切碎成 <16B 消息破 G5，故整块等足再发。返回 false=会话收尾，写泵转收尾序。
+// Wait 用泵 ctx（teardown 可解阻塞）；数据写用 leg ctx——泵 ctx 在 teardown 即取消，
+// 若用它写 conn，coder/websocket 会 Abrupt close（TCP FIN 无 close 帧）令 close code
+// 不可达（teardown 注释同源）；leg ctx 由 finalizeLegs 在泵退出后才取消。
 func (h *Hub) shapeAndWrite(dest *leg, msg []byte) bool {
 	start := h.cfg.Clock.Now()
-	err := dest.shaper.Wait(dest.ctx, int64(len(msg)))
+	err := dest.shaper.Wait(dest.pumpCtx, int64(len(msg)))
 	h.cfg.Metrics.ShaperWait(h.cfg.Clock.Now().Sub(start))
 	if err != nil {
 		return false

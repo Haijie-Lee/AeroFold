@@ -126,6 +126,23 @@ type fakeConn struct {
 	readSig  chan struct{}
 	closeCh  chan fakeCloseRec
 	writeSig chan struct{}
+
+	events []fakeEvent // write/close 全事件序（顺序断言用例依赖；mu 保护）
+}
+
+// fakeEvent conn 上一次动作的记录：kind="write" 携带字节数 n；kind="close" 携带码与理由。
+type fakeEvent struct {
+	kind   string
+	n      int
+	code   websocket.StatusCode
+	reason string
+}
+
+// eventLog 事件序副本（-race 下禁裸读共享字段）。
+func (c *fakeConn) eventLog() []fakeEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]fakeEvent(nil), c.events...)
 }
 
 func newFakeConn(name string) *fakeConn {
@@ -215,6 +232,7 @@ func (c *fakeConn) Write(ctx context.Context, _ websocket.MessageType, p []byte)
 	b := make([]byte, len(p)) // 写泵 carry 会复用底层数组，记录必须持独立副本
 	copy(b, p)
 	c.writes = append(c.writes, b)
+	c.events = append(c.events, fakeEvent{kind: "write", n: len(p)})
 	select {
 	case c.writeSig <- struct{}{}:
 	default:
@@ -233,6 +251,8 @@ func (c *fakeConn) Ping(context.Context) error {
 func (c *fakeConn) Close(code websocket.StatusCode, reason string) error {
 	c.mu.Lock()
 	c.closed = true
+	// 事件先于 closeCh 投递记账：awaitClose 返回 ⟹ 事件序已可断言
+	c.events = append(c.events, fakeEvent{kind: "close", code: code, reason: reason})
 	c.mu.Unlock()
 	select {
 	case c.closeCh <- fakeCloseRec{code, reason}:
@@ -962,6 +982,35 @@ func TestHubG5ResidualFlushAtStreamEnd(t *testing.T) {
 	writes := gc.dataWrites()
 	if len(writes) != 1 || len(writes[0]) != 10 {
 		t.Fatalf("残余尾块应原样 flush 为单条 10B，实得 %v", writes)
+	}
+}
+
+// 用例 20（teardown×G5 保序，2026-09-24 阶段 5 V5 缺陷修复回归钉）：干净关时对端
+// 必须先收 10B 残余 Write、后收 Close(1000)——事件序错即红。旧实现 finalizeLegs
+// 直发 close 与写泵残余 flush 并发竞争同一 conn，Close 先落则 Write 失败、尾块丢失
+//（违反 G5 流结束 flush 例外的成立前提：对端先收全数据再收 close）。
+func TestHubG5TailFlushOrderedBeforeCloseFrame(t *testing.T) {
+	fx := newHubFixture(func(c *Config) { c.NewShaper = fastShaper })
+	sid := testSID(20)
+	hc, gc := fx.pair(t, sid, 4)
+
+	hc.inject(bytes.Repeat([]byte{5}, 10)) // <16B：滞留写泵 carry
+	waitFor(t, schedWait, func() bool { return fx.met.bytesFor("host", DirIngress) == 10 })
+	hc.closeFromPeer(websocket.StatusNormalClosure)
+
+	if rec := awaitClose(t, gc, schedWait); rec.code != websocket.StatusNormalClosure {
+		t.Fatalf("对端 close code=%d，应为 1000", rec.code)
+	}
+	evs := gc.eventLog()
+	if len(evs) < 2 {
+		t.Fatalf("对端事件 %v 不足 2 条（应至少 write+close 各一）", evs)
+	}
+	last, prev := evs[len(evs)-1], evs[len(evs)-2]
+	if last.kind != "close" || last.code != websocket.StatusNormalClosure {
+		t.Fatalf("末位事件应 close(1000)，实得 %+v（全序 %v）", last, evs)
+	}
+	if prev.kind != "write" || prev.n != 10 {
+		t.Fatalf("close 前一事件应 10B 残余 write，实得 %+v（全序 %v）", prev, evs)
 	}
 }
 
