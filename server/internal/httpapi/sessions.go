@@ -23,6 +23,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
@@ -55,6 +56,12 @@ type sessionDeps struct {
 	// 消费，path/resume-state 不消费）。nil 容忍沿 Files 判例：缺席时仅不挂
 	// candidates 双路由（router.go），组内既有路由不受影响。
 	Candidates *candidates.Store
+	// RelayOffer 中继票 minter（U-M2-03 T2 装配；GET relay-offer 路由挂载前置 +
+	// accept 的 connect.session_offer 双推消费）。nil 容忍沿 Files 判例：缺席时
+	// 仅不挂 relay-offer 路由、accept 推送静默跳过——信令增强面缺席不动主面；
+	// 非 nil 但 key 未配（Configured=false）→ 路由照挂（503）、推送跳过+计数
+	//（plan §3.7 降级语义，relayoffer_handler.go warnTicketKeyOnce）。
+	RelayOffer *relayoffer.Service
 }
 
 // ---- 出站 WS 载荷（§4 出站事件逐字表键名） ----
@@ -258,6 +265,9 @@ func acceptSessionHandler(d sessionDeps) http.HandlerFunc {
 		}); n == 0 {
 			slog.Warn("session event delivered to 0 connections", "event", eventPairAccepted, "session_id", rec.ID)
 		}
+		// connect.session_offer 双推（U-M2-03 T2；C.12 时机「插入点 = pair.accepted
+		// 发出后」逐字）。RelayOffer 缺席/key 未配在此内部跳过，不影响 accept 200 主面
+		pushSessionOffers(d, rec)
 		writeJSON(w, http.StatusOK, struct{}{})
 	}
 }

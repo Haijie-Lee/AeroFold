@@ -1,0 +1,127 @@
+package httpapi
+
+// relay-offer 信令面（U-M2-03 T2；plan §3.1 端点表 + wire-contract C.12 逐字）：
+//   - accept 成功路径双推 connect.session_offer（sender→host、receiver→guest 各
+//     一份角色裁剪载荷；插入点 = pair.accepted 发出后）——pushSessionOffers；
+//   - GET /api/v1/sessions/{id}/relay-offer 兜底拉取同形载荷（确定性派生使重铸
+//     同 sid，仅 jti/exp 漂移）——relayOfferHandler。
+//
+// 错误面（端点表逐字，无私造码）：非当事方 404（partyOr404 不泄露存在性口径）、
+// pending/终态 409 SESSION_STATE_CONFLICT、key 未配 503 文本
+// `ticket key not configured`（同 m2relay handlePair 字面）。鉴权由路由装配处
+// auth.Middleware 承载；GET 不限流（sessions 组既有 GET 同口径）。
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"sync"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
+	"github.com/Haijie-Lee/AeroFold/server/internal/session"
+)
+
+// eventConnectSessionOffer connect.session_offer 出站事件名（C.12 注册表逐字）。
+const eventConnectSessionOffer = "connect.session_offer"
+
+// warnTicketKeyNotConfigured 「warn 一次」的进程级单发闸（plan §3.7：key 未配
+// 只 warn 一次，不随每次 accept/GET 刷屏；not_configured 计数仍逐次落）。
+var warnTicketKeyNotConfigured sync.Once
+
+// warnTicketKeyOnce key 未配的统一降级出口：not_configured 计数 + 首次 warn
+// （G4：文案无 key 值无票值）。accept 推送跳过与 GET 503 共用，口径单源。
+func warnTicketKeyOnce() {
+	obs.CountRelayOffer("not_configured")
+	warnTicketKeyNotConfigured.Do(func() {
+		slog.Warn("relay ticket key not configured; session_offer unavailable (accept push skipped, GET returns 503)")
+	})
+}
+
+// relayOfferStateAllowed relay-offer 可发状态集合（§3.1 逐字）：accepted 及其后
+// 全部非终态 = 13 态中除 pending 与 Terminal 外全部。由闭集谓词派生而非穷举
+// ——状态机扩态时新非终态自动纳入，终态仍由 session.Terminal 单点排除。
+func relayOfferStateAllowed(state string) bool {
+	return session.ValidState(state) && state != session.StatePending && !session.Terminal(state)
+}
+
+// relayRoleOf 当事方设备 id → 票角色（relayoffer.RoleMapping 单点消费；调用
+// 前置 = partyOr404 已过，deviceID 恒 ∈ {sender, receiver}）。本函数是 handler
+// 侧唯一读点——映射颠倒即票 role 错挂、attach 侧 4005/4003（R2 冻结锚）。
+func relayRoleOf(rec session.Record, deviceID string) string {
+	if deviceID == rec.ReceiverDeviceID {
+		return relayoffer.RoleMapping["receiver"]
+	}
+	return relayoffer.RoleMapping["sender"]
+}
+
+// pushSessionOffers accept 成功路径的 offer 双推（plan §4-T2 步骤①；C.12 时机
+// 「accept 成功后各推当事方一份，插入点 = pair.accepted 发出后」逐字）。推送只达
+// 当前连接集（Hub 无离线缓冲，晚建连走 GET 兜底），0 投递记 warn（hub 注释承诺）。
+// RelayOffer 缺席静默跳过（nil 容忍判例）；key 未配跳过+计数+首次 warn——offer
+// 是信令增强面，任何失败不阻断 accept 200 主面（plan §3.7 降级语义）。
+func pushSessionOffers(d sessionDeps, rec session.Record) {
+	if d.RelayOffer == nil {
+		return
+	}
+	if !d.RelayOffer.Configured() {
+		warnTicketKeyOnce()
+		return
+	}
+	for _, deviceID := range []string{rec.SenderDeviceID, rec.ReceiverDeviceID} {
+		p, err := d.RelayOffer.Payload(rec.ID, relayRoleOf(rec, deviceID))
+		if err != nil {
+			// RoleMapping 冻结正确时 ErrBadRole 不可达；防御性留痕不阻断主面
+			slog.Warn("session offer assemble failed", "session_id", rec.ID, "err", err)
+			continue
+		}
+		obs.CountRelayOffer("minted")
+		if n := d.Hub.Send(deviceID, eventConnectSessionOffer, p); n == 0 {
+			slog.Warn("session event delivered to 0 connections", "event", eventConnectSessionOffer, "session_id", rec.ID)
+		}
+	}
+}
+
+// relayOfferHandler GET /api/v1/sessions/{id}/relay-offer（§3.1 端点表逐字）：
+// party（partyOr404，非当事方与查无同 404）→ 状态门槛（pending/终态 409）→
+// key 未配 503 → Payload 本角色裁剪 → 200 OfferPayload。幂等：重铸同 sid
+// 新 jti/exp，供错过 accept 推送的一方兜底重取。
+func relayOfferHandler(d sessionDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		deviceID, ok := authedDeviceID(w, r)
+		if !ok {
+			return
+		}
+		rec, ok := partyOr404(w, r, d, chi.URLParam(r, "id"), deviceID)
+		if !ok {
+			return
+		}
+		if !relayOfferStateAllowed(rec.State) {
+			writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not allow relay offer", nil)
+			return
+		}
+		if !d.RelayOffer.Configured() {
+			warnTicketKeyOnce()
+			// 同 m2relay handlePair：http.Error 纯文本（非 JSON 信封）——部署
+			// 缺 key 必须显型而非静默 404
+			http.Error(w, "ticket key not configured", http.StatusServiceUnavailable)
+			return
+		}
+		p, err := d.RelayOffer.Payload(rec.ID, relayRoleOf(rec, deviceID))
+		if errors.Is(err, relayoffer.ErrNotConfigured) {
+			// Configured 检查后的防御分支（key 构造后恒不热变，正常不可达）：
+			// 与上方同文同码，错误面单一出口
+			warnTicketKeyOnce()
+			http.Error(w, "ticket key not configured", http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		obs.CountRelayOffer("minted")
+		writeJSON(w, http.StatusOK, p)
+	}
+}

@@ -89,3 +89,23 @@ func TestDiagCounters(t *testing.T) {
 		}
 	}
 }
+
+// TestRelayOfferCounter U-M2-03 中继票发放计数器：与既有 counter 共用
+// metricsOnce（同进程双注册即 panic——幂等判例同上）、按 result 分桶计数、
+// 名称哨兵（plan §3.8 简写 relay_offers_total 的落地名逐字）。
+func TestRelayOfferCounter(t *testing.T) {
+	CountRelayOffer("minted")
+	CountRelayOffer("minted")
+	CountRelayOffer("not_configured")
+
+	if got := testutil.ToFloat64(relayOffers.WithLabelValues("minted")); got != 2 {
+		t.Errorf(`relayOffers{minted} = %v, want 2（每个成功产出的角色裁剪载荷计一）`, got)
+	}
+	if got := testutil.ToFloat64(relayOffers.WithLabelValues("not_configured")); got != 1 {
+		t.Errorf(`relayOffers{not_configured} = %v, want 1`, got)
+	}
+	if !strings.Contains(relayOffers.WithLabelValues("minted").Desc().String(), `fqName: "aerofold_relay_offers_total"`) {
+		t.Errorf("counter desc = %s, want fqName aerofold_relay_offers_total（plan §3.8 名称逐字）",
+			relayOffers.WithLabelValues("minted").Desc().String())
+	}
+}

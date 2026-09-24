@@ -27,6 +27,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
@@ -80,6 +81,12 @@ type Config struct {
 	Redis *redisc.Client
 	// Presence 在线状态服务（U-M1-03 T3）。
 	Presence *presence.Service
+	// RelayOffer 中继票 minter（U-M2-03 T2）。sessions 组内 GET relay-offer 路由
+	// 以它为挂载前置（Files/Candidates 同判例——组内既有路由不受影响）；accept 的
+	// connect.session_offer 双推消费同一字段，缺席时推送静默跳过（nil 容忍口径）。
+	// 装配位 = cmd/server/main.go 构造（T5；key 未配 → Configured=false，路由照挂
+	// 走 503 降级）。
+	RelayOffer *relayoffer.Service
 	// Hub 进程内连接注册表与订阅表（U-M1-03 T3）。
 	Hub *ws.Hub
 	// Clock 注入时钟（U-M1-03 T3；R-CONTRACT-5：全部定时判定经注入时钟）。
@@ -227,6 +234,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				Limiter:    cfg.Limiter,
 				Files:      cfg.Files,
 				Candidates: cfg.Candidates,
+				RelayOffer: cfg.RelayOffer,
 			}
 			sr.Get("/{id}", getSessionHandler(sdeps))
 			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
@@ -241,6 +249,12 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			if cfg.Candidates != nil {
 				sr.Post("/{id}/candidates", postCandidatesHandler(sdeps))
 				sr.Get("/{id}/candidates", getCandidatesHandler(sdeps))
+			}
+			// GET relay-offer（U-M2-03 T2）：RelayOffer 缺席不挂（Files/Candidates
+			// 同判例——组内追加路由以自身依赖为挂载前置）；accept 推送同走 sdeps
+			// 内部 nil 判断，两处缺席口径单源
+			if cfg.RelayOffer != nil {
+				sr.Get("/{id}/relay-offer", relayOfferHandler(sdeps))
 			}
 			sr.Post("/{id}/path", pathHandler(sdeps))
 			sr.Post("/{id}/resume-state", resumeStateHandler(sdeps))
