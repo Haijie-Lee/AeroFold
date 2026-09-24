@@ -90,6 +90,63 @@ async function pollSession(token, sessionId, wantStates, timeoutMs = 30000) {
   throw new Error(`轮询超时: 30s 内未到 [${wantStates.join("|")}]，末态=${last?.state}`);
 }
 
+/* 建连 + 首帧验签 + 帧收集（strict 剧本抓 connect.failed 用）。resolve 于 device.authed。 */
+async function openWS(reg, privateKey) {
+  const ws = new WebSocket(`ws://127.0.0.1:8091/api/v1/ws`);
+  const frames = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("ws auth 超时(5s)")), 5000);
+    ws.onopen = () => {
+      const sig = crypto.sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey).toString("base64");
+      ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }));
+    };
+    ws.onmessage = (m) => {
+      const ev = JSON.parse(String(m.data));
+      frames.push(ev);
+      if (ev.type === "device.authed") {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("ws 连接失败"));
+    };
+    ws.onclose = (e) => {
+      if (e.code === 4401) {
+        clearTimeout(timer);
+        reject(new Error("ws 验签被拒 4401"));
+      }
+    };
+  });
+  return { frames, close: () => { try { ws.close(); } catch { /* 已关 */ } } };
+}
+
+/* 降级三选剧本（T4-A2，API 侧）：degraded → 轮询至 awaiting_consent → consent → 轮询终态。
+   strict 额外断言 WS 帧含 connect.failed{strict_mode_blocked}（GET session 无 reason 字段）。 */
+const CONSENT_TERMINAL = { continue: "completed", cancel: "rejected", strict: "failed" };
+
+async function consentScript(decision) {
+  const { reg, privateKey } = await registerDevice();
+  let ws = null;
+  if (decision === "strict") ws = await openWS(reg, privateKey);
+  const pair = await pairSession(reg.token, [{ rel_path: "demo-c.txt", size: 4096 }]);
+  const sid = pair.session_id;
+  await jfetch("/__mock/scenario", { method: "POST", body: { name: "degraded", session_id: sid } });
+  await pollSession(reg.token, sid, ["awaiting_consent"], 30000);
+  await jfetch("/__mock/consent", { method: "POST", body: { session_id: sid, decision } });
+  const terminal = await pollSession(reg.token, sid, [CONSENT_TERMINAL[decision]], 30000);
+  if (decision === "strict") {
+    const hit = ws.frames.some(
+      (f) => f.type === "connect.failed" && f.payload && f.payload.reason === "strict_mode_blocked",
+    );
+    ws.close();
+    if (!hit) throw new Error(`strict: 未捕获 connect.failed{strict_mode_blocked}（sid=${sid}）`);
+  }
+  console.log(`CONSENT-STEP ${decision} -> ${terminal.state} (${sid})`);
+  return terminal.state;
+}
+
 async function main() {
   await (async function waitHealth() {
     for (let i = 0; i < 40; i++) {
@@ -126,6 +183,11 @@ async function main() {
   await jfetch("/__mock/scenario", { method: "POST", body: { name: "happy", session_id: sid } });
   const done = await pollSession(reg.token, sid, ["completed"], 30000);
   console.log("FLOW-OK", sid, done.state);
+
+  for (const decision of ["continue", "cancel", "strict"]) {
+    await consentScript(decision);
+  }
+  console.log("CONSENT-OK(continue/cancel/strict)");
 }
 
 main().catch((e) => {

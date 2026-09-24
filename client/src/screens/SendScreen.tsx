@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 import SessionCard from "../components/session/SessionCard";
+import AwaitingConsentDialog from "../components/session/AwaitingConsentDialog";
 import { useSenderStore, useSessionStore } from "../state/store";
 import { ensureDevice, getPresence, pair, pairPrepare } from "../lib/api/rest";
 import { connectWS } from "../lib/api/ws";
@@ -261,6 +262,7 @@ export function SendScreen() {
           </div>
 
           <SessionCard />
+          <AwaitingConsentDialog />
 
           <div className="af-card">
             <div className="af-card-h">

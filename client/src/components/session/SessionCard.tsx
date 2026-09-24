@@ -1,4 +1,5 @@
 import { useSessionStore, type PrevPoint, type Progress } from "../../state/store";
+import DegradeNarrative from "./DegradeNarrative";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -104,11 +105,18 @@ export default function SessionCard() {
                 {state === "rejected" ? "对端已拒绝" : state === "failed" ? "传输失败" : "会话已过期"}
               </b>
             )}
-            {state !== "completed" && lastReason && (
+            {state === "failed" && lastReason === "strict_mode_blocked" && (
+              <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
+                已按你的严格直连选择终止：无法建立直连（strict_mode_blocked）
+              </div>
+            )}
+            {state !== "completed" && lastReason && state !== "failed" && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>原因：{lastReason}</div>
             )}
           </div>
         )}
+
+        {(state === "awaiting_consent" || state === "transferring") && <DegradeNarrative />}
 
         {resumeHint && (
           <div className="af-annot" style={{ marginTop: "10px" }}>
