@@ -47,12 +47,21 @@ var (
 		Name: "aerofold_relay_offers_total",
 		Help: "中继票 offer 发放数（按 result=minted|not_configured 分桶；accept 推送与 GET relay-offer 共用）",
 	}, []string{"result"})
+	// wsInbound WS 入站分发计数器（U-M2-03 plan §3.8 简写 ws_inbound_total，
+	// 落地带 aerofold_ 前缀与既有业务 counter 同族）：type=注册表注册名（含
+	// device.online）|unknown（未注册/解帧失败一律记字面 unknown——不取原始
+	// 字符串，防攻击者构造 type 撑爆 label 基数，litmus C8 同源纪律）；
+	// result=ok（成功分发起）|bad（不可路由/载荷被拒）|slow（每连接令牌桶超限）。
+	wsInbound = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_ws_inbound_total",
+		Help: "WS 入站事件分发数（按 type=注册名|unknown 与 result=ok|bad|slow 分桶）",
+	}, []string{"type", "result"})
 )
 
-// registerBusinessMetrics 六计数器一次性挂默认 registry（仅经 metricsOnce 达；
+// registerBusinessMetrics 七计数器一次性挂默认 registry（仅经 metricsOnce 达；
 // sync.Once 守护 MustRegister——测试内重复触达不 panic，判例同上三计数器）。
 func registerBusinessMetrics() {
-	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers)
+	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers, wsInbound)
 }
 
 // CountIPv6CandidateSession 口径①：首次出现有效 ipv6 候选的会话数 +1（Task 3
@@ -106,4 +115,13 @@ func CountProbeBytes(up, down, viaRelay *int64) {
 func CountRelayOffer(result string) {
 	metricsOnce.Do(registerBusinessMetrics)
 	relayOffers.WithLabelValues(result).Inc()
+}
+
+// CountWSInbound WS 入站分发计数（U-M2-03 §3.8；唯一调用点 = httpapi ws.go
+// 分发面与其注册闭包）：typ 只允许注册表闭集值（注册名 / device.online）或
+// 字面 unknown——线上原始 type 字符串未经注册闸禁入 label（C8 纪律）；
+// result ∈ ok|bad|slow。
+func CountWSInbound(typ, result string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	wsInbound.WithLabelValues(typ, result).Inc()
 }

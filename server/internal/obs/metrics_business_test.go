@@ -109,3 +109,30 @@ func TestRelayOfferCounter(t *testing.T) {
 			relayOffers.WithLabelValues("minted").Desc().String())
 	}
 }
+
+// TestWSInboundCounter U-M2-03 T3 WS 入站分发计数器：与既有 counter 共用
+// metricsOnce（同进程双注册即 panic——幂等判例同上）、type×result 双桶计数、
+// 名称哨兵（plan §3.8 简写 ws_inbound_total 的落地名逐字）。
+func TestWSInboundCounter(t *testing.T) {
+	CountWSInbound("connect.candidates", "ok")
+	CountWSInbound("connect.candidates", "slow")
+	CountWSInbound("device.online", "ok")
+	CountWSInbound("unknown", "bad")
+
+	if got := testutil.ToFloat64(wsInbound.WithLabelValues("connect.candidates", "ok")); got != 1 {
+		t.Errorf(`wsInbound{connect.candidates,ok} = %v, want 1`, got)
+	}
+	if got := testutil.ToFloat64(wsInbound.WithLabelValues("connect.candidates", "slow")); got != 1 {
+		t.Errorf(`wsInbound{connect.candidates,slow} = %v, want 1（令牌桶超限）`, got)
+	}
+	if got := testutil.ToFloat64(wsInbound.WithLabelValues("device.online", "ok")); got != 1 {
+		t.Errorf(`wsInbound{device.online,ok} = %v, want 1`, got)
+	}
+	if got := testutil.ToFloat64(wsInbound.WithLabelValues("unknown", "bad")); got != 1 {
+		t.Errorf(`wsInbound{unknown,bad} = %v, want 1（未注册 type 一律字面 unknown——防基数爆炸）`, got)
+	}
+	if !strings.Contains(wsInbound.WithLabelValues("unknown", "bad").Desc().String(), `fqName: "aerofold_ws_inbound_total"`) {
+		t.Errorf("counter desc = %s, want fqName aerofold_ws_inbound_total（plan §3.8 名称逐字）",
+			wsInbound.WithLabelValues("unknown", "bad").Desc().String())
+	}
+}
