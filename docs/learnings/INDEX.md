@@ -11,3 +11,4 @@
 | 2026-09-23 | [WS 中继保活死判与库语义陷阱](2026-09-23-ws-relay-keepalive-death-judgment.md) | 写饱和自推链路的保活/死判；用 coder/websocket v1.8.15 测吞吐；判据依赖容器日志；多宿主出口判身份 |
 | 2026-09-24 | [2026-09-24-cgnat-domain-direct-path-research.md](2026-09-24-cgnat-domain-direct-path-research.md) | 评估 CGNAT/域名绑定/DDNS/IPv6/公网 IP/PCP/反向拨号等直连可行性（决策门② 收口、直连路径选型、E 系列实验设计）前 |
 | 2026-09-24 | [2026-09-24-relay-integration-false-greens.md](2026-09-24-relay-integration-false-greens.md) | 给带真库/真网络语义的集成层写测试与验收时；部署验收判「通过」前；评审「测试全绿所以没问题」时；rustls/tungstenite 集成前 |
+| 2026-09-24 | [2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md](2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md) | M2 中继面收口后下一程序立项排期时；按「M0–M5」编号对表 campaign 与 SRS §8 做进度推断前 |
