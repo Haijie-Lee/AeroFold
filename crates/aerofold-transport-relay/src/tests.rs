@@ -1,0 +1,458 @@
+//! T7 具名用例（plan ≥8 门槛，实际 10）。全部走 fake relay 内存件 + crate 内部
+//! `connect_relay`（取回具体 `RelayConn` 以断言精确 `TransportError`）。
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use aerofold_transport::{ConnectOpts, TransportConn, TransportError};
+use aerofold_wire::{decode_credit, CloseCode};
+
+use crate::connect::{connect_relay, Params};
+use crate::conn::RelayConn;
+use crate::fake_relay::{
+    FakeRelay, HandshakeBehavior, LegScript, MIB, PeerAction, FIRST_GRANT_2MIB,
+};
+use crate::reattach::{reattach, Decision};
+
+const SID: &str = "0123456789abcdef0123456789abcdef";
+/// §3.6 首秒上界（R1-RA18 口径）：初始水位 750,000 + 首秒注入 812,500，界值留 2.4% 余量
+const FIRST_SECOND_BOUND: usize = 1_600_000;
+
+/// 与 T2 relayticket 冻结 claims 形态同构的最小 JWT（客户端/假中继都只解 payload，不验签）
+fn fake_ticket(role: &str) -> String {
+    let payload = format!(
+        r#"{{"v":1,"sid":"{SID}","role":"{role}","fp":"fp","iat":1,"exp":9999999999,"jti":"j","max_attach":16}}"#
+    );
+    format!(
+        "{}.{}.sig",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(payload)
+    )
+}
+
+fn opts_for(relay: &FakeRelay, ticket: &str) -> ConnectOpts {
+    ConnectOpts {
+        url: relay.url_with_ticket(ticket),
+        ticket: ticket.to_string(),
+        hint_mbps: None,
+        resolve: None,
+    }
+}
+
+/// 轮询取终错（终错由任务组异步落槽）
+async fn wait_for_error(conn: &mut RelayConn, budget: Duration) -> Option<TransportError> {
+    let deadline = Instant::now() + budget;
+    loop {
+        if let Some(e) = conn.take_error() {
+            return Some(e);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn load_vectors(file: &str) -> Vec<serde_json::Value> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wire/vectors/");
+    let raw = std::fs::read_to_string(format!("{path}{file}"))
+        .expect("vector file missing: T1 落盘必须先于 T7 测试");
+    serde_json::from_str(&raw).expect("vector file is valid JSON array")
+}
+
+fn decode_hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("valid hex digit"))
+        .collect()
+}
+
+/// 用例 1：credit 序列（消费 wire/vectors/credit.json accept 向量组帧授信）。
+/// 守恒断言：服务端实收 ≤ 累计授予（本地闸门不越界）；正常序列无本地 Credit 拒绝。
+#[tokio::test]
+async fn credit_sequence_grants_from_shared_vectors() {
+    let vectors = load_vectors("credit.json");
+    // T1 名单逐字（与 T6 断言同源；此处消费 accept 域作为授信序列）
+    let grants: Vec<u64> = vectors
+        .iter()
+        .filter(|v| v["expect"] == "accept")
+        .map(|v| decode_credit(&decode_hex(v["hex"].as_str().unwrap())).unwrap())
+        .collect();
+    assert!(grants.contains(&FIRST_GRANT_2MIB), "向量须含首灌 2MiB");
+
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: grants.clone(),
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![],
+        record: Some(Arc::clone(&record)),
+    }])
+    .await;
+    let mut params = Params::default();
+    params.credit_wait = Duration::from_secs(2);
+
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
+        .await
+        .expect("connect");
+    // 100×1000B：全部落在授信窗内（首向量 0 不加窗、2MiB 起窗——本地闸门应全放行）
+    for _ in 0..100 {
+        conn.write_all(&[0x5A; 1000]).await.expect("write in window");
+    }
+    let err = wait_for_error(&mut conn, Duration::from_millis(500)).await;
+    assert!(err.is_none(), "正常授信序列不得触发本地拒绝: {err:?}");
+
+    // 记录面 = 密文域数据字节（1000B 明文 + 16B tag/条）：
+    // 守恒下界 = 100 条全部到齐；上界 = 累计授予（本地先拒防溢出的核心不变量）
+    let received = record.lock().unwrap().len() as u64;
+    let granted: u64 = grants.iter().sum();
+    assert_eq!(received, 100 * 1016, "客户端 100 条应全部到齐");
+    assert!(received <= granted, "实收 {received} 超授予 {granted}");
+}
+
+/// 用例 2：4002/4001/4003 → TransportError::Closed(code) 精确映射。
+/// 4003 走 connect 阶段直通（生产形态：guest attach 到未知/已 GC sid）；4002/4001 走握手后协议关。
+#[tokio::test]
+async fn close_codes_map_to_transport_error_closed() {
+    // 握手后协议关：4002 PEER_GONE / 4001 SLOW_CONSUMER
+    for (code, expect) in [(4002u16, CloseCode::PeerGone), (4001, CloseCode::SlowConsumer)] {
+        let relay = FakeRelay::start(vec![LegScript {
+            grants_first: vec![FIRST_GRANT_2MIB],
+            handshake: HandshakeBehavior::Normal,
+            actions: vec![PeerAction::Close(code)],
+            record: None,
+        }])
+        .await;
+        let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+            .await
+            .expect("connect");
+        // reader 收到 Close 即落槽（先于 EOF）——直接等精确终错；
+        // 先读后取不可行：poll_read 在 EOF 会把槽消费成 io::Error
+        let err = wait_for_error(&mut conn, Duration::from_secs(3))
+            .await
+            .expect("terminal error present");
+        assert_eq!(err, TransportError::Closed(expect), "code {code} 映射失真");
+    }
+
+    // connect 阶段协议关：4003 SESSION_EXPIRED（假中继升级后立即关）
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![],
+        handshake: HandshakeBehavior::CloseAt(4003),
+        actions: vec![],
+        record: None,
+    }])
+    .await;
+    let err = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .err()
+        .expect("connect must fail with Closed(4003)");
+    assert_eq!(err, TransportError::Closed(CloseCode::SessionExpired));
+}
+
+/// 用例 3（R5）：握手失败硬失败——假中继断言收到的字节非明文，且 connect 返回 Handshake。
+#[tokio::test]
+async fn handshake_failure_hard_fails_no_plaintext_leak() {
+    const MARKER: &[u8] = b"AEROFOLD-PLAINTEXT-MUST-NOT-LEAK";
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Garbage,
+        actions: vec![],
+        record: Some(Arc::clone(&record)),
+    }])
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(15),
+        connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default()),
+    )
+    .await
+    .expect("connect resolves")
+    .err()
+    .expect("handshake must fail");
+    // R5：硬失败不降级——错误形状必须是 Handshake，且没有「降级明文连接」被返回
+    assert!(matches!(result, TransportError::Handshake(_)), "{result:?}");
+
+    // 假中继记录面：至少收到 M1（48B 密文），且明文标记零出现
+    let recorded = record.lock().unwrap().clone();
+    assert!(!recorded.is_empty(), "至少应记录到客户端握手密文");
+    assert!(
+        !recorded
+            .windows(MARKER.len())
+            .any(|w| w == MARKER),
+        "明文标记泄漏：记录 {} 字节",
+        recorded.len()
+    );
+}
+
+/// 用例 4：重挂——腿 1 被 4002 关 → 监督循环退避重连 → 腿 2 同 ticket 健康面收尾。
+#[tokio::test]
+async fn reattach_supervisor_reconnects_same_ticket() {
+    let conn_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let relay = FakeRelay::start(vec![
+        // 腿 1：握手后 4002
+        LegScript {
+            grants_first: vec![FIRST_GRANT_2MIB],
+            handshake: HandshakeBehavior::Normal,
+            actions: vec![PeerAction::Close(4002)],
+            record: None,
+        },
+        // 腿 2：健康数据面
+        LegScript {
+            grants_first: vec![FIRST_GRANT_2MIB],
+            handshake: HandshakeBehavior::Normal,
+            actions: vec![PeerAction::SendData(vec![0xC3; 128])],
+            record: None,
+        },
+    ])
+    .await;
+    let ticket = fake_ticket("guest"); // guest 腿 → 对端=host initiator（对偶覆盖 EG-4）
+    let cc = Arc::clone(&conn_count);
+    reattach(opts_for(&relay, &ticket), move |mut conn| {
+        let cc = Arc::clone(&cc);
+        async move {
+            let n = cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                // 先等精确终错（reader 收 4002 即落槽，先于 EOF 消费）
+                let err = wait_for_error(&mut conn, Duration::from_secs(3)).await;
+                assert!(
+                    matches!(err, Some(TransportError::Closed(CloseCode::PeerGone))),
+                    "腿1 应死于 4002: {err:?}"
+                );
+                Decision::Retry
+            } else {
+                let mut buf = [0u8; 256];
+                let got = conn.read(&mut buf).await.expect("腿2 读健康");
+                assert_eq!(got, 128);
+                Decision::Stop
+            }
+        }
+    })
+    .await
+    .expect("reattach loop completes");
+    assert_eq!(
+        conn_count.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "恰好两次 attach"
+    );
+}
+
+/// 用例 5（EG-3/litmus#1）：首秒爬坡——每腿「接收」0–1s 数据字节 ≤1_600_000；
+/// t=0 = RELAYED（假中继整形注入与首灌同刻起表）；8B CREDIT 不计（假中继首灌帧不产生读数）。
+#[tokio::test]
+async fn first_second_ramp_receive_within_bound() {
+    const PAYLOAD: usize = 4 * MIB; // ≥4MiB：整形必须真绑定（EG-3），否则断言恒真空洞
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![PeerAction::RampSend { bytes: PAYLOAD }],
+        record: None,
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+
+    // t0 = connect 返回 ≈ RELAYED + 握手毫秒（窗口推导见用例尾注释：边界效应 ≤ 千字节级）
+    let t0 = Instant::now();
+    let mut total = 0usize;
+    let mut first_sec = 0usize;
+    let mut buf = [0u8; 8192];
+    while total < PAYLOAD {
+        let n = tokio::time::timeout(Duration::from_secs(30), conn.read(&mut buf))
+            .await
+            .expect("ramp read in time")
+            .expect("read ok");
+        assert!(n > 0);
+        total += n;
+        if t0.elapsed() <= Duration::from_secs(1) {
+            first_sec = total;
+        }
+    }
+    assert_eq!(total, PAYLOAD, "整形拖慢但不丢字节");
+    assert!(
+        first_sec <= FIRST_SECOND_BOUND,
+        "首秒接收 {first_sec} 超 §3.6 界 {FIRST_SECOND_BOUND}"
+    );
+    // 界必须真绑定（EG-3 反空洞哨兵）：§3.6 下首秒放行 ≈1,562,500；无整形时 4MiB 首秒
+    // 全到齐必红，整形未生效（首秒远小于 1MB）也红
+    assert!(
+        first_sec > 1_000_000,
+        "first_sec={first_sec}——整形注入疑似未生效或过慢"
+    );
+}
+
+/// 用例 6（R2-RC10）：假中继完成 WS 升级后沉默 → 10s → TransportError::Handshake。
+#[tokio::test]
+async fn handshake_timeout_10s_when_relay_never_speaks() {
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![],
+        handshake: HandshakeBehavior::Never,
+        actions: vec![],
+        record: None,
+    }])
+    .await;
+    let t0 = Instant::now();
+    let err = connect_relay(&opts_for(&relay, &fake_ticket("guest")), &Params::default())
+        .await
+        .err()
+        .expect("connect must time out");
+    let elapsed = t0.elapsed();
+    assert!(matches!(err, TransportError::Handshake(_)), "{err:?}");
+    assert!(elapsed >= Duration::from_secs(9), "超时过早: {elapsed:?}");
+    assert!(elapsed <= Duration::from_secs(13), "超时过迟: {elapsed:?}");
+}
+
+/// 用例 7：CREDIT 溢出保护——授予 100KB、试图发 10MB → 本地先拒（Credit），
+/// 服务端实收 ≤ 授予（字节永不上线，杜绝 4000 烧 max_attach）。
+#[tokio::test]
+async fn credit_overflow_local_reject_before_send() {
+    const GRANT: u64 = 100_000;
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![GRANT],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![],
+        record: Some(Arc::clone(&record)),
+    }])
+    .await;
+    let mut params = Params::default();
+    params.credit_wait = Duration::from_millis(400);
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
+        .await
+        .expect("connect");
+
+    let big = vec![0x11u8; 10 * MIB];
+    let write_result = tokio::time::timeout(Duration::from_secs(10), conn.write_all(&big)).await;
+    match write_result {
+        Err(_elapsed) => {} // 超时=写任务在信用闸门前排队（也是「未发出」的正确形态）
+        Ok(Ok(())) => {}     // 受理后闸门拒：错误经终态浮现（下断言）
+        Ok(Err(_)) => {}     // 直接报错（Credit 经 io 层）
+    }
+    let err = wait_for_error(&mut conn, Duration::from_secs(3))
+        .await
+        .expect("Credit 终错必须浮现");
+    assert_eq!(err, TransportError::Credit);
+
+    // 守恒：服务端实收 ≤ 授予（记录面为密文域=服务端记账域；含握手 M1+M3 也 < 100KB）
+    let received = record.lock().unwrap().len() as u64;
+    assert!(
+        received <= GRANT,
+        "超授予字节上线：实收 {received} > 授予 {GRANT}"
+    );
+    assert!(received > 0, "授信窗内字节应已到齐");
+}
+
+/// 用例 8：ConnStats 数据字节口径——CREDIT 8B 帧不计；密文域（含握手与 tag——R2-RB1）。
+/// host 腿基线（connect 返回时）：bytes_out = M1+M3 密文、bytes_in = M2 密文（快照差分，
+/// 不硬编码 XX 消息长度）；随后对端发 3 条 1000B 数据 + 1 帧额外 CREDIT、客户端回 2 条 1000B。
+#[tokio::test]
+async fn conn_stats_counts_data_bytes_excluding_credit() {
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![
+            PeerAction::Grant(7), // 若 8B CREDIT 被计入 bytes_in，差分断言必红
+            PeerAction::SendData(vec![0x01; 1000]),
+            PeerAction::SendData(vec![0x02; 1000]),
+            PeerAction::SendData(vec![0x03; 1000]),
+        ],
+        record: None,
+    }])
+    .await;
+    // 覆盖 resolve 钉 IP 分支：url 域名用 localhost、TCP 直拨 127.0.0.1（SNI/Host 恒域名的
+    // 客户端语义在 ws:// 下由 Host header 承载）
+    let ticket = fake_ticket("host");
+    let opts = ConnectOpts {
+        url: format!("ws://localhost:{}/m2relay/pair?ticket={ticket}", relay.port()),
+        ticket,
+        hint_mbps: None,
+        resolve: Some(IpAddr::from([127, 0, 0, 1])),
+    };
+    let mut conn = connect_relay(&opts, &Params::default()).await.expect("connect");
+    let base = conn.stats();
+
+    conn.write_all(&[0x07u8; 1000]).await.expect("write 1");
+    conn.write_all(&[0x07u8; 1000]).await.expect("write 2");
+    // 读齐对端 3000B 明文
+    let mut got = 0usize;
+    let mut buf = [0u8; 4096];
+    while got < 3000 {
+        let n = tokio::time::timeout(Duration::from_secs(5), conn.read(&mut buf))
+            .await
+            .expect("read in time")
+            .expect("read ok");
+        got += n;
+    }
+    // bytes_out 稳定等待（受理≠已发；等 writer 排空到期望值）
+    let expect_out = base.bytes_out + 2 * 1016;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while conn.stats().bytes_out < expect_out && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let s = conn.stats();
+    assert_eq!(
+        s.bytes_in - base.bytes_in,
+        3 * 1016,
+        "入向差分=3 条密文；若 CREDIT(2×8B) 计入则此断言红"
+    );
+    assert_eq!(s.bytes_out - base.bytes_out, 2 * 1016);
+}
+
+/// 用例 9（A① 处置）：>4MiB 单消息——tungstenite 不自动关（返回 Capacity），
+/// 客户端读侧按 Io 终结（调用方处置语义的落地形态）。
+#[tokio::test]
+async fn ws_message_cap_4mib_enforced() {
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![PeerAction::SendRaw(vec![0u8; 5 * MIB])],
+        record: None,
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+    // 超限帧到达即落槽（读侧 Capacity → Io）——先等终错再收尾
+    let err = wait_for_error(&mut conn, Duration::from_secs(5))
+        .await
+        .expect("超限消息必须终结连接");
+    assert!(matches!(err, TransportError::Io(_)), "{err:?}");
+}
+
+/// 用例 10（R1-RA16/R2-RB13）：空闲看门狗——credit==0（授 0 值=credit-v1-zero 向量语义）
+/// 且无入站数据 ≥ 阈值 → Timeout 终错主动断；对照腿 credit>0 同窗不得触发。
+#[tokio::test]
+async fn idle_watchdog_kills_starved_connection() {
+    let mut params = Params::default();
+    params.watchdog_idle = Duration::from_millis(1200);
+    params.watchdog_tick = Duration::from_millis(200);
+
+    // 腿 1：饿死面
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![0], // 0 值授予不喂狗（R2-RB13：8B CREDIT 不是「数据」）
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![],
+        record: None,
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
+        .await
+        .expect("connect");
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let err = conn.take_error();
+    assert_eq!(err, Some(TransportError::Timeout), "看门狗应已触发: {err:?}");
+    drop(conn);
+    drop(relay); // 停听并 abort 在途腿
+
+    // 腿 2：对照面——credit=2MiB>0，同窗不得触发
+    let relay2 = FakeRelay::start(vec![LegScript::default()]).await;
+    let mut conn2 = connect_relay(&opts_for(&relay2, &fake_ticket("host")), &params)
+        .await
+        .expect("connect");
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(conn2.take_error(), None, "健康授信窗不得触发看门狗");
+}

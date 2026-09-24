@@ -7,6 +7,10 @@ resolver = "2"
 # 钉版唯一出处 = T0 实证记录（docs/architecture/wire-contract-relay.md 附录 A.1，litmus#7）。
 # T6 的 wire crate 不直接消费这四件，先在 workspace 层声明，T7 crate 侧按需 workspace = true 引用（litmus#8 形态）。
 [workspace.dependencies]
+# T7 新增直接依赖：tokio——版本对齐 tokio-tungstenite 0.30.0 的要求（其 Cargo.toml：tokio ^1.0.0 +
+# feature io-util；本仓解析 1.53.1，Cargo.lock 单源）。T0 附录 A.1 未含 tokio（当时 wire crate 零运行时依赖），
+# 此行为 T7 补钉，特性集 = transport-relay 所需全量（net/rt/sync/time/io-util/macros）。
+tokio = { version = "1", features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 snow = "0.10.0"
 futures = "0.3.34"

@@ -1,0 +1,21 @@
+[package]
+name = "aerofold-transport-relay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "AeroFold relay transport：WS over rustls + CREDIT 记账 + snow Noise_XX E2E（U-M2-02 T7）"
+
+[dependencies]
+# 依赖一律经 [workspace.dependencies] workspace = true 引用（litmus#8 钉形态；钉版出处 = T0 附录 A.1）。
+aerofold-transport = { path = "../aerofold-transport" }
+aerofold-wire = { path = "../aerofold-wire" }
+base64 = { workspace = true }
+futures = { workspace = true }
+snow = { workspace = true }
+# tokio 为 T7 新增直接依赖（版本对齐 tokio-tungstenite 0.30.0 所需——根 Cargo.toml 记录）。
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+[dev-dependencies]
+# 共享向量 wire/vectors/credit.json 解析（V1 向量双吃 T7 面）。
+serde_json = "1.0.151"

@@ -1,0 +1,15 @@
+[package]
+name = "aerofold-transport"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "AeroFold Transport 公共契约：机密认证字节流的 port 面（U-M2-02 T7 / §3.9）"
+
+[dependencies]
+# 契约只引用 tokio 的 AsyncRead/AsyncWrite/ReadBuf（tokio::io 模块无条件导出，io-util 仅扩展 traits）；
+# 特性集经 workspace.dependencies 统一声明（T7 增钉，见根 Cargo.toml 注释）。
+tokio = { workspace = true }
+
+[dependencies.aerofold-wire]
+# CloseCode 类型随契约透出（TransportError::Closed 的载荷）；纯类型复用非运行时依赖。
+path = "../aerofold-wire"
