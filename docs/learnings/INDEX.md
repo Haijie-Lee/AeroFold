@@ -13,3 +13,4 @@
 | 2026-09-24 | [2026-09-24-relay-integration-false-greens.md](2026-09-24-relay-integration-false-greens.md) | 给带真库/真网络语义的集成层写测试与验收时；部署验收判「通过」前；评审「测试全绿所以没问题」时；rustls/tungstenite 集成前 |
 | 2026-09-24 | [2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md](2026-09-24-campaign-srs-milestone-mismatch-ui-gap.md) | M2 中继面收口后下一程序立项排期时；按「M0–M5」编号对表 campaign 与 SRS §8 做进度推断前 |
 | 2026-09-25 | [u-m2-03-rendezvous-lessons.md](2026-09-25-u-m2-03-rendezvous-lessons.md) | 分支推后跑 workflow_dispatch CI 的时机；改 compose.yaml 端口须核对目标机 override 锁步；核销锚不得引用未实跑用例（stub 规避型计数缺陷）；added>0 残余口径 |
+| 2026-09-25 | [2026-09-25-u-m2-04-udp-env-traps-and-anchor-drift.md](2026-09-25-u-m2-04-udp-env-traps-and-anchor-drift.md) | 写 UDP 打洞/STUN 探针/等异源回包代码时；容器内自测双口 STUN 时；编排 plan 任务产物落盘路径时（gate 锚对齐）；引 RFC 5780 属性定义前 |
