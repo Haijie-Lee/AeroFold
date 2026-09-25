@@ -47,6 +47,8 @@
 
 D20 探针时长实测裁决（5s vs 30s）挂起（触发器 = 中继通道可用性恢复，KI-018；测量程序已钉 U-M1-07 plan v3.1）。本单元交付 = 配置位 `AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS` + 分支点，不重建测量程序；实测恢复时经该值接入 accept 探针分支。
 
+> [MODIFIED 2026-09-25] U-M2-07 T3：D20 已定案——维持 5s（`AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS` 默认 5，零配置 diff）；裁决/依据/重审条件见 `docs/adr/ADR-0009-d20-relay-probe-duration.md`（挂起项表勾销由 U-M2-07 T4 收口盘点统一处理）。
+
 ## 挂起项（带触发器）
 
 | 项 | 触发器 |
