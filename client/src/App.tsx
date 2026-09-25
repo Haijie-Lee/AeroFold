@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode, type JSX } from "react";
+import { useEffect, useState, type ReactNode, type JSX } from "react";
 import { useAppStore, type EndId, type ViewId } from "./state/store";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
@@ -12,6 +12,7 @@ import { ReceiverHistoryScreen } from "./screens/ReceiverHistoryScreen";
 import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { CloudScreen } from "./screens/CloudScreen";
 import StatusDot from "./components/ui/StatusDot";
+import Onboarding from "./components/ui/Onboarding";
 
 /* 三端壳（frontend-handoff §1 / hifi #end-* 结构）：
    header 端切换 tab 裁剪侧栏导航与信息盒；cloud 端无侧栏壳（整页看板）。 */
@@ -101,6 +102,9 @@ export default function App() {
 
   const nav = end === "cloud" ? [] : ENDS[end].nav;
 
+  /* hifi 每次加载即显示引导层（无持久化），跟随基线 = 初值 true */
+  const [obOpen, setObOpen] = useState(true);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       /* 数字键 1-5 切视图为 React 侧新增（hifi 无键盘导航）；输入焦点与修饰键组合
@@ -156,6 +160,7 @@ export default function App() {
           <button
             className="af-btn af-btn-sm af-btn-ghost"
             style={{ color: "var(--color-text-inverse)" }}
+            onClick={() => setObOpen(true)}
           >
             回看首次引导
           </button>
@@ -195,6 +200,15 @@ export default function App() {
           </div>
         )}
       </div>
+
+      <Onboarding
+        open={obOpen}
+        onClose={() => setObOpen(false)}
+        onPick={(role) => {
+          setEnd(role);
+          setObOpen(false);
+        }}
+      />
     </div>
   );
 }
