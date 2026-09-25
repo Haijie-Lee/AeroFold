@@ -1,0 +1,31 @@
+[package]
+name = "quicprobe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 独立 crate 不挂 workspace（pairprobe/relayprobe 先例）；空 [workspace] 表防未来父目录收编（V7）
+[workspace]
+
+[dependencies]
+# U-M2-05 T4（plan §4 T4 步骤 1，R2-F-R2A-1）：quinn/rcgen/rustls/ring 四件**整行照抄**根
+# Cargo.toml [workspace.dependencies]（default-features=false 与 features 集逐字保留），仅把
+# version 换成解析后精确值（Cargo.lock 实测 2026-09-25：quinn 0.11.12 / rcgen 0.13.2 /
+# rustls 0.23.45 / ring 0.17.14——禁只抄版本号）。独立 workspace 不跨 feature unification，
+# 抄默认 features 会拉 aws-lc-rs（R1 同款 Windows 构建炸点）；负向锚=
+# `cargo tree --manifest-path tools/quicprobe/Cargo.toml | grep -c aws-lc-rs || true` = 0。
+quinn = { version = "0.11.12", default-features = false, features = ["rustls", "ring", "runtime-tokio", "log"] }
+rcgen = { version = "0.13.2", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23.45", default-features = false, features = ["logging", "std", "tls12", "ring"] }
+ring  = { version = "0.17.14", default-features = false }
+# tokio 仅 version 照抄根表（解析后 1.53.1）；features=本工具实际所需（与根表集合一致）
+tokio = { version = "1.53.1", features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
+# clap(derive)/serde_json(preserve_order)/anyhow 照抄 tools/pairprobe/Cargo.toml 钉版（R1-F15：此三件不在根表）
+clap = { version = "4", features = ["derive"] }
+# preserve_order：末行 JSON 字段序按契约展示序（scenario→promoted→fallback→bytes→events）
+serde_json = { version = "1", features = ["preserve_order"] }
+anyhow = "1"
+# QUIC 打洞面（identity/conn/punch/freeze/controller/testutil）——path 依赖版本天然同步
+aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }
+# TransportConn trait 面（plan §复用：零改动消费——selftest manual 端签名需具名 dyn TransportConn）
+aerofold-transport = { path = "../../crates/aerofold-transport" }
