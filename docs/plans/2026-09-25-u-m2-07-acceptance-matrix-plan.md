@@ -22,13 +22,13 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 1. **三网口径**：执行网集合={hairpin（ECS 自环经公网 sslip 完整 TLS 路径）/loopback-双地址（本机 127.x 双址）/ECS-公网中继（本机→ECS sslip）}；引用网集合={a-corp/a-cel/b-home=U-M2-01 标定档案（J1-J5+吞吐表），不重跑}。程序名「三网」=三执行网；引用网提供环境维度。真 NAT punch 补证=SG 放行后挂起项。
 2. **执行顺序**：T0 工具面（编译+脚本）→T1 ECS 部署门→T2 矩阵执行（hairpin→loopback→公网中继，逐网 raw 落盘）→T3 D20 裁决→T4 收口盘点+报告→T5 证据+gate。
 3. **wsprobe 复用**：rendezvous 场景为造会话发动机（五行 eval 直出 SESSION_ID/SID/HOST_TICKET/GUEST_TICKET/TOKEN_A）；ECS 旧版缺 -scenario→T0 重编译部署。
-4. **证据形态**：t5-matrix.md 五段式平移（u07-matrix.md=①方法与自检②判据逐字③轮次总表+档位小结④场景覆盖与挂起表⑤实录注记+全轮 JSON 附录；raw/ 同目录留存）。
+4. **证据形态**：t5-matrix.md 五段式平移（**u07-matrix.md 落点=.caliber/exec/2026-09-25-u-m2-07-acceptance-matrix/u07-matrix.md（R1-P3-5/B10 钉死）**=①方法与自检②判据逐字③轮次总表+档位小结④场景覆盖与挂起表⑤实录注记+全轮 JSON 附录；**raw/=同目录 raw/ 子目录（.caliber/exec/<本单元>/raw/，全文一口径）**）。
 5. **D20 裁决产物**：docs/adr/ 新 ADR（编号顺延既有 ADR-0002..0008→查实后取号）；裁决=维持 5s 探针（依据=U-M2-01 J3 无衰减实证 a-cel 5.54=5.54/最紧 hairpin 3.99≥3.49+U-M2-06 挂起表触发器）；AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS 默认 5 零配置 diff。
-6. **M2 收口报告落点**：.campaign/evidence/m2/u07-acceptance-matrix.md 收口节（里程碑结论+挂起移交表+M3 输入）+docs/known-issues.md 与 docs/TODO.md 的 M2 相关 open 项盘点更新（T0⑤ 同域登记纪律）。
+6. **M2 收口报告落点**：.campaign/evidence/m2/u07-acceptance-matrix.md 收口节（里程碑结论+挂起移交表+M3 输入）+docs/known-issues.md 与 docs/TODO.md 的 M2 相关 open 项盘点更新（同域登记纪律，R1-B12）。
 7. **矩阵失败判据**：同形 FAIL×3→停+升级（t5 纪律）；单轮红→分诊（期望值复核→环境问题修环境/判据问题修判据留痕/实现问题=本单元预期零实现改动，若证实实现 bug 则升级编排者裁定是否扩单元范围）。
 8. **SRS §8.3 裁剪**：适用性表入 plan §2（逐条：适用→纳入矩阵判据/不适用→排除+理由一行）；M2 中继面视角下 36 条中预计适用 ≤10 条。
 9. **配额面验证方式**：写路径禁触 ECS 生产库——CI run 36131852884 integration 真库证据引用+ECS 只读 GET relay-usage 复验（读不写）。
-10. **quicprobe 角色**：loopback 轮代表档复验（U-M2-05 14 轮中的 A1_r1 正常档+FI_k1 故障档各 2 轮=4 轮），非全 14 轮重跑（状态机本体已证）。
+10. **quicprobe 角色**：loopback 轮代表档复验=**selftest 1 轮+A1_r1 正常档 2 轮+FI_k1 故障档 1 轮（共 4 轮，与 T2 步骤 2 同一口径——R1-B2/P3-6 统一）**，非全 14 轮重跑（状态机本体已证）。
 
 ### 挂起项（收口裁定预览；逐项终裁在 T4）
 
@@ -45,23 +45,23 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 ### 前提清单（阶段 1 全实证）
 
 1. ECS 可达：`ssh ecs-prod` 直通；compose 六容器在跑（m2relay Up 23h/server healthy）；healthz ok。
-2. ECS wsprobe=09-23 旧版缺 `-scenario`（源码 main.go:66 已含 rendezvous）→T0 重编译。
+2. ECS wsprobe=09-23 旧版缺 `-scenario`（源码已含 rendezvous 场景，锚=wsprobe -h 的 scenario 旗标 grep——R1-B14 删行号）→T0 重编译。
 3. 本地 quicprobe debug+release 双份在场（tools/quicprobe/target/）；本地 wsprobe 无 exe（go 1.27.1 可编译，GOCACHE 纪律）。
 4. SG 3478/3479/udp 公网双超时（实时复证）→公网 STUN classify 补证继续挂起。
-5. 本地 curl 对 sslip 域 http_code=000（Schannel 必断）→**全部判据命令在 ECS ssh 内执行**。
+5. 本地 curl 对 sslip 域 http_code=000（Schannel 必断）→**本地 curl 禁作判据；wsprobe/quicprobe 本机跑合法**（内部 HTTP 栈非 Schannel）——ECS 面判据 ssh 内执行（R1-B4 三口径统一，GC 同步）。
 6. wsprobe 限流：IP 维 20 次/60s（被拒也计数）→轮间 >60s。
 7. ECS compose.override.yaml git 外件 `!override` 静默吞 ports→T1 部署前锁步检查步骤。
 8. m2relay 指标=m2relay 私有 registry :9094（容器 loopback 发布）；server 指标=:8080/metrics（同 API 口）——抓取先例=手工 curl+目测，本单元 T0 落快照器脚本。
-9. token 链：wsprobe rendezvous 自含铸造（TOKEN_A 五行直出）；E4 token 真值在 ECS server/.env（ssh 终端读取手动拷入，禁落盘）。
+9. token 链：wsprobe rendezvous 自含铸造（TOKEN_A 五行直出）；m2relay 部署态 token 真值在 ECS server/.env（ssh 终端读取手动拷入，禁落盘；R1-B17 删悬空 E4 标签）。
 10. 数据面零回归锚：`git diff main -- server/internal/relay/ crates/ tools/quicprobe` =空（本单元唯一预期 Go diff=cmd/wsprobe 无改动+tools/m7/ 新增脚本+docs/）。
 
 ## Global Constraints
 
 - 本 plan 唯一权威；与 stage1-alignment.md 冲突以本文件为准（偏差记 §8）。
-- **生产面零污染**：ECS PG 只读（本单元零 INSERT/UPDATE/DELETE 经 8080 写路径——relay-usage POST 禁在生产 ECS 执行）；矩阵写路径只触 m2relay 数据面（合法业务流）与本机 loopback。
+- **生产面零污染（R1-P2-1 校正）**：8080 写路径仅限**矩阵编排的合法业务流**（register/pair/accept/diag checks——rendezvous 自含）；**relay-usage POST 与人为构造写请求禁在生产 ECS 执行**（配额面写证据=CI run 36131852884 真库引用）；矩阵副作用=device 表测试行累积（引 u03 先例判「dev 数据无需动作」，登记 §6 R7 免清理）。
 - G4/G6：sid/票值 %.8s；M2RELAY_TICKET_KEY/M2RELAY_TOKEN 真值+32-hex 形态禁入 git/文档/证据/回传命令行（G6 三重扫描收尾执行）。
 - 数据面零回归：`git diff main -- server/internal/relay/ crates/ tools/quicprobe` =空；workspace 测试零红。
-- 判据真实性：判据命令一律 ECS ssh 内或本机本地跑（本地 curl Schannel 禁判据）；实录当场落盘（禁摘要转述——U-M2-04 R-证据实录纪律）。
+- 判据真实性：本地 curl（Schannel）禁作判据；wsprobe/quicprobe 本机跑合法；ECS 面判据 ssh 内执行（R1-B4 统一口径）；实录当场落盘（禁摘要转述——U-M2-04 R-证据实录纪律）。
 - commit 时点：每任务验证通过立即 commit；显式路径 add 禁 -A；不 push（T5 编排者统一 push+CI 取证）。
 - 锚定：文本锚/命令逐字，禁绝对行号（SRS §8.3 条目号=语义锚合法）。
 
@@ -76,13 +76,13 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 | 36 降级不改授权语义 | 引用 | relay-offer 13 态门槛与授权链同源（U-M2-03）+06 配额 429 语义=授权面扩展，契约一致已证 |
 | 16 链路可见性 | 部分 | wsprobe -post-path/-measured-mbps 上报链实证（rendezvous 兜底实测）——UI 面排除（M2 发送端 MVP 域） |
 | 21 对称 NAT 双端/22 UDP 全封 | 排除 | 真双机不可得（SG 挂起）——挂起表登记补证触发器 |
-| 其余 29 条 | 排除 | 客户端/收端/UI/IPv6 域（M3/M5 里程碑）——本单元为中继面收口 |
+| 其余 28 条 | 排除 | 客户端/收端/UI/IPv6 域（M3/M5 里程碑）——本单元为中继面收口（R1-P3-1/B1：点名 8 条+兜底 28=36） |
 
 ## §3 运行上下文
 
 - Go 命令 cwd=server/ 且 `export GOCACHE=F:/workspaces/AeroFold/.gotmp/.gocache`；Rust 面 quicprobe 用既有 target/ 产物（若需重编译：直调 C:/Users/Administrator/.rustup/toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe——火绒 shim 绕行先例）。
-- ECS：`ssh ecs-prod`；部署面 /opt/aerofold/server；公网 https://203-0-113-10.sslip.io（Caddy TLS）；判据命令全部 ssh 内执行。
-- 限流节拍：wsprobe rendezvous 轮间 >60s——矩阵轮次排程含 sleep 61（执行器内置）。
+- ECS：`ssh ecs-prod`；部署面 /opt/aerofold/server；公网 https://203-0-113-10.sslip.io（Caddy TLS）；ECS 面判据 ssh 内执行；本地 curl（Schannel）禁判据、wsprobe/quicprobe 本机跑合法（R1-B4）。
+- 限流节拍：wsprobe rendezvous 轮间 >60s——**matrix-design.md 排程内置 sleep 61**（覆盖 hairpin 与公网全部 rendezvous 轮，R1-B3）；本单元无自动执行器（手工步骤照排程）。
 - CI：integration 真库为配额面证据源（run 36131852884 已绿引用）；本单元分支收尾照常 workflow_dispatch 取证（回归面）。
 
 ## §4 任务块
@@ -92,16 +92,16 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 画像: 性质=配置; 难度=集成; 领域词=[wsprobe 重编译, 矩阵执行器, 指标快照器, 适用性裁剪]
 技能消费: verification-before-completion
 
-步骤：1. 本地构建 wsprobe（linux/amd64 交叉：`GOOS=linux GOARCH=amd64 go build -o wsprobe-linux ./cmd/wsprobe`，cwd=server/）+本地 windows exe（`go build -o wsprobe.exe ./cmd/wsprobe`）。2. 新建 tools/m7/m7-snapshot.sh（指标快照器：curl 两 /metrics 面（m2relay :9094 经 ssh 隧道或 ECS 本地 curl；server :8080/metrics 同理）→grep 指标名清单（relay_sessions_active/relay_sessions_created_total/relay_session_close_total/relay_leg_bytes_total/relay_pair_rejected_total/relay_breaker_open/aerofold_relay_offers_total/aerofold_relay_quota_rejections_total）→before/after delta 输出一行 JSON；脚本内禁嵌 token/key）。3. 新建 tools/m7/m7-judge.sh（判分器：消费 wsprobe stdout 五行+closed code 行+quicprobe 末行 JSON→逐轮 `ROUND <label> | exit=<h/g> | promoted= fallback= bytes= | close_code=` 一行判定；判据表内嵌——参数化 PASS/FAIL 预期形态照 §0 决策 7）。4. SRS §8.3 适用性表复核（§2 表 7 行+排除理由——写入 docs/plans 本文件者勿动，复核结果差异记 §8）。5. 矩阵轮次表设计稿（执行网×轮次×判据——落 .caliber/exec/<本单元>/matrix-design.md，含每轮命令逐字草稿+限流节拍排程）。
+步骤：1. 本地构建 wsprobe（linux/amd64 交叉：`GOOS=linux GOARCH=amd64 go build -o wsprobe-linux ./cmd/wsprobe`，cwd=server/）+本地 windows exe（`go build -o wsprobe.exe ./cmd/wsprobe`）+.gitignore 补两行 `server/wsprobe-linux`、`server/wsprobe.exe`（R1-P3-2：构建产物禁误 add，沿既有 exe 先例）。2. 新建 tools/m7/m7-snapshot.sh（指标快照器；**运行位置=本地 Git Bash、内部 ssh 包裹抓取（R1-P3-4 钉死唯一形态）**：`ssh ecs-prod 'curl -s 127.0.0.1:9094/metrics'`（9094 宿主 loopback 发布=宿主 127.0.0.1 可达）与 `ssh ecs-prod 'curl -s 127.0.0.1:8080/metrics'`（server :8080 同理）→grep 指标名清单（relay_sessions_active/relay_sessions_created_total/relay_session_close_total/relay_leg_bytes_total/relay_pair_rejected_total/relay_breaker_open/aerofold_relay_offers_total/aerofold_relay_quota_rejections_total）→before/after delta 输出一行 JSON；抓取失败输出 `{"delta":0,"error":"…"}` 合法 JSON（空跑模式依赖此形态）；脚本内禁嵌 token/key）。3. 新建 tools/m7/m7-judge.sh（判分器；**输入文件清单（R1-P3-5）**=raw/<label>.{host,guest}.out（wsprobe/quicprobe/m2probe stdout）+conn 日志摘录件（ECS docker logs 过滤 path=/m2relay/ 的会话段，T2 每轮后采集落 raw/<label>.conns.log）→逐轮 `ROUND <label> | exit=<h/g> | promoted= fallback= bytes= | close_code=` 一行判定；判据表内嵌=**T2 各轮判据逐字参数化（R1-B5：决策 7 是分诊纪律非预期形态源）**，含 selftest 轮判据（R1-B7：exit 0+末行 JSON 在场））。4. SRS §8.3 适用性表复核（§2 表 7 实质行+兜底行+排除理由——写入 docs/plans 本文件者勿动，复核结果差异记 §8）。5. 矩阵轮次表设计稿（执行网×轮次×判据——落 .caliber/exec/2026-09-25-u-m2-07-acceptance-matrix/matrix-design.md，含每轮命令逐字草稿+限流节拍排程+**-api 旗标警示（P1-1）与 GUEST_TICKET/role=host 判据口径（P3-9）同步进草稿**）。
 
-验证期望：`ls server/wsprobe-linux tools/m7/m7-snapshot.sh tools/m7/m7-judge.sh .caliber/exec/2026-09-25-u-m2-07-acceptance-matrix/matrix-design.md` 全在场；本地 `go vet ./cmd/wsprobe/` 零告警；`bash -n tools/m7/*.sh` 语法零错；m7-snapshot.sh 对本地空跑（无 ECS）输出合法 JSON（delta=0 形态）。
+验证期望：`ls server/wsprobe-linux server/wsprobe.exe tools/m7/m7-snapshot.sh tools/m7/m7-judge.sh .caliber/exec/2026-09-25-u-m2-07-acceptance-matrix/matrix-design.md` 全在场（R1-B13：双构建都断言）；本地 `go vet ./cmd/wsprobe/` 零告警；`bash -n tools/m7/*.sh` 语法零错；m7-snapshot.sh 空跑输出合法 JSON（delta=0 或 error 形态）；`git check-ignore server/wsprobe-linux server/wsprobe.exe` 双命中。
 
 ### T1 — ECS 部署门
 
 画像: 性质=操作; 难度=集成; 领域词=[ECS 部署链, healthz 门, override 锁步, 最终二进制纪律]
 技能消费: verification-before-completion
 
-步骤：1. 锁步检查：`ssh ecs-prod 'cat /opt/aerofold/server/compose.override.yaml'` 记录在案（动 ports/环境则同步 override——本单元预期零 compose 变更）。2. 部署照 U-M2-01 T4 先例逐字：前置侦察（compose ps+三件套）→备份（mkdir -p /opt/aerofold/backup-m7 && cp -a compose.yaml Caddyfile）→`git archive HEAD server/ | gzip | ssh ecs-prod 'tar xzf - -C /opt/aerofold'`（原地合并禁 mv——陷阱①）→scp wsprobe-linux→ECS chmod+x 置 /opt/aerofold/bin/→`docker compose up -d --build m2relay server`（零配置变更时**跳过** force-recreate caddy——仅镜像更新）→healthz 门（ssh 内 curl -sk https://203-0-113-10.sslip.io/m2relay/healthz 含 "status":"ok"+/api/v1/health=404 维持）。3. **最终二进制纪律宣告**：本次部署后至矩阵跑完禁再 up --build（logs 清空陷阱）。4. ECS 上 wsprobe 版本自检：`/opt/aerofold/bin/wsprobe-linux -h 2>&1 | grep -c scenario` ≥1（-scenario 旗标在场）。
+步骤：1. 锁步检查：`ssh ecs-prod 'cat /opt/aerofold/server/compose.override.yaml'` 记录在案（动 ports/环境则同步 override——本单元预期零 compose 变更）。2. 部署**以下列内联命令为准（U-M2-01 T4 同语义流式变体；先例=docs/plans/2026-09-23-u-m2-01-ws-relay-smoke-plan.md T4 节——R1-P3-8 补路径，禁「逐字照先例」两权威）**：前置侦察（compose ps+三件套）→备份（`ssh ecs-prod 'mkdir -p /opt/aerofold/backup-m7 && cp -a compose.yaml Caddyfile /opt/aerofold/backup-m7/'`——R1-P1-2：目标目录必须显式，两文件 cp 漏目标=覆写生产 Caddyfile）→`git archive HEAD server/ | gzip | ssh ecs-prod 'tar xzf - -C /opt/aerofold'`（原地合并禁 mv——陷阱①）→`scp server/wsprobe-linux ecs-prod:/tmp/` + `ssh ecs-prod 'mkdir -p /opt/aerofold/bin && mv /tmp/wsprobe-linux /opt/aerofold/bin/ && chmod +x /opt/aerofold/bin/wsprobe-linux'`（R1-P3-7：bin 目录不存在需建）→核对小流工具：`ssh ecs-prod 'test -x /tmp/m2probe-linux && echo PRESENT || echo MISSING'`（缺则本地交叉编译 m2probe+scp，R1-P2-2）→`ssh ecs-prod 'cd /opt/aerofold/server && docker compose up -d --build m2relay server'`（R1-B9：备份/compose 均 ssh 内执行；零配置变更时**跳过** force-recreate caddy——仅镜像更新）→healthz 门（ssh 内 curl -sk https://203-0-113-10.sslip.io/m2relay/healthz 含 "status":"ok"+/api/v1/health=404 维持）。3. **最终二进制纪律宣告**：本次部署后至矩阵跑完禁再 up --build（logs 清空陷阱）。4. ECS 上 wsprobe 版本自检：`/opt/aerofold/bin/wsprobe-linux -h 2>&1 | grep -c scenario` ≥1（-scenario 旗标在场）。
 
 验证期望：healthz 门双断言实录；`ssh ecs-prod 'ls -la /opt/aerofold/bin/wsprobe-linux'` 在场+scenario 旗标 grep ≥1；compose ps 六容器 Up；备份目录在场；部署命令全文逐字落盘 matrix-design.md 部署节。
 
@@ -111,10 +111,10 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 技能消费: [systematic-debugging（红轮分诊）, verification-before-completion]
 
 步骤（每轮命令逐字照 matrix-design.md；全部 raw 落盘 .caliber/exec/<本单元>/raw/<label>.{out,err}；m7-judge 逐轮判定落 matrix 总表）：
-1. **hairpin 轮**（ECS ssh 内自环 2 轮 R1/R2）：`eval "$(wsprobe-linux -scenario rendezvous -url https://203-0-113-10.sslip.io -insecure-tls …)"` 造会话（轮间 sleep 61）→GET relay-offer（TOKEN_A+GUEST_TICKET）200 载荷含 rate_hint 字段→GET relay-usage 四字段（只读）→diag checks quick+快照 nat_type 在场→m2probe/中继数据面小流（或 wsprobe -post-path relay 上报链）→m7-snapshot before/after delta（relay_sessions_created_total ≥+1/relay_leg_bytes_total >0/close reason 合法）。
-2. **loopback 轮**（本机 4 轮）：quicprobe selftest 1 轮+pair A1_r1 正常档 2 轮+FI_k1 故障档 1 轮（判据照 t5-matrix 判分纪律：正常档 promoted=true 双端 exit 0+bytes 互核恰等；故障档 guest fallback=true+exit 0）。
-3. **ECS-公网中继轮**（本机 wsprobe.exe→ECS 2 轮）：本机跑 rendezvous（-url sslip）五行直出→同 hairpin 判据集+本机侧 raw 留存（注意：本机出网到 ECS=真公网中继路径——U-M2-06 双闸的 relay-offer 429 语义在本轮只读验证 unlimited:true 形态）。
-4. 红轮分诊纪律：单轮红→期望值复核→环境/判据/实现三类归因留痕；同形 FAIL×3→停+升级。
+1. **hairpin 轮**（ECS ssh 内自环 2 轮 R1/R2）：`eval "$(/opt/aerofold/bin/wsprobe-linux -scenario rendezvous -api https://203-0-113-10.sslip.io -insecure-tls …)"` 造会话（轮间 sleep 61）。**旗标警示（R1-P1-1 实证）**：rendezvous 模式忽略 -url、实际用 -api（默认 http://127.0.0.1:8080 会静默走 localhost 明文绕开 Caddy TLS=假绿）——**禁用 -url，必须 -api**。→GET relay-offer（`curl -H "Authorization: Bearer $TOKEN_A"`）200 载荷 role=host 含 `"rate_hint":0`（默认关恒 0，禁写「含字段」不可证伪断言）；GUEST_TICKET 断言=rendezvous 五行第 4 行非空（其由 rendezvous 内部以 token② 兜底拉取，TOKEN_A curl 只得 host 视角）→GET relay-usage 四字段（只读）→diag checks quick+快照 nat_type 在场→**中继数据面小流（主路径唯一，R1-P2-2 删「或」）**：m2probe-linux（T1 核对在场）小窗流→m7-snapshot before/after delta（relay_sessions_created_total ≥+1/relay_leg_bytes_total >0/close reason 合法）+独立断言：wsprobe `-post-path relay -measured-mbps …` 上报链 200（AC16 链路可见性服务端面）。
+2. **loopback 轮**（本机 4 轮，构成=决策 10 同一口径）：quicprobe selftest 1 轮（判据 R1-B7：exit 0+末行 JSON 在场）+pair A1_r1 正常档 2 轮（promoted=true 双端 exit 0+bytes 互核恰等）+FI_k1 故障档 1 轮（guest fallback=true+exit 0）——判据照 t5-matrix 判分纪律（.caliber/exec/2026-09-25-u-m2-05-quic-punch/t5-matrix.md）。
+3. **ECS-公网中继轮**（本机 wsprobe.exe→ECS 2 轮，轮间 sleep 61——限流按 IP 计本机连发必 429，R1-B3）：本机 `wsprobe.exe -scenario rendezvous -api https://203-0-113-10.sslip.io -insecure-tls` 五行直出（同禁 -url 警示）→同 hairpin 判据集+本机侧 raw 留存（本机出网到 ECS=真公网中继路径；U-M2-06 relay-offer 429 语义只读验证 unlimited:true 形态）。本机 wsprobe/quicprobe 跑判据合法（R1-B4：Schannel 禁令仅限 curl 判据——wsprobe 内部 HTTP 栈不受影响）。
+4. 红轮分诊纪律：单轮红→期望值复核→环境/判据/实现三类归因**留痕=matrix 总表备注列（R1-B8 落点钉死）**；同形 FAIL×3→停+升级。**断连纪律（R1-P3-11）**：ssh 断连轮标 INTERRUPTED 留 raw 残件+断连时点，重跑保持 sleep 61 节拍。**编排者抽查门（R1-P3-12）**：T0 commit 后、T2 开始前编排者对 matrix-design.md 抽查三项（端点/旗标/认证形态）。
 
 验证期望：三网轮次全执行（hairpin 2+loopback 4+公网 2=8 轮）raw 在场；m7-judge 总表 8 行全落盘；观测 delta 断言（created_total 增量≥3/leg_bytes>0/breaker_open=0）逐项实录；限流节拍零违规（轮间 sleep 61 在命令实录中在场）。
 
@@ -123,16 +123,16 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 画像: 性质=文档; 难度=判断; 领域词=[ADR, D20, 决策记录, 挂起勾销]
 技能消费: 无
 
-步骤：1. 查 docs/adr/ 现有编号取下一号（ADR-0002..0008 预登记先例——实存编号以 ls 为准）。2. 写 docs/adr/<号>-d20-relay-probe-duration.md：裁决=维持 5s（AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS 默认 5 零 diff）；依据=U-M2-01 J3 无衰减实证（a-cel 5.54=5.54、最紧 hairpin 3.99≥3.49——60s/30s×0.8 判据全网全 run PASS）+FR-10.2 语境+测量程序可复现（U-M1-07 plan v3.1 钉）；被否方案=30s（无衰减实证下延长探针纯增用户等待）；重审条件=生产实证中继限速判定偏差≥20% 或 QoS 形态变化（b-home CGNAT policer 扩散）。3. 挂起表勾销：.campaign/program/aerofold-m2.yaml U-M2-06 块若引用 D20 挂起——实际挂起行在 evidence u06 §6 挂起表（盘上件）+plan u06 §0 挂起表——勾销动作=T4 收口盘点统一处理（本任务只产 ADR+u07 evidence 内登记）。4. relay-limits.md「D20 占位」节补一行 ADR 指针。
+步骤：1. 取号钉死 **ADR-0009**（R1-P2-3：SRS §4 已预登记 ADR-0002–0008 给决策一~七——「以 ls 为准」会产出撞号的 ADR-0003；0009 避让预登记块，ADR 头部注一行避让理由）。2. 写 docs/adr/ADR-0009-d20-relay-probe-duration.md（头部注「编号避让 SRS §4 预登记块 0002-0008」）：裁决=维持 5s（AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS 默认 5 零 diff）；依据=U-M2-01 J3 无衰减实证（a-cel 5.54=5.54、最紧 hairpin 3.99≥3.49——60s/30s×0.8 判据全网全 run PASS）+FR-10.2 语境+测量程序可复现（U-M1-07 plan v3.1 钉）；被否方案=30s（无衰减实证下延长探针纯增用户等待）；重审条件=生产实证中继限速判定偏差≥20% 或 QoS 形态变化（b-home CGNAT policer 扩散）。3. 挂起表勾销：.campaign/program/aerofold-m2.yaml U-M2-06 块若引用 D20 挂起——实际挂起行在 evidence u06 §6 挂起表（盘上件）+plan u06 §0 挂起表——勾销动作=T4 收口盘点统一处理（本任务只产 ADR+u07 evidence 内登记）。4. relay-limits.md「D20 占位」节补一行 ADR-0009 指针（含 "ADR-0009" 字面——T3 验证锚）。
 
-验证期望：`ls docs/adr/` 新 ADR 在场且编号顺延；ADR 含依据数字（5.54/3.49/0.8 判据）与重审条件；`grep -c "D20" docs/architecture/relay-limits.md` ≥2（占位节+ADR 指针）；零代码 diff（`git diff main -- server/ cmd/` 仅 T0 的 wsprobe 构建产物不入 git——server/ 源码零改动断言）。
+验证期望：`ls docs/adr/ADR-0009-d20-relay-probe-duration.md` 在场；ADR 含依据数字（5.54/3.49/0.8 判据）+重审条件+避让注；`grep -c "ADR-0009" docs/architecture/relay-limits.md` ≥1（R1-P3-3：现状已有 5 行含 D20，grep D20 零区分度——锚必须用新引入 token）；零代码 diff（`git diff main -- server/ cmd/` 仅 T0 的 wsprobe 构建产物不入 git——server/ 源码零改动断言）。
 
 ### T4 — 挂起项收口盘点+M2 收口报告
 
 画像: 性质=文档; 难度=判断; 领域词=[收口盘点, 移交表, known-issues, 里程碑报告]
 技能消费: 无
 
-步骤：1. 七项挂起逐项终裁（brief 收口清单+§0 预裁——D20/KI-018 收口、SG 升格里程碑级残余、KI-019/WS 盲区移交 U-M2-08、shaper 维持裁定+数据佐证、u02/u03/u05 其余行逐项）落 u07 evidence「挂起移交表」（收口/移交/升格三态+触发器+去向）。2. M2 收口报告节（evidence u07 内）：里程碑结论（六单元交付一段话汇总+矩阵执行结果汇总+残余风险）+M3 输入（对 U-M2-08 的接口清单：客户端上报发送侧/闸面重评/KI-019 对称冻结）。3. docs/known-issues.md 与 docs/TODO.md 的 M2 相关 open 项盘点更新（T0⑤ 同域登记：本单元产生的 open 项=SG 放行催办/KI-018 复验结论若有更新——逐条核对后编辑，无则明说「盘点零命中」）。4. SG 升格：用户侧催办事项在收口报告中显著位置（连续四单元+真 NAT 补证被阻塞的里程碑级影响）。
+步骤：1. 七项挂起逐项终裁（brief 收口清单+§0 预裁——D20/KI-018 收口、SG 升格里程碑级残余、KI-019/WS 盲区移交 U-M2-08、shaper 维持裁定+数据佐证、u02/u03/u05 其余行逐项）落 u07 evidence「挂起移交表」（收口/移交/升格三态+触发器+去向）。2. M2 收口报告节（evidence u07 内）：里程碑结论（六单元交付一段话汇总+矩阵执行结果汇总+残余风险）+M3 输入（对 U-M2-08 的接口清单：客户端上报发送侧/闸面重评/KI-019 对称冻结）。3. docs/known-issues.md 与 docs/TODO.md 的 M2 相关 open 项盘点更新（**同域登记纪律**（出处=docs-map §9 会话收尾四层路由——R1-B12 删 T0⑤ 悬空指称）：本单元产生的 open 项=SG 放行催办/KI-018 复验结论若有更新——逐条核对后编辑，无则明说「盘点零命中」）。4. SG 升格：用户侧催办事项在收口报告中显著位置（连续四单元+真 NAT 补证被阻塞的里程碑级影响）。
 
 验证期望：挂起移交表 7 行全落盘（三态各带触发器）；收口报告节在场；`grep -c "M2 收口\|里程碑" .campaign/evidence/m2/u07-acceptance-matrix.md` ≥2；known-issues/TODO 的编辑 diff 或「零命中」声明留痕。
 
@@ -141,7 +141,7 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 画像: 性质=文档; 难度=集成; 领域词=[证据六节, G6 扫描, 回归断言, CI 取证]
 技能消费: [verification-before-completion, code-review（备选双轴走查）]
 
-步骤：1. 写 .campaign/evidence/m2/u07-acceptance-matrix.md 六节（照 u05 判例+t5-matrix 五段式内嵌：§1 交付面与方法（含工具面链 wsprobe/quicprobe/m7-*/t5 模板平移声明）/§2 验证矩阵实录（8 轮总表+逐轮 JSON 附录+部署门实录）/§3 V1-V6 核销表/§4 G4+G6 脱敏核验（G6 三重扫描实录：真值/32-hex/devtok 字面全 0 命中）/§5 差异与待办（挂起移交表 7 行+SG 里程碑级残余+执行期偏差登记）/§6 结论（提请 gate+M2 收口声明+M3 输入指针））。2. 回归断言终验：`git diff main -- server/internal/relay/ crates/ tools/quicprobe` =空+`go test -race -count=1 ./...`（cwd=server/）全绿+`go vet ./...` 零告警+`gofmt -l .` 空。3. CI 取证（编排者执行：push 分支+workflow_dispatch+回填 run id——T5 执行者留 <<CI-RUN-ID>> 占位）。4. u07-matrix.md 与 raw/ 就位核验。
+步骤：1. 写 .campaign/evidence/m2/u07-acceptance-matrix.md 六节（照 u05 判例；**五段式映射（R1-B11）**：u07-matrix.md 五段整体作为 §2 的附录件锚——§2 验证矩阵实录=8 轮总表+部署门实录+「详见 u07-matrix.md 五段」指针，判据逐字=五段②、场景覆盖与挂起=五段④均在附录件内）：§1 交付面与方法（含工具面链 wsprobe/quicprobe/m7-*/t5 模板平移声明）/§2 验证矩阵实录/§3 V1-V6 核销表/§4 G4+G6 脱敏核验（G6 三重扫描实录：真值/32-hex/devtok 字面全 0 命中）/§5 差异与待办（挂起移交表 7 行+SG 里程碑级残余+执行期偏差登记）/§6 结论（提请 gate+M2 收口声明+M3 输入指针+**gate 锚行=evidence 末行与 program yaml U-M2-07 块 gate 路径逐字一致——由编排者 gate 时机械比对（R1-B15）**）。2. 回归断言终验：`git diff main -- server/internal/relay/ crates/ tools/quicprobe` =空+`go test -race -count=1 ./...`（cwd=server/）全绿+`go vet ./...` 零告警+`gofmt -l .` 空。3. CI 取证（编排者执行：push 分支+workflow_dispatch+回填 run id——T5 执行者留 <<CI-RUN-ID>> 占位）。4. u07-matrix.md 与 raw/ 就位核验。
 
 验证期望：六节全在场+V1-V6 核销表；G6 扫描三模式 0 命中实录；回归断言四连全过；`test -f .campaign/evidence/m2/u07-acceptance-matrix.md`；CI 行占位与回填纪律声明。
 
@@ -162,10 +162,11 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 |---|---|---|---|---|---|
 | R1 | ECS 生产库被写脏 | 误在 ECS 执行 relay-usage POST | 生产账本污染 | 可逆（行级 DELETE） | 零写纪律钉死（§Global）+快照器只读；误写→立即编排者升级 |
 | R2 | 矩阵假绿（降级被粉饰） | 降级路径未如实登记 | 收口报告失真 | 可逆 | 证据纪律（实录落盘+挂起表三态强制）+终审复核 |
-| R3 | wsprobe 限流打爆 | 轮间 <60s | 会话铸造系统性失败 | 可逆（等待窗口重置） | 执行器内置 sleep 61+节拍在命令实录可查 |
+| R3 | wsprobe 限流打爆 | 轮间 <60s | 会话铸造系统性失败 | 可逆（等待窗口重置） | matrix-design 排程内置 sleep 61+节拍在命令实录可查（R1-B3） |
 | R4 | 部署清空 conn 日志 | 矩阵中途 up --build | 判据真值丢失 | 不可逆（日志没了） | 最终二进制纪律（T1 宣告+T2 禁重建） |
-| R5 | 本地 curl Schannel 误用为判据 | 习惯性本地 curl | 假绿 | 可逆 | 判据一律 ssh 内；learnings 先例钉死 |
+| R5 | 本地 curl Schannel 误用为判据 | 习惯性本地 curl | 假绿 | 可逆 | 本地 curl 禁判据（wsprobe/quicprobe 本机跑合法）；learnings 先例钉死（R1-B4 口径） |
 | R6 | quinn/Rust 面误触 | 本单元预期零 Rust 改动 | 数据面回归 | 可逆 | diff 空断言+构建用 toolchain 直调先例 |
+| R7 | 生产 device 表测试行累积 | 每轮 rendezvous 注册 | 微（dev 数据行） | 可逆（不清理） | u03 先例判「无需动作」+本单元登记累计量（R1-P2-1） |
 
 ## 技能消费裁定（编排者预绑，litmus 后复核）
 
@@ -173,4 +174,4 @@ T0/T1/T5=verification-before-completion（收尾逐条实证+部署门+证据六
 
 ## §8 执行期勘误（预留）
 
-（收尾期勘误回写落点。同域登记表检查 plan 期裁定：known-issues/TODO 的 M2 域 open 项=T4 步骤 3 显式盘点对象（非 T0⑤ 拖延）；TODO「Idempotency-Key 三端点统补」与本单元无交集（零写端点）。）
+（收尾期勘误回写落点。同域登记表检查 plan 期裁定：known-issues/TODO 的 M2 域 open 项=T4 步骤 3 显式盘点对象；TODO「Idempotency-Key 三端点统补」与本单元无交集（零写端点）。**R1 阶段偏差登记**：①挂起收口第 7 项范围=brief 写「U-M2-02/03」而 plan 扩为「U-M2-02/03/05 其余挂起行」（扩域裁定——u05 挂起行也需收口盘点，R1-B16）；②loopback 4 轮构成定稿=selftest 1+A1_r1 2+FI_k1 1（与 §0 决策 10 初稿「各 2 轮」的偏差=吸收 selftest 轮，R1-B2）。）
