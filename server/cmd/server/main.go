@@ -37,6 +37,13 @@ import (
 // version 由构建注入：go build -ldflags "-X main.version=<tag>"；默认 dev。
 var version = "dev"
 
+// relayAcceptProbeSeconds 是 D20 探针时长的配置位（包级 var：本单元无消费点，
+// 局部 var 会触发 declared-and-not-used 编译错）。挂起登记：D20 探针时长实测
+// 裁决（5s vs 30s）挂起，触发器 = 中继通道可用性恢复（KI-018），测量程序已钉
+// U-M1-07 plan v3.1——本单元只交付配置位+分支点，实测恢复时经此值接入 accept
+// 探针分支（relay-limits.md「D20 占位」节）。
+var relayAcceptProbeSeconds = envInt("AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS", 5)
+
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
