@@ -269,14 +269,6 @@
     border-color: var(--color-action-primary);
     font-weight: 700;
   }
-  .af-muted {
-    color: var(--color-text-secondary);
-  }
-  .af-panel {
-    background: var(--color-bg-muted);
-    border-radius: 4px;
-    padding: 12px;
-  }
   .af-mono {
     font-family: var(--font-mono);
   }
