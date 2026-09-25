@@ -140,7 +140,7 @@
 | `POST` | `/sessions/{id}/resume-state` | 接收端上报续传状态：`{file_id, contiguous_offset, bitmap_ranges, verified_ok}`，云端转发发送端 |
 | `POST` | `/sessions/{id}/files` | 声明文件元数据 `{rel_path, size, hash}`；直连路径仅控制面登记，数据不经此接口 |
 | `GET` | `/stun/credentials` | （可选）自建 STUN 临时凭据；STUN 本身走标准协议不经业务网关 |
-| `POST` | `/sessions/{id}/relay-usage` | 上报本端中继用量（FR-8.11，U-M2-06）：`{reporter:"host"\|"guest", bytes:<int64>0}`；`reporter` 为闭集且必须与调用方会话角色一致（sender 只能报 `host`，receiver 只能报 `guest`，防代报多算）。→ `200 {recorded:true, left:<int64>}`；同会话同报告方重放 = 幂等吸收 `200 {recorded:false}`（上报语义是「通知」非「创建资源」，故 200 非 409）。错误：404 非当事方/会话不存在；400 `VALIDATION_FAILED`（`reporter` 闭集外/角色不匹配/`bytes`≤0）；503 `INTERNAL_ERROR`（PG 不可用，账未落，客户端可重试——上报路径不做 fail-open） |
+| `POST` | `/sessions/{id}/relay-usage` | 上报本端中继用量（FR-8.11，U-M2-06）：`{reporter:"host"\|"guest", bytes:<int64>0}`；`reporter` 为闭集且必须与调用方会话角色一致（sender 只能报 `host`，receiver 只能报 `guest`，防代报多算）。→ `200 {recorded:true, left:<int64>}`；同会话同报告方重放 = 幂等吸收 `200 {recorded:false, left:<int64>}`（left 与成功态对称恒返回——终审 Minor 处置）（上报语义是「通知」非「创建资源」，故 200 非 409）。错误：404 非当事方/会话不存在；400 `VALIDATION_FAILED`（`reporter` 闭集外/角色不匹配/`bytes`≤0）；503 `INTERNAL_ERROR`（PG 不可用，账未落，客户端可重试——上报路径不做 fail-open） |
 | `GET` | `/sessions/{id}/relay-usage` | 当事方中继配额余量查询（FR-8.11，U-M2-06）→ `200 {quota_bytes:<int64>, used:<int64>, left:<int64>, unlimited:<bool>}`；`used` 为当月账面直出、`quota_bytes` 为配置值直出（禁 used+left 反推）；配额未配置（quota=0）→ `unlimited:true`。错误：404 非当事方/会话不存在；503 `INTERNAL_ERROR`（PG 不可用——查询路径如实错误面，不做 fail-open 假 200） |
 
 ### 3.7 降级上传/下载（tus 兼容，仅降级路径）
