@@ -17,7 +17,7 @@ SRS §10 D20（v0.5 新增）原始问题：**中继验收探针时长 5 s 还�
 ## 裁定
 
 1. **D20 定案：维持 5 s 探针时长**（SRS §10 D20 方案 ①）。`AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS` 默认值维持 5，**零配置 diff**——U-M2-06 交付的配置位原地有效，accept 探针消费点接入时（U-M2-08 客户端上报闭环后的闸面重评）按默认 5 s 走。
-2. **依据一：U-M2-01 J3 无衰减实证**（`.campaign/evidence/m2/u01-ws-relay-smoke.md` 判据裁决 J3）——衰减判据 **60s 窗吞吐 ≥ 30s 窗 × 0.8** 全网全 run PASS：
+2. **依据一：U-M2-01 J3 无衰减实证**（`.campaign/evidence/m2/u01-ws-relay-smoke.md` 判据裁决 J3）——衰减判据 **60s 窗吞吐 ≥ 30s 窗 × 0.8** 全网全 run PASS（口径注：衰减判据为 dl 向——J2/J3 同口径，ul 样本不入判据；U-M2-07 终审 M6 补注）：
    - 零衰减样本 a-cel：60s 窗 5.54 = 30s 窗 5.54（Mbps）；
    - 最紧样本 hairpin：60s 窗 3.99 ≥ 判据下限 3.49（= 30s 窗 4.36 × 0.8）；
    - b-home dl2 30s 窗被路径切断记 INCONCLUSIVE，不影响判据成立（真阳性归因 CGNAT 下行突发 policer，特征化见同证据 F4 节；其 60s 存活窗 5.61 照常过线）。
