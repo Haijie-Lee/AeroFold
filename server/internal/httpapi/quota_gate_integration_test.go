@@ -48,7 +48,7 @@ func quotaGateSeed(t *testing.T, fx *sessFixture, deviceID string, bytesUsed int
 	month := time.Now().UTC().Format("2006-01")
 	if _, err := fx.pool.Exec(ctx,
 		`INSERT INTO device_relay_usage (device_id, month, bytes_used) VALUES ($1, $2, $3)
-		 ON CONFLICT (device_id, month) DO UPDATE SET bytes_used = EXCLUDED.bytes`,
+		 ON CONFLICT (device_id, month) DO UPDATE SET bytes_used = EXCLUDED.bytes_used`,
 		deviceID, month, bytesUsed); err != nil {
 		t.Fatalf("seed device_relay_usage: %v", err)
 	}

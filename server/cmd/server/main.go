@@ -43,7 +43,7 @@ var version = "dev"
 // 裁决（5s vs 30s）挂起，触发器 = 中继通道可用性恢复（KI-018），测量程序已钉
 // U-M1-07 plan v3.1——本单元只交付配置位+分支点，实测恢复时经此值接入 accept
 // 探针分支（relay-limits.md「D20 占位」节）。
-var relayAcceptProbeSeconds = envInt("AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS", 5)
+var relayAcceptProbeSeconds = envInt("AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS", 5) //nolint:unused // D20 占位配置位，无消费点属设计（挂起登记见上注）
 
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {

@@ -63,8 +63,11 @@ func (s *Service) Record(ctx context.Context, deviceID, sessionID, reporter stri
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO device_relay_usage (device_id, month, bytes_used) VALUES ($1, $2, $3)
-		 ON CONFLICT (device_id, month) DO UPDATE SET bytes_used = bytes_used + EXCLUDED.bytes, updated_at = now()`,
+		// 勘误（CI 36131328971 实证）：plan 矩阵模板「bytes_used = bytes_used + EXCLUDED.bytes」
+		// 双错——EXCLUDED 列名应为 bytes_used（42703）；裸 bytes_used 在 DO UPDATE 语境歧义（42702）。
+		// 修法=表别名限定+正确 EXCLUDED 列名。
+		`INSERT INTO device_relay_usage AS dru (device_id, month, bytes_used) VALUES ($1, $2, $3)
+		 ON CONFLICT (device_id, month) DO UPDATE SET bytes_used = dru.bytes_used + EXCLUDED.bytes_used, updated_at = now()`,
 		deviceID, now.UTC().Format(monthLayout), bytes); err != nil {
 		return false, err
 	}

@@ -318,7 +318,11 @@ func Evaluate(v Verdict, err error) Verdict               // 包级纯函数可�
 
 ## §8 执行期勘误（预留）
 
-（本节=同域登记表检查结果与收尾期勘误回写落点（检查 plan 期已裁定，无 T0 步骤——R2-B6 悬空指针清理）。同域登记表=docs/known-issues.md 与 docs/TODO.md 的 open 项，域=限速/配额/计量/中继面。**plan 期裁定（R1-B9）**：TODO 2026-09-22「Idempotency-Key 三端点统补」不命中 relay-usage——通知型幂等端点（POST 幂等吸收 200）非 Idempotency-Key 机制域；触发器照旧。**stage1 偏差登记（R2-A9，Global Constraints「偏差记 §8」条款）**：①diag policy 投影 stage1 写「扩键 MINOR」→本单元钉零改动（device 级余量走 GET relay-usage 不进 policy），扩键挂 U-M2-08；②accept 推送面闸 stage1 写「accept 推送跳过」→维持跳过+挂 U-M2-08（理由见 §0 挂起行）。）
+（本节=同域登记表检查结果与收尾期勘误回写落点（检查 plan 期已裁定，无 T0 步骤——R2-B6 悬空指针清理）。同域登记表=docs/known-issues.md 与 docs/TODO.md 的 open 项，域=限速/配额/计量/中继面。**plan 期裁定（R1-B9）**：TODO 2026-09-22「Idempotency-Key 三端点统补」不命中 relay-usage——通知型幂等端点（POST 幂等吸收 200）非 Idempotency-Key 机制域；触发器照旧。**执行期勘误（CI 36131328971 实证——skip≠证据活案例：本地无库三轮审查未抓到 SQL 列名错）**：
+①矩阵月账 upsert 模板双错：`EXCLUDED.bytes` 应为 `EXCLUDED.bytes_used`（device_relay_usage 列名，42703）；裸 `bytes_used = bytes_used` 在 DO UPDATE 语境歧义（42702）→修法=`INSERT INTO device_relay_usage AS dru ... DO UPDATE SET bytes_used = dru.bytes_used + EXCLUDED.bytes_used, updated_at = now()`（relayquota/service.go 实文为准，本行即勘误后真源）。
+②T2 种子 helper 同款列名勘误（quotaGateSeed：EXCLUDED.bytes_used）。
+③验证面缺口：本地无 golangci-lint（CI test job 门禁独有），T0 占位包级 var 触发 unused——修法=//nolint:unused+理由注；后续单元 plan 验证矩阵考虑纳入本地 lint 面。
+**stage1 偏差登记（R2-A9，Global Constraints「偏差记 §8」条款）**：①diag policy 投影 stage1 写「扩键 MINOR」→本单元钉零改动（device 级余量走 GET relay-usage 不进 policy），扩键挂 U-M2-08；②accept 推送面闸 stage1 写「accept 推送跳过」→维持跳过+挂 U-M2-08（理由见 §0 挂起行）。）
 
 ---
 *审查总结（工序 3/3.5/4 完成）：R1 合裁 28 项（A13+B19 去重）→R2 16 项→R3 9 项→fresh 闸口 7 项→litmus 4 项必修+技能映射回写，累计 64 项发现全落修（10 行审计总线=.caliber/review-logs/2026-09-25-u-m2-06-limits-metering-plan.md）。版本链：v1（1fcf51d）→v2 R1 合裁（d8d45ca）→v3 R2 合裁（81345af）→v4 R3 合裁+编排者复核收敛（7cd3db2）→v5 fresh 闸口 PASS（4466cef）→v6 litmus READY。*
