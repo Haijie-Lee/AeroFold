@@ -29,6 +29,9 @@
 3. **心跳不执法**：mock 不实现 15s/45s 心跳执法；前端无心跳逻辑——真链路按契约补。
 4. **体检族缺席**：diag REST×3 + WS diag.*×6 在 mock 为声明式 EXCLUDED，UI 体检按钮置灰——接入体检时补 mock 或直连真服务端。
 5. **进度/续传**：transfer.progress/resume.state 按契约事件消费；tus 降级数据面为引擎职责，UI 只渲染降级确认态。
+6. **开关 a11y 语义缺席**：三端 af-switch ×33 为装饰 span（待命 10 / 接收设置 10 / 发送设置 9 / 云端 4；hifi 基线同样静态，保真不背锅）——接线时落 `role="switch"` + `aria-checked` + 键盘可操作。
+7. **静态屏按钮接线**：全仓 62 个 `<Button` 中 57 个无 onClick（2026-09-26 标签级实测；含 SendScreen 1、SenderHistoryScreen 2 混排屏散数，8 纯静态屏占 54）——接收系/云端系屏无 mock 面，集成时按 FR 逐屏接线。
+8. **onboarding「下一步」偏离**：2026-09-26 重建的引导层中「下一步：连接服务器 →」（hifi 死按钮）接本地角色切换（`Onboarding.onPick` → setEnd）；步骤 2/3 仅指示器无面板——集成时替换为真实连接服务器流程。
 
 ## 4. DRIFT-LOG 待主线裁定（2 条，均 open）
 
