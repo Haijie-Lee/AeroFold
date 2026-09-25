@@ -1,6 +1,6 @@
 # U-M2-05 Plan — QUIC 打洞 fast-path（短窗竞速 + 中继回退）
 
-> 单元：aerofold-m2 / U-M2-05（program.yaml U-M2-05 块；gate 锚=.campaign/evidence/m2/u05-quic-punch.md 与 program.yaml gate 行逐字一致）。
+> 单元：aerofold-m2 / U-M2-05（program 文件=.campaign/program/aerofold-m2.yaml——litmus P5 勘误：本 plan 初稿曾用「program.yaml」简称，全文以本路径为准；gate 锚=.campaign/evidence/m2/u05-quic-punch.md 与该文件 U-M2-05 块 gate 行逐字一致）。
 > goal-drift 对照基准=.caliber/exec/2026-09-25-u-m2-05-quic-punch/stage1-alignment.md（deep-probe 对齐快照，双轨收敛产物）。
 > 引擎路由=coding-forge（代码主导+git）；预分配表免产（coding-forge 自带角色分配）。
 
@@ -87,7 +87,9 @@ pub fn pin_verifier(expected: [u8; 32]) -> Arc<dyn ServerCertVerifier>;
 
 // punch.rs —— 打洞（端间 E2E，不经服务端）
 pub enum Role { Host = 0, Guest = 1 }   // 新 crate 内定义（与 relay jwt Role 语义对齐，非复用——relay 侧 pub(crate)）
+pub enum PunchError { Timeout, Candidates, Malformed }   // Timeout=window 尽；Candidates=peers 全 Err/空；Malformed=decode 长度/魔数/截断（litmus P11）
 pub const PUNCH_MAGIC: [u8; 4] = *b"AFP1";
+// 线字节序（litmus P12）：魔数(4B)在最前，其后 tag(16B)、role(1B u8)、nonce(8B u64BE)；ACK=同序后接 echo(8B u64BE)。
 pub struct PunchPacket { pub tag: [u8; 16], pub role: Role, pub nonce: u64 }        // 线格式 29B
 pub struct PunchAck    { pub tag: [u8; 16], pub role: Role, pub nonce: u64, pub echo: u64 } // 37B
 pub fn demux_tag(sid: &str) -> [u8; 16];   // SHA256(b"aerofold-punch-v1" || sid)[0..16]
@@ -97,12 +99,14 @@ pub fn decode(buf: &[u8]) -> Result<Wire, PunchError>;  // Wire = Packet(PunchPa
 pub struct RaceResult { pub socket: std::net::UdpSocket, pub confirmed_addr: SocketAddr }
 pub async fn race(sock: tokio::net::UdpSocket, tag: [u8;16], role: Role,
                   peers: &[SocketAddr], window: Duration) -> Result<RaceResult, PunchError>;
-// race 纪律：send_to/recv_from 判源（禁 connect 形态——OS 层过滤异源回包，learnings U-M2-04 §1）；
-// 节奏=每轮对全部 peer 各发 8 包（100ms 间隔），轮间隔 500ms；收到 PUNCH→向**源地址**回 PUNCH_ACK（prflx 学习）；
+// race 纪律：send_to/recv_from 判源（禁 connect 形态——OS 层过滤异源回包，learnings docs/learnings/2026-09-25-u-m2-04-udp-env-traps-and-anchor-drift.md §1）；
+// 节奏=每轮对全部 peer 各发 8 包（100ms 间隔），轮间隔 500ms 自**轮首包**起算（litmus P13）；
+// 非本 tag/畸形包**静默丢弃**（不中断 race，litmus P13）；
+// 收到 PUNCH→向**源地址**回 PUNCH_ACK（prflx 学习）；
 // 收到 PUNCH_ACK→confirmed_addr=源地址，race 返回（socket 原样交出，NAT 映射不换）；window 尽→Err(Timeout)。
 
 // controller.rs —— PathController（实现 TransportConn，见下）
-pub const PUNCH_WINDOW: Duration = Duration::from_secs(3);        // SRS §4.1.3 阶段2 预算（plan 裁定常量）
+pub const PUNCH_WINDOW: Duration = Duration::from_secs(3);        // SRS（docs/AeroFold-需求规格与技术架构方案.md）§4.1.3 阶段2 预算（plan 裁定常量）
 pub const HANDSHAKE_WINDOW: Duration = Duration::from_secs(5);
 pub const FPX_DEADLINE: Duration = Duration::from_secs(5);
 pub const FREEZE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -131,12 +135,26 @@ impl PathController {
 // 时序（R3-F1：禁先读后写——双端对称先读=互等死锁）：**先写本端 39B（小帧写入即缓冲不阻塞）、
 // 再读对端 39B**；FPX_DEADLINE 内未齐→RelayOnly("fpx")，punch 不启动。
 
+// conn.rs（litmus P9 补：QuicConn 构造形态）——
+pub struct QuicConn { /* conn: quinn::Connection, send: quinn::SendStream, recv: quinn::RecvStream, in/out: AtomicU64 */ }
+pub async fn accept_or_open(conn: quinn::Connection, is_client: bool) -> Result<QuicConn, TransportError>;
+// is_client=true→conn.open_bi()（流索引 0）；false→conn.accept_bi()；构造即完成流建立，QuicConn 的
+// AsyncRead/AsyncWrite 直通 recv/send 并更新自计数（计数域=stream 0 应用字节，litmus P9）。
+// pin_verifier 辅助面（litmus P10）：verify_tls12/13_signature 走 ring 原语透传；
+// supported_verify_schemes 返回 rustls ring 默认集（含 ECDSA_P256_SHA256）；ClientConfig 构建=
+// rustls ring provider builder（与根表 rustls ring feature 单源，litmus P10）。
+
 // freeze.rs —— 冻结晋升（走 QUIC 控制流 stream 1；数据流 stream 0 承载应用字节）
 pub const FREEZE: u8 = 0x01;  pub const FREEZE_ACK: u8 = 0x02;   // 线格式 9B：1B type + u64BE count（count=stream 0 应用字节自计数）
 // 晋升发起方选举（R2-F-R2A-2）：**host 恒为发起方，guest 只 ACK**（角色确定性=无发起竞态）；
-// guest 收 FREEZE 后比对 count 与自身自计 bytes_in，一致回 ACK。
-// 晋升序：发起方停写→发 FREEZE(last_seq)→对端 ACK(echo last_seq)→计数一致→双方原子换 active→
-// 中继 conn 关闭；ACK 超时/计数不符→弃晋升（QUIC 关闭，留在中继）。
+// **跨流同步屏障（litmus P14——QUIC 跨流无顺序保证）**：guest 收 FREEZE(count) 时若自计 bytes_in < count，
+// **先等 stream 0 读齐至 count（总窗受 FREEZE_ACK_TIMEOUT 约束）再比对**；读齐后一致→ACK；超时或
+// 不符→弃晋升（回 ACK 错误帧可选，简化=静默不回，host FREEZE_ACK_TIMEOUT 内未收 ACK 即弃）。
+// 晋升序：host 停写（Frozen 期间写调用**阻塞**——backpressure，litmus P15）→发 FREEZE(last_seq)→
+// guest drain-to-count+比对→ACK(echo)→host 收 ACK 计数一致→双方原子换 active→中继 conn 关闭；
+// ACK 超时/计数不符/冻结期 QUIC 死→弃晋升（QUIC 关闭，留在中继）。
+// FPX/绑定补充（litmus P16）：controller punch socket 绑定 0.0.0.0:0（Opts 无 bind 字段=钉死默认）；
+// FPX 错魔数/半帧**视同超时**（RelayOnly("fpx")）。
 
 // wire 线格式小端/大端约定：全部大端 BE；Role 编码 0=host 1=guest（与 relay-offer role 语义一致）。
 ```
@@ -160,30 +178,34 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 - cargo 命令 cwd=仓库根（workspace 单源）；Go 命令 cwd=server/ 且 `export GOCACHE=F:/workspaces/AeroFold/.gotmp/.gocache`。
 - cargo 依赖解析=crates.io 直连（本机无 ~/.cargo/config.toml，附录 A.1 实证「未写 rsproxy 镜像」——rsproxy 仅 ECS docker 实链形态用，R1-F9）；下载失败→查网络重试，禁改源。
-- 文档/向量路径 cwd=仓库根。gate 证据路径=.campaign/evidence/m2/u05-quic-punch.md（与 program.yaml U-M2-05 块 gate 行逐字一致）。
+- 文档/向量路径 cwd=仓库根。gate 证据路径=.campaign/evidence/m2/u05-quic-punch.md（与 .campaign/program/aerofold-m2.yaml U-M2-05 块 gate 行逐字一致）。
 - CI 现状：server-ci.yml 为 Go-only；本单元 Rust 面以本地 cargo+实链验证为准（U-M2-02 先例），分支仍 workflow_dispatch 跑 Go CI 证零回归。
 
 ## §4 任务块
 
 ### T0 — 钉扎+契约单页+构建卫生
 
+技能消费: systematic-debugging（R1 处置与断言分诊触发时）
+
 画像: 性质=配置; 难度=机械; 领域词=[Cargo workspace 钉版, 构建卫生, 契约单页]
 
 步骤：
-1. 根 Cargo.toml [workspace.dependencies] 追加上述 quinn/rcgen/ring 三行（含钉版注释行：出处=本 plan §契约矩阵+附录 A.1 回填；**ring 是新追加——根表现无此条目**）；crates/aerofold-transport-quic/Cargo.toml 建壳（name/edition 2021/publish=false + `quinn.workspace = true`、`rcgen.workspace = true`、`rustls.workspace = true`、`ring.workspace = true`、`tokio.workspace = true`、`aerofold-transport = { path = "../aerofold-transport" }`（内部 crate 用 path 形态——照 transport-relay 先例，workspace.dependencies 表不收内部 crate））；lib.rs 仅模块声明骨架。
-2. `cargo update -p quinn -p rcgen -p ring 2>&1`（或首次 `cargo build -p aerofold-transport-quic` 触发解析）→ 把解析出的精确版本回填：Cargo.toml 注释行 + docs/architecture/wire-contract-relay.md 附录 A.1 追加三行（quinn/rcgen/ring，格式照既有行）。
+1. 根 Cargo.toml [workspace.dependencies] 追加上述 quinn/rcgen/ring 三行（含钉版注释行：出处=本 plan §契约矩阵+附录 A.1 回填；**ring 是新追加——根表现无此条目**）；crates/aerofold-transport-quic/Cargo.toml 建壳（name/edition 2021/publish=false + `quinn.workspace = true`、`rcgen.workspace = true`、`rustls.workspace = true`、`ring.workspace = true`、`tokio.workspace = true`、`aerofold-transport = { path = "../aerofold-transport" }`（内部 crate 用 path 形态——照 transport-relay 先例，workspace.dependencies 表不收内部 crate））；lib.rs 仅模块声明骨架：声明 `pub mod identity; pub mod conn; pub mod punch; pub mod controller; pub mod freeze; pub mod testutil;` 并**同建六个空 .rs 文件随壳提交**（cargo build 即绿——litmus P3）。
+2. 跑 `cargo build -p aerofold-transport-quic` 触发解析（单一路径，litmus P4；`cargo update -p` 仅在事后需刷新 patch 版本时用）→ 把解析出的精确版本回填：Cargo.toml 注释行 + docs/architecture/wire-contract-relay.md 附录 A.1 追加三行（quinn/rcgen/ring，格式照既有行）。
 3. **R1 首跑验证**：`cargo tree | grep -c aws-lc-rs || true` 期望 0；`cargo tree -p aerofold-transport-quic | grep -c quinn` 期望 ≥1。前者非 0 → 停，按 R1 处置（调 feature 组合重试一次；再失败升级编排者）。
 4. .gitignore 追加一行 `tools/*/target/`（U-M2-05 选材发现：tools 下 Rust 构建产物未忽略）。
 5. 写 docs/architecture/p2p-direct-path.md（域真相单页 ≤80 行）：目标重推/状态机六态序列（RelayActive→Racing→QuicVerifying→Frozen→QuicActive→FallingBack；QuicVerifying=QUIC 握手+pin 验进行中，超时转 FallingBack）/常量表（本 plan 契约矩阵**六**个 Duration 常量逐字，**含 QUIC_KEEP_ALIVE 注释的 FR-8.17 口径同步**）/线格式四节（**PUNCH、PUNCH_ACK、FPX、FREEZE**——照契约矩阵逐字）/信任模型（票对/sid 锚+pin 验证，与 Noise_XX 等价论证一句）/范围与挂起（照 §0 挂起表，含 FPX 前缀行）。
 
 验证期望：
 - `grep -c "^quinn" Cargo.toml` = 1；`grep -c "^rcgen" Cargo.toml` = 1；`grep -c "^ring " Cargo.toml` = 1（行首锚定，注释行不命中）；`cargo tree | grep -c aws-lc-rs || true` = 0（grep -c 零命中 exit 1，须 `|| true` 兜住再断言 0）。
-- `grep -c "quinn\|rcgen" docs/architecture/wire-contract-relay.md` ≥ 2（附录 A.1 回填行在场）；`grep -c "tools/\*/target" .gitignore` = 1。
+- 附录 A.1 回填逐名断言（litmus P8）：`sed -n "/附录 A.1/,$p" docs/architecture/wire-contract-relay.md | grep -c quinn` ≥1、同法 rcgen ≥1、ring ≥1（三行各自在场，防漏 ring 行）；`grep -c "tools/\*/target" .gitignore` = 1。
 - `test -f docs/architecture/p2p-direct-path.md` && `grep -c "aerofold/1" docs/architecture/p2p-direct-path.md` ≥ 1。
 - `git diff --stat main -- server/` 输出为空。
 - `cargo build -p aerofold-transport-quic` 成功（exit 0）。
 
 ### T1 — 身份与 QUIC 工厂
+
+技能消费: [test-driven-development, systematic-debugging（断言失败分诊）]
 
 画像: 性质=新增; 难度=集成; 领域词=[quinn, rustls ring provider, 自签证书, 指纹钉扎, RPITIT 契约]
 
@@ -196,6 +218,8 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 ### T2 — punch 模块
 
+技能消费: [test-driven-development, systematic-debugging（断言失败分诊）]
+
 画像: 性质=新增; 难度=集成; 领域词=[UDP 打洞, prflx 学习, 竞速窗口, 禁 connect 形态]
 
 步骤（TDD）：
@@ -207,47 +231,55 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 ### T3 — PathController（方案 A 两步落地的主体）
 
+技能消费: [test-driven-development, systematic-debugging（竞态类缺陷 ≥3 次修复失败即质疑架构升级）]
+
 画像: 性质=新增; 难度=判断; 领域词=[状态机, 冻结晋升, 字节计数连续性, 无损回落, 竞态]
 
 步骤（TDD；两步落地：先 B 形态可验（RelayActive+Racing+回退），再 Frozen/QuicActive/FallingBack）：
 1. controller.rs：状态机按 §契约矩阵；FPX（中继流头部，帧格式=契约矩阵 FPX 节逐字 39B；FPX_DEADLINE 内未齐→PathEvent::RelayOnly("fpx") 且 punch 不启动，中继连接继续可用——consumed_relay_prefix() 断言恒=39）；race 成功→同 socket 起 QUIC（host accept_bi / guest open_bi，**握手裹 HANDSHAKE_WINDOW 超时，超时→FellBack("handshake")**）→冻结晋升（FREEZE/ACK 经 QUIC stream 1 控制流，FREEZE_ACK_TIMEOUT，count=stream 0 应用字节自计数）→Promoted；QUIC 死亡/写错→FellBack(reason)（调用方按 reattach 语义重挂；controller 内部把 active 换回 relay 句柄，若 relay 已死则事件通知后由调用方重建——本单元测试用内存双工通道模拟 relay，不引真实 WS）。
-2. 具名测试（≥11）：controller_relay_only_when_punch_never（peers 不可达→3s 后仍可读写=中继直通，且写路径字节零丢失）、controller_fpx_timeout_disables（对端不发 FPX→RelayOnly+consumed_relay_prefix()=39）、controller_promotion_happy_path（写 K=65536B 后晋升，再写 M=65536B；对端聚合读出恰 K+M=131072 字节逐字节相等——零重零失）、controller_freeze_abort_count_mismatch（ACK 回错计数→弃晋升，中继继续）、controller_freeze_ack_timeout（对端不应 ACK→2s 后弃晋升）、controller_handshake_timeout（race 通但对端握手不应答→HANDSHAKE_WINDOW 内 FellBack("handshake")，中继继续）、controller_fallback_on_quic_kill（晋升后杀 QUIC conn→FellBack+后续字节经中继续走）、controller_stats_cross_path（晋升前后自计数连续累计不归零，且与写入字节数恰等）、controller_consumed_prefix_reported、controller_double_switch_no_dup（晋升与回退背靠背×3，总字节仍恰等）、controller_no_panic_on_drop（中途 drop controller 无 panic/无悬挂写）。
-3. 全部测试用 tokio::test + 内存 relay 通道（`tokio::io::duplex`）+本机 UDP，禁止真实网络依赖。**duplex 适配器**：DuplexStream 只实现 AsyncRead+AsyncWrite，须写 DuplexStream→TransportConn 适配器（stats() 自计数应用字节，与 controller 计数域口径一致——R1-F5/F17）。
+2. 具名测试（≥12）：controller_relay_only_when_punch_never（peers 不可达→3s 后仍可读写=中继直通，且写路径字节零丢失）、controller_fpx_timeout_disables（对端不发 FPX→RelayOnly+consumed_relay_prefix()=39）、controller_promotion_happy_path（写 K=65536B 后晋升，再写 M=65536B；对端聚合读出恰 K+M=131072 字节逐字节相等——零重零失）、controller_freeze_abort_count_mismatch（ACK 回错计数→弃晋升，中继继续）、controller_freeze_ack_timeout（对端不应 ACK→2s 后弃晋升）、controller_freeze_quic_death（**冻结窗口内**杀 QUIC conn→弃晋升回中继，litmus P17）、controller_handshake_timeout（race 通但对端握手不应答→HANDSHAKE_WINDOW 内 FellBack("handshake")，中继继续）、controller_fallback_on_quic_kill（晋升后杀 QUIC conn→FellBack+后续字节经中继续走）、controller_stats_cross_path（晋升前后自计数连续累计不归零，且与写入字节数恰等）、controller_consumed_prefix_reported、controller_double_switch_no_dup（晋升与回退背靠背×3，总字节仍恰等）、controller_no_panic_on_drop（中途 drop controller 无 panic/无悬挂写）。
+3. 全部测试用 tokio::test + 内存 relay 通道（`tokio::io::duplex`）+本机 UDP，禁止真实网络依赖。**duplex 适配器=crate 内 `pub mod testutil`（litmus P21）**：DuplexStream→TransportConn 适配器（stats() 自计数应用字节，与 controller 计数域口径一致——R1-F5/F17）放库内 pub 模块（供 T4 selftest 跨 crate 消费，模块文档注记「测试/探针专用」）。
 
-验证期望：`cargo test -p aerofold-transport-quic --lib 2>&1 | grep -c "test result: ok"` = 1（单 lib target 一行 ok）；`cargo test -p aerofold-transport-quic --lib -- --list 2>/dev/null | grep -c "controller::"` ≥ 11（具名用例在场）。
+验证期望：`cargo test -p aerofold-transport-quic --lib 2>&1 | grep -c "test result: ok"` = 1（单 lib target 一行 ok）；`cargo test -p aerofold-transport-quic --lib -- --list 2>/dev/null | grep -c "controller::"` ≥ 12（具名用例在场）。
 
 ### T4 — quicprobe 探针
+
+技能消费: systematic-debugging（build/JSON 断言失败分诊）
 
 画像: 性质=新增; 难度=集成; 领域词=[探针工具, 独立 crate, JSONL 出口]
 
 步骤：
 1. tools/quicprobe/（独立 crate，不挂 workspace——照 tools/pairprobe/Cargo.toml 先例：`[workspace]` 空表守卫+钉版注释）。依赖与来源分工：quinn/rcgen/rustls/ring/tokio 版本**照抄根 Cargo.toml [workspace.dependencies] 解析后实际版本**；**quinn/rcgen/rustls/ring 四件必须整行照抄（含 default-features=false 与 features 集，rcgen 根表 default-features=false+["ring","pem"] 照抄后无歧义；tokio 仅 version 照抄），仅把 version 换成解析后精确值——禁只抄版本号**（独立 workspace 不跨 feature unification，defaults 会拉 aws-lc-rs 撞 R1 同款炸点，R2-F-R2A-1）；clap(derive)/serde_json(preserve_order)/anyhow **照抄 tools/pairprobe/Cargo.toml 的钉版**（此三件不在根表，R1-F15）；另加 `aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }`（path 依赖，版本天然同步）。
-2. 两个场景：`selftest`（单进程：内存 relay+本机 UDP 全链：FPX→race→QUIC→晋升→写读→杀 QUIC→回退，逐事件打印）；`pair`（双进程直注候选：`--role host|guest --sid S --peers ip:port[,…] --listen ip:port`——同 sid/tag 配对，跳过 FPX 直接 race+QUIC+写读 1MiB；**pair 模式的晋升形态唯一定义（R3-F2）：QUIC stream 1 走与 PathController 相同的 FREEZE/ACK 冻结序（host 恒发起；无 relay 可关，跳过中继关闭步），ACK 完成即记 Promoted（JSON promoted=true）——--kill-after/--kill-before-promote 两旗标在 pair 模式同样可用**）。回退触发两旗标：`--kill-after Ns`（**计时起点=Promoted 事件**，R1-F10）与 `--kill-before-promote`（事件旗标：**落在 guest 侧（FREEZE 接收方）——在收到 FREEZE 帧前杀 QUIC conn**；host 恒为发起方不收 FREEZE，该旗标落 host 侧永不触发，R2-F-R2A-2）。出口=末行单行 JSON：`{"scenario":…,"promoted":true|false,"fallback":…,"bytes":N,"events":[…]}`。
+2. 两个场景：`selftest`（单进程：内存 relay+本机 UDP 全链：FPX→race→QUIC→晋升→写读→杀 QUIC→回退，逐事件打印）；`pair`（双进程直注候选：`--role host|guest --sid S --peers ip:port[,…] --listen ip:port`——同 sid/tag 配对，跳过 FPX 直接 race+QUIC+**双向各写读 1MiB（host→guest 先、guest→host 后；JSON bytes=双场合计；guest 的 promoted=FREEZE/ACK 完成即置位，litmus P20）**；FREEZE/ACK 编解码与计数比较逻辑**从 aerofold-transport-quic::freeze 导入复用，探针内零复制实现（litmus P18）**；**pair 模式的晋升形态唯一定义（R3-F2）：QUIC stream 1 走与 PathController 相同的 FREEZE/ACK 冻结序（host 恒发起；无 relay 可关，跳过中继关闭步），ACK 完成即记 Promoted（JSON promoted=true）——--kill-after/--kill-before-promote 两旗标在 pair 模式同样可用**）。回退触发两旗标：`--kill-after Ns`（**计时起点=Promoted 事件**，R1-F10）与 `--kill-before-promote`（事件旗标：**落在 guest 侧——实现语义=QUIC 握手完成后即刻杀 conn**（此窗口内 host 尚未发 FREEZE；若 FREEZE 恰已到则该轮记 no-op 并重跑，litmus P19）；host 恒为发起方不收 FREEZE，该旗标落 host 侧永不触发，R2-F-R2A-2）。出口=末行单行 JSON：`{"scenario":…,"promoted":true|false,"fallback":…,"bytes":N,"events":[…]}`。
 
 验证期望：`cargo run --manifest-path tools/quicprobe/Cargo.toml -- selftest`，exit 0 且末行 JSON 含 `"promoted":true` 与 `"fallback":true`（先晋升后回退两段都跑到）；`cargo build --manifest-path tools/quicprobe/Cargo.toml --release` exit 0；`cargo tree --manifest-path tools/quicprobe/Cargo.toml | grep -c aws-lc-rs || true` = 0（**tools 侧独立 workspace 不被 V1 根表断言覆盖，此处为独立负向锚，R2-F-R2A-1**）。
 
 ### T5 — 实链验证矩阵
 
+技能消费: systematic-debugging（故障注入归因「同形重复=确定性缺陷」）
+
 画像: 性质=操作; 难度=集成; 领域词=[本机/容器矩阵（不部署 ECS）, 降级口径, 回滚先行, 强度验收]
 
 步骤（操作类：先侦察→保留件→逐步验证→回滚路径）：
 1. 场景 A（本机 loopback 双进程）：build release 后两终端跑 pair（role host/guest，peers 互指 127.0.0.1 端口），双向 1MiB + kill-after 回退。实录行脱敏（规程见 T6/V7）入证据。
-2. 场景 B（本机跨地址双进程）：两进程分别绑 127.0.0.2 与 127.0.0.1（Windows loopback 整段 /8 可绑，R1-F4——不依赖 docker/跨平台二进制），peers 互指对侧地址；同上实录。docker 双容器为**可选加分项**（本机 docker 可用时 rust:1-bookworm 容器内构建 linux 产物再跑；不可用不阻塞，零降级声明的义务——loopback 已覆盖地址形态差异）。
+2. 场景 B（本机跨地址双进程）：两进程分别绑 127.0.0.2 与 127.0.0.1（Windows loopback 整段 /8 可绑，R1-F4——不依赖 docker/跨平台二进制），peers 互指对侧地址；跑基础 pair+`--kill-after 1s` 一档×3 轮（litmus P24），实录同上。docker 双容器为**可选加分项**（本机 docker 可用时 rust:1-bookworm 容器内构建 linux 产物再跑；不可用不阻塞，零降级声明的义务——loopback 已覆盖地址形态差异）。
 3. 场景 C（真实 NAT）与公网 STUN：挂起补证（§0 挂起表）；证据里以降级口径声明「loopback 矩阵验收状态机与传输语义本体；NAT 穿越语义未实测」。
-4. 故障注入（场景 A 基础上）：`--kill-after 1s`（晋升后 1s，host/guest 任一侧）/`--kill-after 5s`（晋升后 5s）/`--kill-before-promote`（晋升前一瞬，**落 guest 侧终端**——见 T4 旗标定义，R2-F-R2A-2）三档各 3 轮——**每档 3 轮全 PASS 才算过（U-M2-02 强度验收纪律：单轮 PASS 无证据力）**；失败形态归因（同形重复=确定性缺陷）。
+4. 故障注入（场景 A 基础上）：`--kill-after 1s`（晋升后 1s，**恒落 host 终端**）/`--kill-after 5s`（晋升后 5s，**恒落 host 终端**）/`--kill-before-promote`（晋升前一瞬，**恒落 guest 侧终端**——落侧钉死不轮换，litmus P22；见 T4 旗标定义，R2-F-R2A-2）三档各 3 轮——**每档 3 轮全 PASS 才算过（强度验收纪律：单轮 PASS 无证据力——docs/learnings/2026-09-24-relay-integration-false-greens.md §二）**；失败形态归因（同形重复=确定性缺陷）。
 5. **降级出货判据承接（R1-B4）**：任一档 3 轮出现同形 FAIL → 停：归因实录入证据 → 若根因在晋升层且当日不可修 → 按 §0 选定记录以 B 形态出货（**V4 中冻结相关用例子集转挂起**——子集枚举由编排者裁定记录在降级出货裁定时给出，R2-B6；V6 两分支核销以裁定记录为准，不得以降级出货规避可修复缺陷）→ **升级编排者裁定后方可继续**；执行者不得自行裁断改断言或跳档。
 
 验证期望：场景 A/B 末行 JSON `"promoted":true` 且 kill 档 `"fallback":true`；9 轮故障注入零挂死零重复（对端字节计数恰等）；证据文件 §实链 含全部实录行。
 
 ### T6 — gate 证据与收尾核验
 
+技能消费: code-review（可选——main..HEAD 全单元 diff 双轴走查，fixed point=main、spec 源=本 plan）
+
 画像: 性质=文档; 难度=机械; 领域词=[gate 证据, 负向断言, 收尾]
 
 步骤：
-1. 写 .campaign/evidence/m2/u05-quic-punch.md：交付面表/实链实录（T5）/V1-V8 核销表/G4/差异与待办（挂起表逐行含 FPX 行+降级口径+降级出货判据执行记录如有）/结论提请 gate。**脱敏规程（G4，R1-F16）**：实录中 sid/票值一律截前 8 字符+`…`；落盘前跑 `grep -c "<完整sid字面>" .campaign/evidence/m2/u05-quic-punch.md || true` = 0 自验。**向量声明行（gate-F2）**：证据交付面表须含一行「本单元新线格式（PUNCH/PUNCH_ACK/FPX/FREEZE）均为端间 E2E 字节、不经服务端、不入 wire/vectors、Rust-only 消费（nat_discovery.json 先例同构）——零向量变更」。
+1. 写 .campaign/evidence/m2/u05-quic-punch.md：交付面表/实链实录（T5）/V1-V8 核销表/G4/差异与待办（挂起表逐行含 FPX 行+降级口径+降级出货判据执行记录如有）/结论提请 gate。**脱敏规程（G4，R1-F16）**：实录中 sid/票值一律截前 8 字符+`…`（完整 sid 值清单=T5 实跑所用全部 `--sid` 参数值，随跑随记入脱敏前工作稿，litmus P27）；落盘前跑 `grep -c "<完整sid字面>" .campaign/evidence/m2/u05-quic-punch.md || true` = 0 自验。**向量声明行（gate-F2）**：证据交付面表须含一行「本单元新线格式（PUNCH/PUNCH_ACK/FPX/FREEZE）均为端间 E2E 字节、不经服务端、不入 wire/vectors、Rust-only 消费（nat_discovery.json 先例同构）——零向量变更」。
 2. 收尾核验四空断言：`git diff --stat main -- server/`=空；`git diff --stat main -- server/go.mod server/go.sum`=空；`git diff --name-only main -- crates/aerofold-transport crates/aerofold-transport-relay crates/aerofold-wire`=空；`git status --porcelain tools/ | grep -v count_loc` = 空。
-3. `cd server && go test -race -count=1 ./...` → 23 包 ok（U-M2-04 口径；零改动证明）。`cargo test --workspace` 全绿。
-4. 推分支+workflow_dispatch 触发 server-ci（learnings U-M2-03 §1 纪律：合并前分支 CI 必须真跑）。
+3. `cd server && go test -race -count=1 ./... 2>&1 | grep -c "^ok"` = 23（litmus P25：23 包计数口径=以 ^ok 行数计；U-M2-04 口径；零改动证明）。`cargo test --workspace` 全绿。
+4. 推当前单元分支（2026-09-25-u-m2-05-quic-punch）+`gh workflow run server-ci.yml --ref 2026-09-25-u-m2-05-quic-punch` 触发+`gh run list --branch 2026-09-25-u-m2-05-quic-punch` 观测（learnings docs/learnings/2026-09-25-u-m2-03-rendezvous-lessons.md §1 纪律：合并前分支 CI 必须真跑；litmus P26）。
 
 验证期望：四空断言逐条输出空；`test -f .campaign/evidence/m2/u05-quic-punch.md`；workflow_dispatch run 三 job success。
 
@@ -258,7 +290,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 | V1 | 钉扎落位+provider 收敛：quinn/rcgen/ring 行首锚各恰 1 处；`cargo tree \| grep -c aws-lc-rs \|\| true`=0；附录 A.1 三行回填（≥2 命中断言）+.gitignore 行断言 | T0 步 1-4 |
 | V2 | 身份与 pin：identity:: ≥3 + conn:: ≥4 具名测试 PASS 含 reject 负向；指纹 32B；ALPN=aerofold/1 | T1 |
 | V3 | punch：punch:: ≥8 具名测试 PASS；punch.rs `.connect( \|\| true`=0；loopback race 实测 <window | T2 |
-| V4 | 状态机：controller:: ≥11 具名测试 PASS（**含 controller_handshake_timeout 与 controller_consumed_prefix_reported**）；晋升字节连续性（65536+65536=131072 恰等零重零失）；freeze 三失败路径（计数不符/ACK 超时/QUIC 死）+握手超时各有独立用例 | T3 |
+| V4 | 状态机：controller:: ≥12 具名测试 PASS（**含 controller_handshake_timeout、controller_freeze_quic_death（冻结期 QUIC 死）与 controller_consumed_prefix_reported**）；晋升字节连续性（65536+65536=131072 恰等零重零失）；freeze 失败路径（计数不符/ACK 超时/冻结期 QUIC 死）+握手超时+晋升后 QUIC 死各有独立用例 | T3 |
 | V5 | 探针：selftest 末行 JSON promoted=true 且 fallback=true（**B 形态出货时 promoted 相关断言随 T5 步 5 一并转挂起，与 V4 同口径，R2-F-R2A-3**）；release build 成功；tools 侧 aws-lc-rs=0 | T4 |
 | V6 | 实链：场景 A/B 实录在证据；故障注入 3 档×3 轮全 PASS（或 T5 步 5 降级出货判据已走完+编排者裁定记录——**B 形态出货时本行 promoted 相关子句一并转挂起，R2-F-R2A-3**）；降级口径声明在场 | T5 |
 | V7 | G4+G2：证据落盘前完整 sid 字面 grep=0 自验记录（规程见 T6 步 1）；四空 diff 断言全过（T6 步 2） | T6 步 1-2 |
@@ -277,13 +309,22 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 | R7 | KI-018 行为级中继过滤波及 FPX/信令 | 本机网络 | punch 禁用（RelayOnly） | 可逆 | FPX 超时→RelayOnly 优雅降级（构造保证中继可用性不受影响）；证据注记 |
 | R8 | quinn API 与 plan 签名偏差（0.11 小版本 API 漂移） | T1 编码时 | 任务级返工 | 可逆 | 偏差=T6 前在 §8 勘误留痕+契约矩阵更新行；禁无痕改契约 |
 
-## 技能消费裁定
+## 技能消费裁定（litmus 工序 4 回写；预绑定=默认消费，dispatch 边界偏离须记 ledger Ruling）
 
-（占位——litmus 彩排后回写预绑定；当前行均为候选非绑定。）
+| 任务 | 建议 | 裁定 | 理由 |
+|---|---|---|---|
+| T1/T2/T3 | test-driven-development | **采用** | 三任务 plan 已明标 TDD 先红后绿，Iron Law 同构 |
+| T0 R1 处置+T1-T4 断言分诊+T5 归因 | systematic-debugging | **采用** | 失败路径真实工序缺口；「≥3 次修复失败质疑架构」并入 T3 |
+| T6 | code-review（可选） | **采用（可选档）** | 四空断言外的语义级双轴走查；工具不可用时人工走查兜底 |
+| T0 文档/T4 场景/T5 实录/T6 证据 | 无 | 显式空 | 机械步骤 plan 已逐字钉死；强推 TDD 属加戏 |
+| api-design | 弃用 | **弃用** | 组件不在会话清单+本单元 REST 面零触碰 |
+| golang-patterns/golang-testing | 弃用 | **弃用** | G2 禁改 Go，语言域假阳性 |
+| contract-first | 弃用 | **弃用** | 零契约变更+无独立消费者，组件自设排除条款命中 |
+| error-handling | 弃用 | **弃用** | 语言面 TS/Python/Go 不含 Rust |
 
 ## §8 执行期勘误（预留）
 
-（T0⑤ 同域登记表检查结果与收尾期勘误回写落点。）
+（T0⑤ 同域登记表检查结果与收尾期勘误回写落点。同域登记表=docs/known-issues.md 与 docs/TODO.md 的 open 项，域=diag/NAT/QUIC 直连/传输层——litmus P1 勘误补定义。）
 
 > 标记图例（R3-B）：正文括注中 R⟨轮⟩-F⟨n⟩ / R⟨轮⟩-B⟨n⟩ / R2-F-R2A-n = 双声部审查第 n 轮 finding 编号（溯源注记用，定义见 .caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md）；与 §6 风险登记 Rn（本 plan 内编号）无关。
 
@@ -291,4 +332,4 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 - 2026-09-25 闸口（gate）三项偏差登记（gate-F3，保守方向，编排者裁定接受）：①验证矩阵较 stage1 前提 6 收窄——LAN/双家宽互打从基线降为挂起（触发器=第二台可协调设备/网络可用），容器矩阵降为可选加分项；本机 loopback 双地址承担状态机与传输语义验收；②前提 5 的 SG 降级菜单未选「公共 STUN/udppunch 对端回告」，本单元 srflx=外部注入（quicprobe CLI），两菜单项留 SG 放行后补证时择用；③G4 指纹口径放宽——SPKI 指纹（公钥哈希）可记录（stage1「指纹前 8 口径」过严，公钥哈希非机密；票/sid 前 8 口径不变）。
 
 ---
-*审查总结：（工序 3/3.5/4 完成后回填：发现数/分类分布/收敛轮次/技能消费裁定数/未决项。）*
+*审查总结：R1 24 项（A17+B12，去重）→R2 11 项（A5+B6）→R3 5 项（A3+B2）→fresh 复验 0 FAIL→闸口 3P2+3P3 放行落修 4→litmus 27 点位（硬伤 3：P5 命名漂移/P11 PunchError/P21 testutil；协议级 1：P14 跨流屏障；V4 缝隙 1：P17；轻注记 22）——全部落修，User Challenge 0；收敛轮次 R3+阶梯①复验；技能消费裁定 8 行（采用 3/显式空 1/弃用 4）；P2 处置=闸口三项偏差 §8 登记。routing.yaml 过期（U-M2-03 产物）裁定不重装——技能面已由彩排三建议覆盖（ledger Ruling）。审计全文=.caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md。NO UNRESOLVED。*
