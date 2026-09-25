@@ -40,3 +40,14 @@ impl Transport for RelayTransport {
         Ok(Box::new(conn) as Box<dyn TransportConn>)
     }
 }
+
+/// 显式 Params 的连接入口（U-M2-08 T3 消费面；plan C-B/T4 装配台账的落点）：
+/// `Transport::connect` port 恒出厂默认 Params（port 面不带装配参数），而 relaypair
+/// host 腿需装配 `Params.usage_reporter`（C-D：--report-url+--token 在场时收尾上报）。
+/// 实现仍单源 `connect_relay`，与 port 路径零语义差；按值收参便于调用方 spawn。
+pub async fn connect_with_params(
+    opts: ConnectOpts,
+    params: Params,
+) -> Result<RelayConn, TransportError> {
+    connect::connect_relay(&opts, &params).await
+}
