@@ -285,7 +285,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 （T0⑤ 同域登记表检查结果与收尾期勘误回写落点。）
 
-> 标记图例（R3-B）：正文括注中 R1-Fn / R1-Bn / R2-F-R2A-n = 双声部审查第 n 轮 finding 编号（溯源注记用，定义见 .caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md）；与 §6 风险登记 Rn（本 plan 内编号）无关。
+> 标记图例（R3-B）：正文括注中 R⟨轮⟩-F⟨n⟩ / R⟨轮⟩-B⟨n⟩ / R2-F-R2A-n = 双声部审查第 n 轮 finding 编号（溯源注记用，定义见 .caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md）；与 §6 风险登记 Rn（本 plan 内编号）无关。
 
 - 2026-09-25 R1 双声部预记（R1-B4/R1-B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
 
