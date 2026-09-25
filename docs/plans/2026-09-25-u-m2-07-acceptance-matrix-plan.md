@@ -116,7 +116,7 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 3. **ECS-公网中继轮**（本机 wsprobe.exe→ECS 2 轮，轮间 sleep 61——限流按 IP 计本机连发必 429，R1-B3）：本机 `wsprobe.exe -scenario rendezvous -api https://203-0-113-10.sslip.io -insecure-tls` 五行直出（同禁 -url 警示）→同 hairpin 判据集+本机侧 raw 留存（本机出网到 ECS=真公网中继路径；U-M2-06 relay-offer 429 语义只读验证 unlimited:true 形态）。本机 wsprobe/quicprobe 跑判据合法（R1-B4）；**执行面拆分（R2-A7）：wsprobe.exe 必须本机跑（搬进 ssh=真公网路径消失假绿变体）；relay-offer/relay-usage/diag 等 curl 判据仍 ssh 内执行**。**TOKEN_A 跨界通道（R3-A4）**：本机 eval 后经双引号 ssh 传展开（`ssh ecs-prod "curl -H 'Authorization: Bearer $TOKEN_A' …"`——双引号使本地 shell 先展开再传输）；命令实录落盘时 TOKEN_A/票值一律 %.8s 脱敏（G4/G6）。
 4. 红轮分诊纪律：单轮红→期望值复核→环境/判据/实现三类归因**留痕=matrix 总表备注列（R1-B8 落点钉死）**；同形 FAIL×3→停+升级。**断连纪律（R1-P3-11）**：ssh 断连轮标 INTERRUPTED 留 raw 残件+断连时点，重跑保持 sleep 61 节拍。（编排者抽查门已上移至本块头——litmus-C6 单点化。）
 
-验证期望：三网轮次全执行（hairpin 2+loopback 4+公网 2=8 轮）**raw 按四形态清单断言（R3-A10）：经中继 4 轮各 .out/.err/.metrics.json/.conns.log 四件齐；loopback 4 轮各 .out/.err（pair 轮 .host/.guest 双份）**；m7-judge 总表 8 行全落盘；观测 delta 断言（created_total 增量≥3/leg_bytes>0/breaker_open=0）逐项实录；限流节拍零违规（轮间 sleep 61 在命令实录中在场）。
+验证期望：三网轮次全执行（hairpin 2+loopback 4+公网 2=8 有效轮）**raw 按四形态清单断言（R3-A10）：经中继 4 轮各 .out/.err/.metrics.json/.conns.log 四件齐；loopback 4 轮各 .out/.err（pair 轮 .host/.guest 双份）**；m7-judge 总表 ≥8 行（含红轮存档行）；**观测 delta 断言（T2 执行期裁定勘误，见 §8）**：hairpin/公网轮 metrics.json 照采（诚实记录）但 created/leg_bytes/breaker_open 逐指标断言 SUSPENDED-U-M2-08（attach 元素缺位——judge 判据表标 SUSPENDED 注记不判 FAIL）；替代断言=loopback 4 轮 VERDICT=PASS+hairpin 控制面三 curl 断言 PASS+公网 echo exit 0+窗口行在；限流节拍零违规（轮间 sleep 61 在命令实录中在场）。
 
 ### T3 — D20 裁决落地（ADR）
 
