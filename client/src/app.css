@@ -9,21 +9,38 @@
     font-family: var(--font-body);
     font-size: var(--fs-14);
     line-height: var(--lh-body);
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--color-action-primary);
+    color: var(--color-text-inverse);
   }
   :focus-visible {
     outline: 3px solid var(--color-focus-ring);
     outline-offset: 2px;
   }
+  /* 设计侧无 reset（border-style 为 UA 初始 none）；Tailwind preflight 置 0 solid
+     会造成零宽度边框的 computed 串差。显式复位到设计侧行为——显式声明边框的
+     组件类（@layer components）与 StatusDot 的 border-solid 工具类不受影响。 */
+  *,
+  ::before,
+  ::after {
+    border-style: none;
+  }
 }
 
 @layer components {
   /* ===== 按钮（hifi .btn 语言）===== */
+  /* 表单控件一律显式 line-height:normal：Tailwind preflight font:inherit 会把正文
+     1.55 带进控件（设计侧控件为 UA normal，控件高度 36/39/59/32 金样实测）；
+     .af-tag/.af-badge 等文本 span 两侧同继承 1.55，不在此列 */
   .af-btn {
     display: inline-flex;
     align-items: center;
     gap: 8px;
     cursor: pointer;
     white-space: nowrap;
+    line-height: normal;
     font-family: var(--font-body);
     font-size: var(--fs-14);
     color: var(--color-text-primary);
@@ -68,7 +85,7 @@
   }
   .af-wordmark {
     font-family: var(--font-display);
-    font-size: var(--fs-24);
+    font-size: var(--fs-22);
     font-weight: 700;
     letter-spacing: 0.5px;
   }
@@ -78,7 +95,8 @@
     margin-left: 16px;
   }
   .af-endtab {
-    font-size: var(--fs-14);
+    font-size: var(--fs-15);
+    line-height: normal;
     color: var(--color-text-inverse);
     background: transparent;
     border: none;
@@ -132,7 +150,12 @@
     border-radius: 0;
     cursor: pointer;
     color: var(--color-text-primary);
-    font-size: var(--fs-14);
+    font-size: var(--fs-15);
+    line-height: normal;
+    /* hifi .side-item 未声明 font-family——Chromium UA 按钮默认字体即 computed "Arial"；
+       preflight font:inherit 会换成字体栈，CJK 回退路径随之改变（cap 行盒 15→14px）。
+       按 baseline 实测对齐 UA 字体（2026-09-25 对拍探针实证）。 */
+    font-family: Arial;
   }
   .af-side-item:hover {
     background: var(--color-bg-muted);
@@ -146,7 +169,7 @@
   }
   .af-side-cap {
     display: block;
-    font-size: var(--fs-12);
+    font-size: var(--fs-11);
     color: var(--color-text-secondary);
     margin-top: 2px;
   }
@@ -165,6 +188,13 @@
   }
 
   /* ===== 页题与卡片（hifi .page-title / .card）===== */
+  /* hifi .page 的几何部分（display:none 为 hifi 页切换机制，React 条件渲染不需要）；
+     独立成类而非内联样式——720px 断点要能覆写 padding（hifi.html:272） */
+  .af-page {
+    padding: 36px 32px 72px;
+    max-width: 1480px;
+    margin: 0 auto;
+  }
   .af-page-title {
     font-family: var(--font-display);
     font-size: var(--fs-36);
@@ -219,7 +249,7 @@
     color: var(--color-action-primary-hover);
     background: var(--color-bg-muted);
     border: 1px solid var(--color-border);
-    border-radius: 4px;
+    border-radius: 3px;
     padding: 2px 8px;
   }
   .af-badge {
@@ -266,7 +296,7 @@
   }
   .af-dropzone-big {
     font-family: var(--font-display);
-    font-size: var(--fs-24);
+    font-size: var(--fs-22);
     font-weight: 700;
   }
   .af-dropzone-small {
@@ -294,7 +324,17 @@
   .af-hatch {
     border: 1px dashed var(--color-text-secondary);
     border-radius: 4px;
-    background: var(--color-bg-surface);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-text-secondary);
+    font-size: var(--fs-12);
+    text-align: center;
+    background: repeating-linear-gradient(
+      45deg,
+      transparent 0 12px,
+      color-mix(in srgb, var(--color-text-primary) 4%, transparent) 12px 24px
+    );
     flex: none;
   }
 
@@ -322,6 +362,9 @@
   .af-tbl tr:last-child td {
     border-bottom: none;
   }
+  .af-tbl tr:hover td {
+    background: var(--color-bg-muted);
+  }
   .af-tbl td b {
     color: var(--color-text-primary);
   }
@@ -329,6 +372,18 @@
     font-family: var(--font-mono);
     font-size: var(--fs-13);
     color: var(--color-text-primary);
+  }
+  /* 特异性对齐 hifi .tbl .num（0,2,0 胜 .tbl td 的次级色） */
+  .af-tbl td.af-num,
+  .af-tbl .af-num {
+    color: var(--color-text-primary);
+  }
+  /* 横向滚动兜底：表格 min-content（实测 ≈415px，th nowrap / 显式列宽 / nowrap 按钮撑起）
+     在视口 <≈1290px 时超过半宽卡片内容盒，auto 布局下表格不肯缩到 min-content 以下，
+     无滚动容器即画出卡片边框（2026-09-25 红框复现实证）。只包表格本身，
+     避免 .af-card-b 整体滚动时暂存区 / 注记等兄弟块跟着横移 */
+  .af-tbl-wrap {
+    overflow-x: auto;
   }
 
   /* ===== 键值列表 / 状态列表 / 注记（hifi .kv / .statlist / .annot）===== */
@@ -417,7 +472,7 @@
     border-left-color: var(--color-text-secondary);
   }
   .af-alert-t {
-    font-size: var(--fs-14);
+    font-size: var(--fs-15);
     font-weight: 700;
     margin-bottom: 4px;
     color: var(--color-text-primary);
@@ -430,24 +485,346 @@
   /* ===== 密钥展示（hifi .keycode / .ring）===== */
   .af-keycode {
     font-family: var(--font-mono);
-    font-size: var(--fs-24);
+    font-size: var(--fs-30);
     font-weight: 700;
     letter-spacing: 3px;
     color: var(--color-text-primary);
   }
 
-  /* ===== 输入行（hifi 用 .btn 形态的只读输入）===== */
+  /* ===== 输入行（hifi 用 .btn 形态的只读输入：inline-flex + gap 8 + 主文本色）===== */
   .af-input {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     flex: 1;
     text-align: left;
+    line-height: normal;
     font-family: var(--font-mono);
     font-weight: 400;
     letter-spacing: 0.5px;
     background: var(--color-bg-surface);
-    color: var(--color-text-secondary);
+    color: var(--color-text-primary);
     border: 1px solid var(--color-text-primary);
     border-radius: 4px;
     padding: 8px 16px;
     font-size: var(--fs-14);
+  }
+
+  /* ===== 栅格（hifi .grid .g2/.g3/.g4/.g-13；轨道一律 minmax(0,1fr) 抗 min-content 爆轨——learnings 根因 3）===== */
+  .af-g2 {
+    display: grid;
+    gap: 24px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .af-g3 {
+    display: grid;
+    gap: 24px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .af-g4 {
+    display: grid;
+    gap: 24px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .af-g13 {
+    display: grid;
+    gap: 24px;
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+
+  /* ===== 进度条（hifi .bar / .mini-bar）===== */
+  .af-bar {
+    height: 12px;
+    border: 1px solid var(--color-text-secondary);
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--color-bg-surface);
+    flex: 1;
+  }
+  .af-bar i {
+    display: block;
+    height: 100%;
+    background: var(--color-action-primary);
+  }
+  .af-mini-bar {
+    height: 6px;
+    border: 1px solid var(--color-border);
+    border-radius: 2px;
+    background: var(--color-bg-surface);
+  }
+  .af-mini-bar i {
+    display: block;
+    height: 100%;
+    background: var(--color-action-primary);
+  }
+
+  /* ===== 体检步骤（hifi .steps/.step；done=浅蓝面板 cur=蓝描边强调）===== */
+  .af-steps {
+    display: flex;
+    margin-bottom: 24px;
+  }
+  .af-step {
+    flex: 1;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-surface);
+    padding: 14px 18px;
+  }
+  .af-step + .af-step {
+    border-left: none;
+  }
+  .af-step .sn {
+    font-family: var(--font-mono);
+    font-size: var(--fs-10);
+    color: var(--color-text-secondary);
+  }
+  .af-step .st {
+    font-family: var(--font-display);
+    font-size: var(--fs-17);
+    font-weight: 700;
+    margin-top: 4px;
+    color: var(--color-text-primary);
+  }
+  .af-step .sd {
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+    margin-top: 3px;
+  }
+  .af-step-done {
+    background: var(--color-bg-muted);
+  }
+  .af-step-cur {
+    border: 2px solid var(--color-action-primary);
+    outline: 1px solid var(--color-action-primary);
+  }
+  .af-step + .af-step-cur {
+    border-left: 2px solid var(--color-action-primary);
+  }
+
+  /* ===== 降级因果链（hifi .chain：mono 长链，节点为浅蓝芯片）===== */
+  .af-chain {
+    font-family: var(--font-mono);
+    font-size: var(--fs-12);
+    line-height: 2.2;
+    color: var(--color-text-primary);
+  }
+  .af-chain b {
+    background: var(--color-bg-muted);
+    border: 1px solid var(--color-border);
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+  .af-chain .arrow {
+    color: var(--color-text-secondary);
+    margin: 0 8px;
+  }
+
+  /* ===== 状态机图例（hifi .legend-flow / .statechip）===== */
+  .af-legendflow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: var(--fs-11);
+    color: var(--color-text-secondary);
+  }
+  .af-legendflow .sep {
+    color: var(--color-border);
+  }
+  .af-statechip {
+    border: 1px solid var(--color-text-secondary);
+    border-radius: 4px;
+    padding: 2px 10px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-11);
+    color: var(--color-text-primary);
+    background: var(--color-bg-surface);
+  }
+  .af-statechip-hl {
+    background: var(--color-action-primary);
+    color: var(--color-text-inverse);
+    border-color: var(--color-action-primary);
+    font-weight: 700;
+  }
+
+  /* ===== KPI 卡与计量条（hifi .kpi / .meter；cloud 看板）===== */
+  .af-kpi {
+    border: 1px solid var(--color-border);
+    border-bottom: 4px solid var(--color-action-primary);
+    border-radius: 4px;
+    padding: 18px 22px;
+    background: var(--color-bg-surface);
+  }
+  .af-kpi .kn {
+    font-size: var(--fs-13);
+    font-weight: 700;
+    color: var(--color-text-secondary);
+  }
+  .af-kpi .kv2 {
+    font-family: var(--font-display);
+    font-size: var(--fs-48);
+    font-weight: 700;
+    line-height: 1.1;
+    margin: 6px 0 4px;
+    color: var(--color-action-primary);
+  }
+  .af-kpi .kd {
+    font-size: var(--fs-12);
+    color: var(--color-text-secondary);
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .af-meter {
+    height: 8px;
+    border: 1px solid var(--color-text-secondary);
+    border-radius: 2px;
+    margin-top: 10px;
+    background: var(--color-bg-surface);
+  }
+  .af-meter i {
+    display: block;
+    height: 100%;
+    background: var(--color-action-primary);
+  }
+  /* hifi .meter .mark 规则因 mark 与 meter 为兄弟而不命中——渲染态为普通内联 span
+     （14px 主文本色、auto 高、左对齐独行），此处按渲染态对齐（道层①） */
+  .af-meter-mark {
+    font-size: var(--fs-14);
+    color: var(--color-text-primary);
+  }
+
+  /* ===== 对话框（hifi .dialog；深描边平表面）===== */
+  .af-dialog {
+    border: 1px solid var(--color-text-primary);
+    border-radius: 4px;
+    background: var(--color-bg-surface);
+    max-width: 540px;
+  }
+  .af-dlg-h {
+    padding: 18px 24px 12px;
+    font-family: var(--font-display);
+    font-size: var(--fs-22);
+    font-weight: 700;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-text-primary);
+  }
+  .af-dlg-b {
+    padding: 18px 24px;
+  }
+  .af-dlg-f {
+    padding: 14px 24px 18px;
+    border-top: 1px solid var(--color-border);
+    display: flex;
+    gap: 12px;
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  /* ===== 浏览器收件变体框（hifi .browser-frame）===== */
+  .af-brow {
+    border: 1px solid var(--color-text-secondary);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--color-bg-surface);
+    max-width: 900px;
+    margin: 0 auto;
+  }
+  .af-brow-top {
+    border-bottom: 1px solid var(--color-border);
+    padding: 12px 16px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .af-brow-top i {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1px solid var(--color-text-secondary);
+  }
+  .af-brow-url {
+    flex: 1;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-11);
+    color: var(--color-text-secondary);
+    padding: 5px 14px;
+  }
+
+  /* ===== 实心徽章方块（hifi .badge .sq：形状双通道第二通道）===== */
+  .af-sq {
+    width: 8px;
+    height: 8px;
+    border: 1px solid currentColor;
+    background: transparent;
+    display: inline-block;
+    flex: none;
+  }
+
+  /* ===== 响应式兜底（hifi.html:260-277 两段 @media 补搬；1:1 重建时整块遗漏，2026-09-25 补）===== */
+  @media (max-width: 1100px) {
+    .af-g13 {
+      grid-template-columns: 1fr;
+    }
+    .af-g4 {
+      grid-template-columns: 1fr 1fr;
+    }
+    .af-shell {
+      grid-template-columns: 1fr;
+    }
+    .af-side {
+      border-right: none;
+      border-bottom: 1px solid var(--color-border);
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 12px;
+    }
+    .af-side-title {
+      display: none;
+    }
+    .af-side-item {
+      white-space: nowrap;
+      width: auto;
+      border-left: none;
+      border-bottom: 4px solid transparent;
+    }
+    .af-side-item-on {
+      border-left: none;
+      border-bottom-color: var(--color-action-primary);
+    }
+    .af-side-cap {
+      display: none;
+    }
+    /* .af-side-info 为 React 侧新增（hifi 侧栏无对应件），横条侧栏里会撑破单行布局 */
+    .af-side-info {
+      display: none;
+    }
+  }
+  @media (max-width: 720px) {
+    .af-g2,
+    .af-g3 {
+      grid-template-columns: 1fr;
+    }
+    .af-page {
+      padding: 24px 16px 48px;
+    }
+    .af-page-title {
+      font-size: 28px;
+    }
+    .af-endtabs {
+      flex-wrap: wrap;
+    }
+    .af-wfnote {
+      display: none;
+    }
+    .af-main {
+      padding: 24px 20px 36px;
+    }
   }
 }

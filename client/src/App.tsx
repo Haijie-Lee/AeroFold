@@ -1,37 +1,144 @@
-import { useEffect } from "react";
-import { useAppStore, type ViewId } from "./state/store";
+import { useEffect, type ReactNode, type JSX } from "react";
+import { useAppStore, type EndId, type ViewId } from "./state/store";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
+import { TransferScreen } from "./screens/TransferScreen";
+import { CheckupScreen } from "./screens/CheckupScreen";
+import { SenderHistoryScreen } from "./screens/SenderHistoryScreen";
+import { InboxScreen } from "./screens/InboxScreen";
+import { BrowserVariantScreen } from "./screens/BrowserVariantScreen";
+import { ReceiverHistoryScreen } from "./screens/ReceiverHistoryScreen";
+import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
+import { CloudScreen } from "./screens/CloudScreen";
 import StatusDot from "./components/ui/StatusDot";
 
-const NAV: Array<{ id: ViewId; label: string; cap: string; key: string }> = [
-  { id: "send", label: "发送", cap: "拖拽 · 密钥 · 门控", key: "1" },
-  { id: "receive", label: "接收", cap: "密钥 · 白名单 · 常驻", key: "2" },
-  { id: "settings", label: "设置", cap: "服务器 · 缓存 · 传输", key: "3" },
-];
+/* 三端壳（frontend-handoff §1 / hifi #end-* 结构）：
+   header 端切换 tab 裁剪侧栏导航与信息盒；cloud 端无侧栏壳（整页看板）。 */
+
+interface NavItem {
+  id: ViewId;
+  label: string;
+  cap: string;
+}
+
+interface EndConfig {
+  sideTitle: string;
+  nav: NavItem[];
+  info: ReactNode;
+}
+
+const ENDS: Record<Exclude<EndId, "cloud">, EndConfig> = {
+  sender: {
+    sideTitle: "AEROFOLD · 发送端",
+    nav: [
+      { id: "send", label: "发送", cap: "拖拽 · 密钥 · 门控" },
+      { id: "transfer", label: "传输", cap: "状态机 · 降级叙事" },
+      { id: "checkup", label: "链路体检", cap: "体检报告 · 先验" },
+      { id: "send-history", label: "传输历史", cap: "FR-7.2 · 失败重试" },
+      { id: "send-settings", label: "设置", cap: "服务器 · 缓存 · 传输" },
+    ],
+    info: (
+      <>
+        <span className="inline-flex items-center gap-2">
+          <StatusDot state="online" />
+          已连接服务端
+        </span>
+        <br />
+        relay.example.cn · 28ms
+        <br />
+        设备：WIN-OFFICE-BJ
+        <br />
+        角色：仅发送
+      </>
+    ),
+  },
+  receiver: {
+    sideTitle: "AEROFOLD · 接收端",
+    nav: [
+      { id: "standby", label: "待命", cap: "密钥 · 白名单 · 常驻" },
+      { id: "inbox", label: "收件箱", cap: "确认 · 进度 · 待续收" },
+      { id: "browser", label: "浏览器收件变体", cap: "未装客户端时" },
+      { id: "recv-history", label: "接收历史", cap: "FR-5.7 · 残留清理" },
+      { id: "recv-settings", label: "设置", cap: "存放路径 · 密钥 · 续传" },
+    ],
+    info: (
+      <>
+        <span className="inline-flex items-center gap-2">
+          <StatusDot state="online" />
+          常驻待命中
+        </span>
+        <br />
+        后台 Agent + 托盘运行
+        <br />
+        设备：MacBook-Pro-M4
+        <br />
+        角色：仅接收
+      </>
+    ),
+  },
+};
+
+const SCREENS: Record<ViewId, () => JSX.Element> = {
+  send: SendScreen,
+  transfer: TransferScreen,
+  checkup: CheckupScreen,
+  "send-history": SenderHistoryScreen,
+  "send-settings": SettingsScreen,
+  standby: ReceiveScreen,
+  inbox: InboxScreen,
+  browser: BrowserVariantScreen,
+  "recv-history": ReceiverHistoryScreen,
+  "recv-settings": ReceiverSettingsScreen,
+  "cloud-dashboard": CloudScreen,
+};
 
 export default function App() {
+  const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
+  const setEnd = useAppStore((s) => s.setEnd);
   const setView = useAppStore((s) => s.setView);
+
+  const nav = end === "cloud" ? [] : ENDS[end].nav;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const hit = NAV.find((n) => n.key === e.key);
+      const hit = nav[Number(e.key) - 1];
       if (hit) setView(hit.id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setView]);
+  }, [nav, setView]);
 
   return (
     <div>
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">
-          <button className="af-endtab af-endtab-on">发送端</button>
-          <button className="af-endtab">接收端</button>
-          <button className="af-endtab">云端管理端</button>
+          <button
+            data-end="sender"
+            onClick={() => setEnd("sender")}
+            aria-current={end === "sender" ? "page" : undefined}
+            className={`af-endtab ${end === "sender" ? "af-endtab-on" : ""}`}
+          >
+            发送端
+          </button>
+          <button
+            data-end="receiver"
+            onClick={() => setEnd("receiver")}
+            aria-current={end === "receiver" ? "page" : undefined}
+            className={`af-endtab ${end === "receiver" ? "af-endtab-on" : ""}`}
+          >
+            接收端
+          </button>
+          <button
+            data-end="cloud"
+            onClick={() => setEnd("cloud")}
+            aria-current={end === "cloud" ? "page" : undefined}
+            className={`af-endtab ${end === "cloud" ? "af-endtab-on" : ""}`}
+          >
+            云端管理端
+          </button>
         </nav>
         <div className="af-wfnote">
           <button
@@ -44,42 +151,37 @@ export default function App() {
         </div>
       </header>
 
-      <div style={{ padding: "36px 32px 72px", maxWidth: "1480px", margin: "0 auto" }}>
-        <div className="af-shell">
-          <aside className="af-side">
-            <div className="af-side-title">AEROFOLD · 发送端</div>
-            {NAV.map((n) => (
-              <button
-                key={n.id}
-                data-view={n.id}
-                onClick={() => setView(n.id)}
-                aria-current={view === n.id ? "page" : undefined}
-                className={`af-side-item ${view === n.id ? "af-side-item-on" : ""}`}
-              >
-                {n.label}
-                <span className="af-side-cap">{n.cap}</span>
-              </button>
-            ))}
-            <div className="af-side-info">
-              <span className="inline-flex items-center gap-2">
-                <StatusDot state="online" />
-                已连接服务端
-              </span>
-              <br />
-              relay.example.cn · 28ms
-              <br />
-              设备：WIN-OFFICE-BJ
-              <br />
-              角色：仅发送
-            </div>
-          </aside>
+      <div className="af-page">
+        {end === "cloud" ? (
+          /* cloud 端无侧栏壳（hifi #end-cloud 直接铺内容） */
+          <CloudScreen />
+        ) : (
+          <div className="af-shell">
+            <aside className="af-side">
+              <div className="af-side-title">{ENDS[end].sideTitle}</div>
+              {nav.map((n) => (
+                <button
+                  key={n.id}
+                  data-view={n.id}
+                  onClick={() => setView(n.id)}
+                  aria-current={view === n.id ? "page" : undefined}
+                  className={`af-side-item ${view === n.id ? "af-side-item-on" : ""}`}
+                >
+                  {n.label}
+                  <span className="af-side-cap">{n.cap}</span>
+                </button>
+              ))}
+              <div className="af-side-info">{ENDS[end].info}</div>
+            </aside>
 
-          <main className="af-main">
-            {view === "send" && <SendScreen />}
-            {view === "receive" && <ReceiveScreen />}
-            {view === "settings" && <SettingsScreen />}
-          </main>
-        </div>
+            <main className="af-main">
+              {(() => {
+                const Screen = SCREENS[view];
+                return <Screen />;
+              })()}
+            </main>
+          </div>
+        )}
       </div>
     </div>
   );

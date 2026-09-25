@@ -16,7 +16,7 @@ export default function StatusDot({ state }: StatusDotProps) {
       : undefined;
   return (
     <span
-      className={`inline-block h-[9px] w-[9px] rounded-full border-[1.5px] ${cls}`}
+      className={`inline-block h-[9px] w-[9px] rounded-full border-[1.5px] border-solid ${cls}`}
       style={halfFill}
       aria-hidden="true"
     />

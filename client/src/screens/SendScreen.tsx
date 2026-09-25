@@ -158,7 +158,7 @@ export function SendScreen() {
       <div className="af-page-title">发送文件</div>
       <div className="af-page-desc">拖入文件 → 输入接收端密钥 → 对端在线才能发送。单次最多 9 个文件。</div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: "24px" }}>
+      <div className="af-g13">
         <div>
           <div className="af-card">
             <div className="af-card-h">
@@ -211,38 +211,40 @@ export function SendScreen() {
                 </div>
               )}
               {files.length > 0 && (
-                <table className="af-tbl" style={{ marginTop: "18px" }}>
-                  <thead>
-                    <tr>
-                      <th style={{ width: "36px" }}></th>
-                      <th>文件名</th>
-                      <th>大小</th>
-                      <th>类型</th>
-                      <th style={{ width: "40px" }}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {files.map((f) => (
-                      <tr key={f.id}>
-                        <td>
-                          <div className="af-hatch" style={{ width: "20px", height: "24px", borderRadius: "2px" }}></div>
-                        </td>
-                        <td>
-                          <b>{f.rel_path}</b>
-                        </td>
-                        <td className="af-num">{fmtSize(f.size)}</td>
-                        <td>
-                          <span className="af-tag">{typeTag(f.rel_path)}</span>
-                        </td>
-                        <td>
-                          <Button variant="ghost" size="sm" aria-label={`移除 ${f.rel_path}`} onClick={() => removeFile(f.id)}>
-                            ×
-                          </Button>
-                        </td>
+                <div className="af-tbl-wrap">
+                  <table className="af-tbl" style={{ marginTop: "18px" }}>
+                    <thead>
+                      <tr>
+                        <th style={{ width: "36px" }}></th>
+                        <th>文件名</th>
+                        <th>大小</th>
+                        <th>类型</th>
+                        <th style={{ width: "40px" }}></th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {files.map((f) => (
+                        <tr key={f.id}>
+                          <td>
+                            <div className="af-hatch" style={{ width: "20px", height: "24px", borderRadius: "2px" }}></div>
+                          </td>
+                          <td>
+                            <b>{f.rel_path}</b>
+                          </td>
+                          <td className="af-num">{fmtSize(f.size)}</td>
+                          <td>
+                            <span className="af-tag">{typeTag(f.rel_path)}</span>
+                          </td>
+                          <td>
+                            <Button variant="ghost" size="sm" aria-label={`移除 ${f.rel_path}`} onClick={() => removeFile(f.id)}>
+                              ×
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
               <div
                 style={{
@@ -312,7 +314,7 @@ export function SendScreen() {
                   </div>
                   <div
                     className="af-mono"
-                    style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)", marginTop: "4px" }}
+                    style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)", marginTop: "4px" }}
                   >
                     dev-receiver-01 · 发送前置检查决定可发性
                   </div>

@@ -35,6 +35,14 @@
   --font-mono:ui-monospace,"JetBrains Mono",SFMono-Regular,Consolas,monospace;
   --fs-12:12px; --fs-13:13px; --fs-14:14px; --fs-16:16px;
   --fs-18:18px; --fs-24:24px; --fs-36:36px; --fs-48:48px;
+  /* ---- Font scale 补档（ui-forge token 差集审计，2026-09-25）----
+     设计实际值集 − 既有刻度集的差集回写；DTCG 禁规整 token 值，禁止就近取整
+     （出处：docs/learnings/2026-09-25-ui-fidelity-gap-methodology.md 根因 1——
+     刻度缺档就近取整曾致 9 处字号漂移）。
+     9=ring 剩余小字 10=体检步骤序号 11=侧栏 cap/指纹行 15=端切换/侧栏项/告警题
+     17=步骤题 22=wordmark/拖拽区大字/对话框题 26=KPI 单位 30=密钥码 */
+  --fs-9:9px; --fs-10:10px; --fs-11:11px; --fs-15:15px;
+  --fs-17:17px; --fs-22:22px; --fs-26:26px; --fs-30:30px;
   --lh-tight:1.15; --lh-body:1.55;
 
   /* ---------- Spacing（8px 基线） ---------- */

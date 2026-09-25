@@ -8,7 +8,7 @@ export function SettingsScreen() {
       <div className="af-page-title">设置 · 发送端</div>
       <div className="af-page-desc">服务器接入、镜像备份缓存与传输参数。路径类配置保存后生效，传输类参数对下一次会话生效。</div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px" }}>
+      <div className="af-g2">
         <div className="af-card" style={{ marginBottom: 0 }}>
           <div className="af-card-h">
             <span className="af-card-t">服务器连接</span>
@@ -66,7 +66,7 @@ export function SettingsScreen() {
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px", marginTop: "24px" }}>
+      <div className="af-g2" style={{ marginTop: "24px" }}>
         <div className="af-card" style={{ marginBottom: 0 }}>
           <div className="af-card-h">
             <span className="af-card-t">传输参数</span>
@@ -96,42 +96,44 @@ export function SettingsScreen() {
             <span className="af-card-t">连接与路径</span>
           </div>
           <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
-            <table className="af-tbl">
-              <thead>
-                <tr>
-                  <th>选项</th>
-                  <th>当前值</th>
-                  <th style={{ width: "64px" }}>开关</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>严格直连模式</td>
-                  <td style={{ fontSize: "var(--fs-13)" }}>禁止中继兜底，直连失败明确报错</td>
-                  <td><span className="af-switch"><i></i></span></td>
-                </tr>
-                <tr>
-                  <td>IPv6 机会性路径</td>
-                  <td className="af-num">探测超时 200 ms · 不可达即静默跳过</td>
-                  <td><span className="af-switch af-switch-on"><i></i></span></td>
-                </tr>
-                <tr>
-                  <td>UDP 端口轮换</td>
-                  <td className="af-num">周期 45 s（抗 QoS 限速）</td>
-                  <td><span className="af-switch af-switch-on"><i></i></span></td>
-                </tr>
-                <tr>
-                  <td>控制帧冗余双发</td>
-                  <td style={{ fontSize: "var(--fs-13)" }}>低流量高关键性信令多路径双发；数据分片永不双发</td>
-                  <td><span className="af-switch af-switch-on"><i></i></span></td>
-                </tr>
-                <tr>
-                  <td>回切（Failback）</td>
-                  <td className="af-num">每 120 s 重探 · ≥ 中继 1.2× 才切回</td>
-                  <td><span className="af-switch af-switch-on"><i></i></span></td>
-                </tr>
-              </tbody>
-            </table>
+            <div className="af-tbl-wrap">
+              <table className="af-tbl">
+                <thead>
+                  <tr>
+                    <th>选项</th>
+                    <th>当前值</th>
+                    <th style={{ width: "64px" }}>开关</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>严格直连模式</td>
+                    <td style={{ fontSize: "var(--fs-13)" }}>禁止中继兜底，直连失败明确报错</td>
+                    <td><span className="af-switch"><i></i></span></td>
+                  </tr>
+                  <tr>
+                    <td>IPv6 机会性路径</td>
+                    <td className="af-num">探测超时 200 ms · 不可达即静默跳过</td>
+                    <td><span className="af-switch af-switch-on"><i></i></span></td>
+                  </tr>
+                  <tr>
+                    <td>UDP 端口轮换</td>
+                    <td className="af-num">周期 45 s（抗 QoS 限速）</td>
+                    <td><span className="af-switch af-switch-on"><i></i></span></td>
+                  </tr>
+                  <tr>
+                    <td>控制帧冗余双发</td>
+                    <td style={{ fontSize: "var(--fs-13)" }}>低流量高关键性信令多路径双发；数据分片永不双发</td>
+                    <td><span className="af-switch af-switch-on"><i></i></span></td>
+                  </tr>
+                  <tr>
+                    <td>回切（Failback）</td>
+                    <td className="af-num">每 120 s 重探 · ≥ 中继 1.2× 才切回</td>
+                    <td><span className="af-switch af-switch-on"><i></i></span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
             <div className="af-annot">
               保活双阈值：探测 15 s / 判死 30 s（RFC 7675）；建链总预算 10 s。
             </div>

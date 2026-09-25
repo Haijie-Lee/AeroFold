@@ -1,14 +1,31 @@
 import { create } from "zustand";
 
-export type ViewId = "send" | "receive" | "settings";
+/* 三端角色模型（frontend-handoff §1）：同一套 UI 按角色裁剪导航。
+   cloud 端无侧栏壳（hifi #end-cloud 无 shell），view 固定 cloud-dashboard。 */
+export type EndId = "sender" | "receiver" | "cloud";
+
+export type ViewId =
+  | "send" | "transfer" | "checkup" | "send-history" | "send-settings"
+  | "standby" | "inbox" | "browser" | "recv-history" | "recv-settings"
+  | "cloud-dashboard";
+
+const END_DEFAULT_VIEW: Record<EndId, ViewId> = {
+  sender: "send",
+  receiver: "standby",
+  cloud: "cloud-dashboard",
+};
 
 interface AppState {
+  end: EndId;
   view: ViewId;
-  setView: (v: ViewId) => void;
+  setEnd: (end: EndId) => void;
+  setView: (view: ViewId) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
+  end: "sender",
   view: "send",
+  setEnd: (end) => set({ end, view: END_DEFAULT_VIEW[end] }),
   setView: (view) => set({ view }),
 }));
 
