@@ -27,7 +27,7 @@
 | 项 | 触发器 |
 |---|---|
 | 阶段3 择优评分（score=f(吞吐,RTT,relay_penalty)） | U-M2-07 三网矩阵 |
-| 阶段4 持续校正（FR-8.6 每 5s 重择优）与回切（FR-10.6 低占空比重探） | 传输层（offset 续传）落地单元；或直连劣化实测出现 |
+| 阶段4 持续校正（FR-8.6 动态切换；NFR-2.10 每 5s 采样，gate-P3①）与回切（FR-10.6 低占空比重探） | 传输层（offset 续传）落地单元；或直连劣化实测出现 |
 | QoS 端口轮换 30-45s | QoS 限速实测命中（会话时长<限速判定窗；或「映射>1min」限速证据到位） |
 | TCP 打洞 P3 | UDP 出站被拦截实测出现（企业/校园场景数据） |
 | nat_type 门控 punch | 短窗失败率实测>30% |
@@ -106,8 +106,8 @@ pub const PUNCH_WINDOW: Duration = Duration::from_secs(3);        // SRS §4.1.3
 pub const HANDSHAKE_WINDOW: Duration = Duration::from_secs(5);
 pub const FPX_DEADLINE: Duration = Duration::from_secs(5);
 pub const FREEZE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
-pub const QUIC_KEEP_ALIVE: Duration = Duration::from_secs(12);    // FR-8.17 探测阈值
-pub const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);  // FR-8.17 判死阈值
+pub const QUIC_KEEP_ALIVE: Duration = Duration::from_secs(12);    // FR-8.17 双阈值模式落点；12s=stage1 借鉴值（SRS 探测周期为 15s，此处非其数值，gate-F1）
+pub const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);  // FR-8.17 判死阈值（SRS 30s 判死窗口逐字）
 pub struct PathControllerOpts { pub sid: String, pub role: Role, pub peers: Vec<SocketAddr> }
 pub enum PathEvent { PunchConfirmed(SocketAddr), Promoted, FellBack(&'static str), RelayOnly(&'static str) }
 impl PathController {
@@ -174,7 +174,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 2. `cargo update -p quinn -p rcgen -p ring 2>&1`（或首次 `cargo build -p aerofold-transport-quic` 触发解析）→ 把解析出的精确版本回填：Cargo.toml 注释行 + docs/architecture/wire-contract-relay.md 附录 A.1 追加三行（quinn/rcgen/ring，格式照既有行）。
 3. **R1 首跑验证**：`cargo tree | grep -c aws-lc-rs || true` 期望 0；`cargo tree -p aerofold-transport-quic | grep -c quinn` 期望 ≥1。前者非 0 → 停，按 R1 处置（调 feature 组合重试一次；再失败升级编排者）。
 4. .gitignore 追加一行 `tools/*/target/`（U-M2-05 选材发现：tools 下 Rust 构建产物未忽略）。
-5. 写 docs/architecture/p2p-direct-path.md（域真相单页 ≤80 行）：目标重推/状态机六态序列（RelayActive→Racing→QuicVerifying→Frozen→QuicActive→FallingBack；QuicVerifying=QUIC 握手+pin 验进行中，超时转 FallingBack）/常量表（本 plan 契约矩阵**六**个 Duration 常量逐字）/线格式四节（**PUNCH、PUNCH_ACK、FPX、FREEZE**——照契约矩阵逐字）/信任模型（票对/sid 锚+pin 验证，与 Noise_XX 等价论证一句）/范围与挂起（照 §0 挂起表，含 FPX 前缀行）。
+5. 写 docs/architecture/p2p-direct-path.md（域真相单页 ≤80 行）：目标重推/状态机六态序列（RelayActive→Racing→QuicVerifying→Frozen→QuicActive→FallingBack；QuicVerifying=QUIC 握手+pin 验进行中，超时转 FallingBack）/常量表（本 plan 契约矩阵**六**个 Duration 常量逐字，**含 QUIC_KEEP_ALIVE 注释的 FR-8.17 口径同步**）/线格式四节（**PUNCH、PUNCH_ACK、FPX、FREEZE**——照契约矩阵逐字）/信任模型（票对/sid 锚+pin 验证，与 Noise_XX 等价论证一句）/范围与挂起（照 §0 挂起表，含 FPX 前缀行）。
 
 验证期望：
 - `grep -c "^quinn" Cargo.toml` = 1；`grep -c "^rcgen" Cargo.toml` = 1；`grep -c "^ring " Cargo.toml` = 1（行首锚定，注释行不命中）；`cargo tree | grep -c aws-lc-rs || true` = 0（grep -c 零命中 exit 1，须 `|| true` 兜住再断言 0）。
@@ -244,7 +244,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 画像: 性质=文档; 难度=机械; 领域词=[gate 证据, 负向断言, 收尾]
 
 步骤：
-1. 写 .campaign/evidence/m2/u05-quic-punch.md：交付面表/实链实录（T5）/V1-V8 核销表/G4/差异与待办（挂起表逐行含 FPX 行+降级口径+降级出货判据执行记录如有）/结论提请 gate。**脱敏规程（G4，R1-F16）**：实录中 sid/票值一律截前 8 字符+`…`；落盘前跑 `grep -c "<完整sid字面>" .campaign/evidence/m2/u05-quic-punch.md || true` = 0 自验。
+1. 写 .campaign/evidence/m2/u05-quic-punch.md：交付面表/实链实录（T5）/V1-V8 核销表/G4/差异与待办（挂起表逐行含 FPX 行+降级口径+降级出货判据执行记录如有）/结论提请 gate。**脱敏规程（G4，R1-F16）**：实录中 sid/票值一律截前 8 字符+`…`；落盘前跑 `grep -c "<完整sid字面>" .campaign/evidence/m2/u05-quic-punch.md || true` = 0 自验。**向量声明行（gate-F2）**：证据交付面表须含一行「本单元新线格式（PUNCH/PUNCH_ACK/FPX/FREEZE）均为端间 E2E 字节、不经服务端、不入 wire/vectors、Rust-only 消费（nat_discovery.json 先例同构）——零向量变更」。
 2. 收尾核验四空断言：`git diff --stat main -- server/`=空；`git diff --stat main -- server/go.mod server/go.sum`=空；`git diff --name-only main -- crates/aerofold-transport crates/aerofold-transport-relay crates/aerofold-wire`=空；`git status --porcelain tools/ | grep -v count_loc` = 空。
 3. `cd server && go test -race -count=1 ./...` → 23 包 ok（U-M2-04 口径；零改动证明）。`cargo test --workspace` 全绿。
 4. 推分支+workflow_dispatch 触发 server-ci（learnings U-M2-03 §1 纪律：合并前分支 CI 必须真跑）。
@@ -288,6 +288,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 > 标记图例（R3-B）：正文括注中 R⟨轮⟩-F⟨n⟩ / R⟨轮⟩-B⟨n⟩ / R2-F-R2A-n = 双声部审查第 n 轮 finding 编号（溯源注记用，定义见 .caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md）；与 §6 风险登记 Rn（本 plan 内编号）无关。
 
 - 2026-09-25 R1 双声部预记（R1-B4/R1-B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
+- 2026-09-25 闸口（gate）三项偏差登记（gate-F3，保守方向，编排者裁定接受）：①验证矩阵较 stage1 前提 6 收窄——LAN/双家宽互打从基线降为挂起（触发器=第二台可协调设备/网络可用），容器矩阵降为可选加分项；本机 loopback 双地址承担状态机与传输语义验收；②前提 5 的 SG 降级菜单未选「公共 STUN/udppunch 对端回告」，本单元 srflx=外部注入（quicprobe CLI），两菜单项留 SG 放行后补证时择用；③G4 指纹口径放宽——SPKI 指纹（公钥哈希）可记录（stage1「指纹前 8 口径」过严，公钥哈希非机密；票/sid 前 8 口径不变）。
 
 ---
 *审查总结：（工序 3/3.5/4 完成后回填：发现数/分类分布/收敛轮次/技能消费裁定数/未决项。）*
