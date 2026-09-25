@@ -42,12 +42,27 @@ pub async fn accept_or_open(
     conn: quinn::Connection,
     is_client: bool,
 ) -> Result<QuicConn, TransportError> {
-    let (send, recv) = if is_client {
+    let (mut send, mut recv) = if is_client {
         conn.open_bi().await
     } else {
         conn.accept_bi().await
     }
     .map_err(conn_err_to_transport)?;
+    // R8⑥ 公告字节：quinn 0.11.12 中远端流仅在首个 STREAM/RESET 帧到达后才对
+    // accept 就绪（流不随 open_bi 公告、write(&[]) 为 no-op——实证探针挂死），
+    // 契约「构造即完成流建立」落码=client 构造期写出 1B 公告、server 构造期消费。
+    // 公告字节为协议字节：经原始 quinn 流收发、不入 QuicConn 自计数（应用字节域）。
+    if is_client {
+        // 全限定 tokio trait 调用：quinn 固有 write_all 返回 WriteError 而非 io::Error
+        tokio::io::AsyncWriteExt::write_all(&mut send, &[0x00])
+            .await
+            .map_err(TransportError::Io)?;
+    } else {
+        let mut announcement = [0u8; 1];
+        tokio::io::AsyncReadExt::read_exact(&mut recv, &mut announcement)
+            .await
+            .map_err(TransportError::Io)?;
+    }
     Ok(QuicConn {
         conn,
         send,

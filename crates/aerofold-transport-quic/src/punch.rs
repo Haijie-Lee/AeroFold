@@ -72,6 +72,12 @@ const PACKETS_PER_ROUND: usize = 8;
 const PACKET_INTERVAL: Duration = Duration::from_millis(100);
 const ROUND_INTERVAL: Duration = Duration::from_millis(500);
 
+/// 确认后宽限窗（R8⑦）：确认方收到 ACK 即刻退出会让对端的 PUNCH 滞留本端 socket
+/// 缓冲无人应答（对端永不确认=必然半通——T3 实证：双端背靠背起 race，先读者
+/// 确认退出、后起者 Timeout）。确认后继续 drain 并对 PUNCH 回 ACK 至此窗，
+/// 保证对端在其窗口内确认；代价=确认侧固定延后此窗才交出 socket。
+const CONFIRM_GRACE: Duration = Duration::from_millis(300);
+
 /// 收包缓冲：最大法定帧 37B，取 64 留余量；超长 datagram 截断后必过不了 decode 长度域。
 const RECV_BUF: usize = 64;
 
@@ -226,6 +232,28 @@ pub async fn race(
                     // 收 ACK → 双向确认完成；echo 必须命中本端已发 nonce（防假通——Review Focus #1），
                     // confirmed_addr = ACK 源地址（prflx）
                     Ok(Wire::Ack(a)) if a.tag == tag && a.echo > base && a.echo <= counter => {
+                        // R8⑦ 确认后宽限：drain 缓冲中的对端 PUNCH 并逐个回 ACK，
+                        // 否则对端永不确认（半通）。宽限内忽略非 PUNCH 包。
+                        let grace_end = TokioInstant::now() + CONFIRM_GRACE;
+                        loop {
+                            match tokio::time::timeout_at(grace_end, sock.recv_from(&mut buf)).await {
+                                Ok(Ok((n, grace_src))) => {
+                                    if let Ok(Wire::Packet(p)) = decode(&buf[..n]) {
+                                        if p.tag == tag {
+                                            counter += 1;
+                                            let ack = encode_ack(&PunchAck {
+                                                tag,
+                                                role,
+                                                nonce: counter,
+                                                echo: p.nonce,
+                                            });
+                                            let _ = sock.send_to(&ack, grace_src).await;
+                                        }
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
                         let std_sock = sock.into_std().map_err(|_| {
                             // into_std 仅在 socket 已失效时失败——PunchError 无 IO 变体，
                             // 按候选失效口径归并（此刻路径已确认，实务上不可达）

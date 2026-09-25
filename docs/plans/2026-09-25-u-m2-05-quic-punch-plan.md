@@ -105,6 +105,8 @@ pub async fn race(sock: tokio::net::UdpSocket, tag: [u8;16], role: Role,
 // 非本 tag/畸形包**静默丢弃**（不中断 race，litmus P13）；
 // 收到 PUNCH→向**源地址**回 PUNCH_ACK（prflx 学习）；
 // 收到 PUNCH_ACK→confirmed_addr=源地址，race 返回（socket 原样交出，NAT 映射不换）；window 尽→Err(Timeout)。
+// 确认后宽限（T3 勘误③）：确认后继续 drain 并对 PUNCH 回 ACK 至 CONFIRM_GRACE=300ms——否则对端
+// PUNCH 滞留本端 socket 缓冲无人应答=必然半通（双端背靠背起 race 实证）。
 
 // controller.rs —— PathController（实现 TransportConn，见下）
 pub const PUNCH_WINDOW: Duration = Duration::from_secs(3);        // SRS（docs/AeroFold-需求规格与技术架构方案.md）§4.1.3 阶段2 预算（plan 裁定常量）
@@ -119,8 +121,8 @@ impl PathController {
     // relay=既有中继连接（调用方先 connect 好）；FPX 互发后启动后台 race；
     // 成功→同 socket 起 QUIC（host=server accept_bi / guest=client open_bi），握手裹 HANDSHAKE_WINDOW
     // 超时（超时→FellBack("handshake")）→pin 验→冻结晋升；全程经 events 通道上报，永不 panic。
-    pub async fn start(relay: Box<dyn TransportConn>, opts: PathControllerOpts)
-        -> (Box<PathController>, mpsc::UnboundedReceiver<PathEvent>);
+    pub async fn start(relay: Box<dyn TransportConn + Send>, opts: PathControllerOpts)
+        -> (Box<PathController>, mpsc::UnboundedReceiver<PathEvent>);   // + Send=T3 勘误①（spawn 持句柄须 Send）
     pub fn consumed_relay_prefix(&self) -> u64;   // FPX 已消费的中继流前缀字节数（恒=39，见 FPX 帧定义）
 }
 // PathController 实现 TransportConn（AsyncRead+AsyncWrite+stats）：
@@ -130,11 +132,14 @@ impl PathController {
 // 禁用 relay 的 ConnStats 作冻结计数依据——其为**密文域**（含 Noise tag，transport lib.rs ConnStats
 // 文档明文），与 QUIC 流应用字节不同域，跨路径比对必错。
 // QUIC 流分配：stream 0=数据流（AsyncRead/AsyncWrite 暴露面）；stream 1=控制流（FREEZE/ACK 专用）。
+// 换路（晋升/回退/弃晋升）时须唤醒挂起在旧 active 上的全部 pending 读写（path_wakers，R3 勘误②配套）。
 
 // FPX —— 指纹交换帧（走既有 Noise-E2E 中继字节流头部；端间各发各收恰一帧）
 // 线格式 39B：magic "AFFP1"(5B) + u16BE payload_len(=32) + fp(32B)。
 // 时序（R3-F1：禁先读后写——双端对称先读=互等死锁）：**先写本端 39B（小帧写入即缓冲不阻塞）、
 // 再读对端 39B**；FPX_DEADLINE 内未齐→RelayOnly("fpx")，punch 不启动。
+// consumed_relay_prefix 落码口径（T3 勘误⑧）：FPX 阶段收束（成败均计）后恒返回 39（协议预算
+// 固定 39B，RelayOnly 后无后续消费者）；FPX 阶段收束前返回 0。
 
 // conn.rs（litmus P9 补：QuicConn 构造形态）——
 pub struct QuicConn { /* conn: quinn::Connection, send: quinn::SendStream, recv: quinn::RecvStream, bytes_in/bytes_out: AtomicU64 */ }
@@ -142,12 +147,17 @@ pub struct QuicConn { /* conn: quinn::Connection, send: quinn::SendStream, recv:
 pub async fn accept_or_open(conn: quinn::Connection, is_client: bool) -> Result<QuicConn, TransportError>;
 // is_client=true→conn.open_bi()（流索引 0）；false→conn.accept_bi()；构造即完成流建立，QuicConn 的
 // AsyncRead/AsyncWrite 直通 recv/send 并更新自计数（计数域=stream 0 应用字节，litmus P9）。
+// 1B 流公告字节（T3 勘误④）：quinn 0.11.12 远端流仅首帧到达后对 accept 就绪（open_bi 不公告）——
+// client 构造期在流上写出 1B、server 构造期消费之，实现「构造即完成流建立」；协议字节不入计数域。
 // pin_verifier 辅助面（litmus P10）：verify_tls12/13_signature 走 ring 原语透传；
 // supported_verify_schemes 返回 rustls ring 默认集（含 ECDSA_P256_SHA256）；ClientConfig 构建=
 // rustls ring provider builder（与根表 rustls ring feature 单源，litmus P10）。
 
 // freeze.rs —— 冻结晋升（走 QUIC 控制流 stream 1；数据流 stream 0 承载应用字节）
 pub const FREEZE: u8 = 0x01;  pub const FREEZE_ACK: u8 = 0x02;   // 线格式 9B：1B type + u64BE count（count=stream 0 应用字节自计数）
+// 编解码面（T3 勘误⑦，litmus P18 T4 导入复用）：pub struct FreezeFrame{kind,count}；
+// pub fn encode_frame(&FreezeFrame)->[u8;9]；pub fn decode_frame(&[u8])->Result<FreezeFrame,Malformed>
+// （长度恰 9B 且 type∈{FREEZE,FREEZE_ACK}）；pub const FRAME_LEN=9；pub fn counts_match(u64,u64)->bool。
 // 晋升发起方选举（R2-F-R2A-2）：**host 恒为发起方，guest 只 ACK**（角色确定性=无发起竞态）；
 // **跨流同步屏障（litmus P14——QUIC 跨流无顺序保证）**：guest 收 FREEZE(count) 时若自计 bytes_in < count，
 // **先等 stream 0 读齐至 count（总窗受 FREEZE_ACK_TIMEOUT 约束）再比对**；读齐后一致→ACK；超时或
@@ -333,6 +343,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 - 2026-09-25 R1 双声部预记（R1-B4/R1-B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
 - 2026-09-25 闸口（gate）三项偏差登记（gate-F3，保守方向，编排者裁定接受）：①验证矩阵较 stage1 前提 6 收窄——LAN/双家宽互打从基线降为挂起（触发器=第二台可协调设备/网络可用），容器矩阵降为可选加分项；本机 loopback 双地址承担状态机与传输语义验收；②前提 5 的 SG 降级菜单未选「公共 STUN/udppunch 对端回告」，本单元 srflx=外部注入（quicprobe CLI），两菜单项留 SG 放行后补证时择用；③G4 指纹口径放宽——SPKI 指纹（公钥哈希）可记录（stage1「指纹前 8 口径」过严，公钥哈希非机密；票/sid 前 8 口径不变）。
 - 2026-09-25 T1 执行期勘误（R8：quinn 0.11.12 / quinn-proto 0.11.18 / rustls 0.23.45 API 实证，T1 验证全过后落痕；契约矩阵 conn.rs/identity.rs 段与 T1 任务块已同步修订）：①伪码 keep_alive(12s)→落码 `TransportConfig::keep_alive_interval(Some(QUIC_KEEP_ALIVE))`；②伪码 idle_timeout(30s)→落码 `TransportConfig::max_idle_timeout(Some(IdleTimeout))`（`IdleTimeout::try_from(Duration)`）；③服务端 ALPN：quinn `ServerConfig::with_single_cert` 无 ALPN 挂点→自建 `rustls::ServerConfig` 设 `alpn_protocols` 后经 `quinn::crypto::rustls::QuicServerConfig::try_from`+`ServerConfig::with_crypto` 装配；④server_name 非端点级配置（quinn 在 `endpoint.connect(addr, name)` 传入）→调用方用新增 `identity::SERVER_NAME: &str = "aerofold"`（additive 常量）；⑤客户端形态装配=`Endpoint::new(cfg, None, sock, runtime)` 后 `set_default_client_config(ClientConfig)`（plan 伪码原意为构造期传入客户端配置）；⑥QuicConn 计数字段矩阵注释 "in/out"→落码 `bytes_in/bytes_out`（`in` 为 Rust 关键字）；⑦additive：`QuicConn::connection() -> &quinn::Connection` 访问器（T3 controller 开 stream 1 控制流所需）。
+- 2026-09-25 T3 执行期勘误（R8 + 语义钉扎落码裁定，T3 验证全过后落痕；契约矩阵 controller.rs/conn.rs/punch.rs/freeze.rs 段与 T3 任务块已同步修订）：①`start(relay: Box<dyn TransportConn>)`→`Box<dyn TransportConn + Send>`——后台状态机任务经 tokio::spawn 持有 Shared（含中继句柄）须 Send，而 `aerofold_transport::TransportConn` trait 无 Send 上界且 G7 禁改既有 crate；②契约「中继 conn 关闭」落码=晋升后中继句柄**保留不路由**（Inner.standby），QUIC 死亡回退时换回；关闭=路由摘除+controller 终止时 drop——依据 R6（QuicActive 期间中继可判死→回退需活句柄）与 V4 用例 controller_fallback_on_quic_kill「后续字节经中继续走」的可实现性（若晋升即 drop 中继，回退无路可走）；③race() 增加**确认后宽限 drain**（`CONFIRM_GRACE=300ms`）：确认方收到 ACK 即刻退出会让对端 PUNCH 滞留本端 socket 缓冲无人应答→对端永不确认=必然半通（实证：双端背靠背起 race，先读者确认退出、后起者 Timeout，3/3 复现）——确认后继续 drain 并对 PUNCH 回 ACK 至宽限窗尽再交出 socket，race 纪律补此行；④`accept_or_open` 内嵌 **1B 流公告字节**：quinn 0.11.12 远端流仅在首个 STREAM/RESET 帧到达后对 accept 就绪（open_bi 不公告、`write(&[])` 为 no-op——实证探针挂死定案），契约「构造即完成流建立」落码=client 构造期写出 1B、server 构造期消费；公告字节为协议字节，经原始 quinn 流收发、不入 QuicConn/controller 两侧应用字节计数域；⑤controller 时间窗走 `Windows{punch,handshake,fpx,freeze_ack}` 内部结构（生产恒=契约常量；长窗超时类测试按 dispatch 纪律注入短窗，契约常量默认值钉扎断言在 controller_relay_only_when_punch_never）；⑥testutil 增打洞 socket **注入注册表**（键=`<sid>:<role>`，sid 须全会话共享=tag 派生域一致）——litmus P16 Opts 无 bind 字段不动，生产默认自绑 0.0.0.0:0 不变；⑦freeze.rs 落地最小编解码面 `encode_frame/decode_frame/FreezeFrame/counts_match/FRAME_LEN/Malformed`（litmus P18 T4 导入复用所需；矩阵原仅钉两常量与 9B 格式）；⑧consumed_relay_prefix 口径=FPX 阶段收束（成败均计）后恒返回 39（FPX 协议预算固定 39B——矩阵「恒=39」逐字；RelayOnly("fpx") 后该偏移无后续消费者，成功路径恰消费 39B），FPX 阶段收束前返回 0。
 
 ---
 *审查总结：R1 24 项（A17+B12，去重）→R2 11 项（A5+B6）→R3 5 项（A3+B2）→fresh 复验 0 FAIL→闸口 3P2+3P3 放行落修 4→litmus 27 点位（硬伤 3：P5 命名漂移/P11 PunchError/P21 testutil；协议级 1：P14 跨流屏障；V4 缝隙 1：P17；轻注记 22）——全部落修，User Challenge 0；收敛轮次 R3+阶梯①复验；技能消费裁定 8 行（采用 3/显式空 1/弃用 4）；P2 处置=闸口三项偏差 §8 登记。routing.yaml 过期（U-M2-03 产物）裁定不重装——技能面已由彩排三建议覆盖（ledger Ruling）。审计全文=.caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md。NO UNRESOLVED。*
