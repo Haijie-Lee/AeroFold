@@ -19,3 +19,5 @@ tools/*/target/
 server/wsprobe-linux
 server/wsprobe.exe
 tools/m2probe/m2probe-linux
+# Playwright MCP 证据目录（截图/快照/console 日志，仅本地取证用）
+.playwright-mcp/

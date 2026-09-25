@@ -1,0 +1,99 @@
+/* =====================================================================
+   AeroFold · 设计 Token（NHSUK 蓝白）
+   前端主题层直接接入此文件；React/CSS-in-JS 只允许消费语义 token，
+   禁止在组件里写死十六进制色值。锁定风格来源：hifi.html :root
+   ===================================================================== */
+:root {
+  /* ---------- Primitive（原始） ---------- */
+  --c-white: #ffffff;
+  --c-blue: #005eb8; /* Action Blue：主色与主操作 */
+  --c-blue-dark: #003087; /* Hover / 强调 */
+  --c-text: #212b32; /* 主文本 */
+  --c-text-2: #4c6272; /* 次要文本 */
+  --c-panel: #e8f1f8; /* 浅蓝信息面板 / hover 行 */
+  --c-green: #007f3b; /* Success */
+  --c-red: #da291c; /* Danger / urgent */
+  --c-border: #d8dde0; /* 描边 */
+
+  /* ---------- Semantic（语义，组件只引用这一层） ---------- */
+  --color-bg-page: var(--c-white);
+  --color-bg-surface: var(--c-white);
+  --color-bg-muted: var(--c-panel);
+  --color-text-primary: var(--c-text);
+  --color-text-secondary: var(--c-text-2);
+  --color-text-inverse: var(--c-white);
+  --color-action-primary: var(--c-blue);
+  --color-action-primary-hover: var(--c-blue-dark);
+  --color-focus-ring: var(--c-blue);
+  --color-state-success: var(--c-green);
+  --color-state-danger: var(--c-red);
+  --color-border: var(--c-border);
+
+  /* ---------- Typography ---------- */
+  --font-display: "Frutiger", "Segoe UI", system-ui, sans-serif;
+  --font-body: Arial, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Consolas, monospace;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-16: 16px;
+  --fs-18: 18px;
+  --fs-24: 24px;
+  --fs-36: 36px;
+  --fs-48: 48px;
+  /* ---- Font scale 补档（ui-forge token 差集审计，2026-09-25）----
+     设计实际值集 − 既有刻度集的差集回写；DTCG 禁规整 token 值，禁止就近取整
+     （出处：docs/learnings/2026-09-25-ui-fidelity-gap-methodology.md 根因 1——
+     刻度缺档就近取整曾致 9 处字号漂移）。
+     9=ring 剩余小字 10=体检步骤序号 11=侧栏 cap/指纹行 15=端切换/侧栏项/告警题
+     17=步骤题 22=wordmark/拖拽区大字/对话框题 26=KPI 单位 30=密钥码 */
+  --fs-9: 9px;
+  --fs-10: 10px;
+  --fs-11: 11px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-22: 22px;
+  --fs-26: 26px;
+  --fs-30: 30px;
+  --lh-tight: 1.15;
+  --lh-body: 1.55;
+
+  /* ---------- Spacing（8px 基线） ---------- */
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-48: 48px;
+  --space-card: var(--space-16);
+  --space-section: var(--space-24);
+
+  /* ---------- Radius ---------- */
+  --radius-control: 4px;
+  --radius-card: 4px;
+  --radius-pill: 9999px; /* 仅 badge / switch 用 */
+
+  /* ---------- Elevation（平表面为主，仅弹窗抬升） ---------- */
+  --shadow-none: none;
+  --shadow-modal: 0 0 0 1px var(--c-text);
+
+  /* ---------- Nudge 可调（产品可复核项） ---------- */
+  --fr-display: inline-block; /* FR 需求溯源标注开关 */
+}
+
+/* 组件用色示例（前端可删） */
+.btn-primary {
+  background: var(--color-action-primary);
+  color: var(--color-text-inverse);
+  border-radius: var(--radius-control);
+}
+.btn-primary:hover {
+  background: var(--color-action-primary-hover);
+}
+.status-success {
+  color: var(--color-state-success);
+}
+.status-danger {
+  color: var(--color-state-danger);
+}

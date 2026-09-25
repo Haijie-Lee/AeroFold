@@ -1,0 +1,148 @@
+import { useSessionStore, type PrevPoint, type Progress } from "../../state/store";
+import DegradeNarrative from "./DegradeNarrative";
+
+/* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
+   进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
+
+const PATH_LABEL: Record<string, string> = {
+  lan: "局域网",
+  udp_punch: "P2P打洞",
+  tcp_punch: "TCP打洞",
+  relay: "中继兜底 · 占服务端带宽",
+};
+
+const PHASE_TEXT: Partial<Record<string, string>> = {
+  pending: "等待对方确认",
+  connecting: "正在尝试直连…",
+  relay_verifying: "正在测速…",
+  awaiting_consent: "直连未达标，等待降级确认",
+};
+
+function fmtSize(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+/* 速率差分（契约 §2.4 十进制兆比特）：Δbytes 来自相邻 progress 帧，Δt 用本地时钟。
+   示例锚：Δbytes=1,048,576 跨 1000ms → 8.389 mbps */
+function calcMbps(prev: PrevPoint | null, progress: Progress): number | null {
+  if (!prev) return null;
+  const dtMs = Date.now() - prev.ts;
+  if (dtMs <= 0) return null;
+  return ((progress.bytes_sent - prev.bytes_sent) * 8) / (dtMs / 1000) / 1_000_000;
+}
+
+const barWrap: React.CSSProperties = {
+  height: "8px",
+  borderRadius: "4px",
+  background: "var(--color-bg-muted)",
+  overflow: "hidden",
+  marginTop: "12px",
+};
+
+export default function SessionCard() {
+  const { sessionId, state, progress, prev, pathType, lastReason, resumeHint } = useSessionStore();
+  if (!sessionId || state === "idle") return null;
+
+  const pct = progress.total_bytes > 0 ? (progress.bytes_sent / progress.total_bytes) * 100 : 0;
+  const mbps = calcMbps(prev, progress);
+  const phaseText = PHASE_TEXT[state];
+
+  return (
+    <div data-demo="session-card" className="af-card" style={{ marginTop: "18px" }}>
+      <div className="af-card-h">
+        <span className="af-card-t">传输会话</span>
+        <span className="af-tag af-mono">{sessionId}</span>
+      </div>
+      <div className="af-card-b">
+        {phaseText && (
+          <div style={{ fontSize: "var(--fs-14)", color: "var(--color-text-primary)" }}>
+            {phaseText}
+          </div>
+        )}
+
+        {state === "transferring" && (
+          <div>
+            <div
+              style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}
+            >
+              <span>
+                <b>{fmtSize(progress.bytes_sent)}</b> / {fmtSize(progress.total_bytes)}
+              </span>
+              <span className="af-num">
+                {mbps !== null ? `${mbps.toFixed(1)} Mbps` : "测速中…"}
+              </span>
+            </div>
+            <div style={barWrap}>
+              <div
+                style={{
+                  height: "100%",
+                  width: `${Math.min(100, Math.max(0, pct))}%`,
+                  background: "var(--color-action-primary)",
+                  transition: "width 400ms linear",
+                }}
+              />
+            </div>
+            <div style={{ marginTop: "10px" }}>
+              <span className="af-badge af-badge-solid">
+                {pathType ? (PATH_LABEL[pathType] ?? pathType) : "选路中"}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {state === "paused" && (
+          <div style={{ marginTop: "8px", fontSize: "var(--fs-13)" }}>
+            <b>等待对端上线 · 进度保留</b>
+            {lastReason && (
+              <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
+                原因：{lastReason}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(state === "completed" ||
+          state === "rejected" ||
+          state === "failed" ||
+          state === "expired") && (
+          <div style={{ marginTop: "8px", fontSize: "var(--fs-14)" }}>
+            {state === "completed" ? (
+              <b style={{ color: "var(--color-state-success)" }}>
+                传输完成 · 共 {fmtSize(progress.total_bytes)}
+              </b>
+            ) : (
+              <b style={{ color: "var(--color-state-danger)" }}>
+                {state === "rejected"
+                  ? "对端已拒绝"
+                  : state === "failed"
+                    ? "传输失败"
+                    : "会话已过期"}
+              </b>
+            )}
+            {state === "failed" && lastReason === "strict_mode_blocked" && (
+              <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
+                已按你的严格直连选择终止：无法建立直连（strict_mode_blocked）
+              </div>
+            )}
+            {state !== "completed" && lastReason && state !== "failed" && (
+              <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
+                原因：{lastReason}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(state === "awaiting_consent" || state === "transferring") && <DegradeNarrative />}
+
+        {resumeHint && (
+          <div className="af-annot" style={{ marginTop: "10px" }}>
+            {resumeHint}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
