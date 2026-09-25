@@ -163,7 +163,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/diag/checks` | 发起体检：`{profile:"quick"\|"standard"\|"deep", include_relay_baseline?:bool}`（`include_relay_baseline` 默认 `false`，用户显式开启，D17）→ `{check_id, est_bytes, est_seconds}`；深度档且蜂窝网络 → 服务端标记 `need_confirm:true`（FR-9.11/C10），客户端须二次确认后 WS 才会推 `diag.started` |
-| `GET` | `/diag/checks/{id}` | 查询体检结果快照：`{check_id, status, recommended_path, bottleneck, uplink_mbps, downlink_mbps, est_seconds, probe_bytes:{up,down,via_relay}}`（与 `diag.completed` 载荷同构） |
+| `GET` | `/diag/checks/{id}` | 查询体检结果快照：`{check_id, status, recommended_path, bottleneck, uplink_mbps, downlink_mbps, est_seconds, probe_bytes:{up,down,via_relay}, nat_type}`；`nat_type` ∈ `nat1\|nat2\|nat3\|nat4\|unknown`（MINOR 兼容增量——客户端须忽略未知响应字段，§0；来源 = U-M2-04 diag NAT 分类） |
 | `GET` | `/diag/policy` | 服务端下发体检默认档位与单设备中继流量配额（SRS §8.2）：`{default_profile, relay_quota_bytes, cellular_confirm_required}` |
 
 > 体检分层进度、单路径结果与失败归因走 WS `diag.*` 事件（§4），REST 只做发起与查询——与 SRS「WS 以事件推送为主」形态一致。
@@ -245,3 +245,5 @@
 
 ---
 *U-M0-02 产出；2026-09-24 契约出仓固化（ADR-0002）。修订走 campaign REVISION 模式（§0 变更流程）。*
+
+> 2026-09-25 U-M2-04（REVISION/MINOR）：§3.9 GET 快照载荷增 nat_type。

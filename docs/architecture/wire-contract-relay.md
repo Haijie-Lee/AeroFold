@@ -257,3 +257,5 @@ client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触
 - **filtering 维出清声明**：本部署单公网 IP，filtering 行为（地址/端口依赖过滤）无法从单 IP 出清判定——**U-M2-04 只吃 mapping 维 lite 口径**；filtering 维与双公网 IP 观测挂起（触发器 = U-M2-04 双端口不够定案）。
 - 限流：per-源 IP 令牌桶 `AEROFOLD_STUN_RATE`(10)/`AEROFOLD_STUN_BURST`(30)，超限静默丢并计数；金样向量 = `wire/vectors/stun_binding.json`（respond 两条的 response_hex 已 XOR 编码自证，消费侧逐条解码断言）。
 
+> [MODIFIED 2026-09-25] U-M2-04 CHANGE-PORT-lite 口径（RFC 5780 §7.2：CHANGE-REQUEST=0x0003，change-IP=0x04、change-port=0x02；唯一真源 = docs/plans/2026-09-25-u-m2-04-nat-classify-plan.md §3.1）：filtering 维由上方「单 IP 无法出清」修订为**可判 non_port_dependent vs port_dependent**（对主口发 CHANGE-PORT 请求：得兄弟口回包→non_port_dependent；同口回落/超时→不支持 discovery 或 port_dependent，判定序见 plan §3.1）——EIF/ADF 与 ADM/ADPM 全分型不可分**挂起维持**；mapping 维补：端口稳定 = 非端口依赖映射（EIM|ADM，跨地址不可分），端口变化 = ADPM。金样向量注册 = `wire/vectors/nat_discovery.json`（六键 schema 沿用 stun_binding.json + respond 条可选 `alt_response`；Go-only，Rust wire 不消费）。安全不变量注记：alt 回包仍**只回源地址**（仅经兄弟 socket 改变源端口，防反射放大不变）；per-源 IP 令牌桶限流先于解析，对 CHANGE-REQUEST 扩展报文同样生效、不豁免。
+

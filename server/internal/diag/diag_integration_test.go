@@ -216,5 +216,40 @@ func TestDiagSubmitQuota(t *testing.T) {
 	}
 }
 
+// TestDiagNATTypeProjection nat_type 读投影两向（U-M2-04 T5）：Submit 带
+// NATType=nat2 → Snapshot 读出 nat2；不带（仅计量字段的合法部分上报）→ 列保持
+// NULL 读 nil——COALESCE 不更新既有 NULL 的读面锚。
+func TestDiagNATTypeProjection(t *testing.T) {
+	svc, pool := newDiag(t)
+	ctx := context.Background()
+	deviceID, peerID := itDevice(t, pool), itDevice(t, pool)
+
+	// 带 NATType：nat_type 非结论列不参与 completed 谓词，单字段上报合法
+	withNAT := itStart(t, svc, deviceID, peerID)
+	if err := svc.Submit(ctx, deviceID, diag.SubmitInput{CheckID: withNAT, NATType: "nat2"}, itNow); err != nil {
+		t.Fatalf("Submit(nat2): %v", err)
+	}
+	sn, err := svc.Snapshot(ctx, withNAT, deviceID)
+	if err != nil {
+		t.Fatalf("Snapshot(nat2): %v", err)
+	}
+	if sn.NATType == nil || *sn.NATType != "nat2" {
+		t.Errorf("NATType = %v, want \"nat2\"", sn.NATType)
+	}
+
+	// 不带 NATType：快照读 nil
+	noNAT := itStart(t, svc, deviceID, peerID)
+	if err := svc.Submit(ctx, deviceID, diag.SubmitInput{CheckID: noNAT, ProbeBytesUp: i64(1)}, itNow); err != nil {
+		t.Fatalf("Submit(no nat): %v", err)
+	}
+	sn, err = svc.Snapshot(ctx, noNAT, deviceID)
+	if err != nil {
+		t.Fatalf("Snapshot(nil): %v", err)
+	}
+	if sn.NATType != nil {
+		t.Errorf("NATType = %v, want nil（未上报列保持 NULL）", sn.NATType)
+	}
+}
+
 // strPtrOf 取址助手（与 diag 包内测试助手同名异包，各自独立）。
 func strPtrOf(s string) *string { return &s }

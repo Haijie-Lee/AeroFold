@@ -116,11 +116,15 @@ func buildRelayOffer(logger *slog.Logger, stunPorts []string) *relayoffer.Servic
 	}
 }
 
-// startSTUN STUN 观测面装配（U-M2-03 T5 ①）：每口 net.ListenPacket + Serve
-// goroutine。单口失败 warn+跳过（观测面尽力而为，主面不退——plan §4-T5 逐字）；
-// 全口失败仅 warn 禁用。令牌桶全口共享单实例（per-源 IP 预算不随端口数翻倍，
-// 两口本就观测同一 NAT 出口映射；RateLimiter 内部有锁，并发安全）。返回打开的
-// conn 列表，关闭权在调用方（Serve 不代关——T4 契约，见 main 停机序）。
+// startSTUN STUN 观测面装配（U-M2-03 T5 ①；U-M2-04 T3 重构）：先全部
+// net.ListenPacket 收集 conns，再按口数分流启动 serve——恰 2 口交叉互指
+// ServeAlt（CHANGE-PORT 响应经兄弟口 socket 回源，filtering 维判据的数据面
+// 基础），口数≠2 退化 Serve（单口薄包装：CHANGE-PORT 同口回落 R1-B1；0 口
+// 不启动任何 serve）。单口失败 warn+跳过（观测面尽力而为，主面不退——plan
+// §4-T5 逐字）；全口失败仅 warn 禁用。令牌桶全口共享单实例（per-源 IP 预算
+// 不随端口数翻倍，两口本就观测同一 NAT 出口映射；RateLimiter 内部有锁，并发
+// 安全）。返回打开的 conn 列表，关闭权在调用方（Serve/ServeAlt 不代关——T4
+// 契约，见 main 停机序）。
 func startSTUN(logger *slog.Logger, stunPorts []string, stop <-chan struct{}) []net.PacketConn {
 	limiter := stunobs.NewRateLimiter(envInt("AEROFOLD_STUN_RATE", defaultStunRate),
 		envInt("AEROFOLD_STUN_BURST", defaultStunBurst), nil)
@@ -132,8 +136,21 @@ func startSTUN(logger *slog.Logger, stunPorts []string, stop <-chan struct{}) []
 			continue
 		}
 		conns = append(conns, conn)
-		go stunobs.Serve(conn, nil, limiter, stop)
 		logger.Info("stun observation listening", "port", p)
+	}
+	// 先集齐再启动 serve：ServeAlt 的备口实参须是已打开的兄弟口 socket——
+	// 逐口边开边起会让先起的那条循环在兄弟口尚未 listen 的窗口内把 viaAlt
+	// 响应落进 alt==nil 之前的同口回落分支，交叉互指语义即残缺
+	if len(conns) == 2 {
+		go stunobs.ServeAlt(conns[0], conns[1], stunobs.ProcessRequestDiscovery, limiter, stop)
+		go stunobs.ServeAlt(conns[1], conns[0], stunobs.ProcessRequestDiscovery, limiter, stop)
+	} else {
+		// 退化路径（口数≠2）：维持既有形态——CHANGE-PORT 在此形态下命中
+		// ServeAlt 的 alt==nil 同口回落分支（响应源端口=主口，探针据此判
+		// server_unsupported 而非超时误判 nat3——R1-B1）
+		for _, conn := range conns {
+			go stunobs.Serve(conn, nil, limiter, stop)
+		}
 	}
 	if len(conns) == 0 {
 		logger.Warn("stun observation disabled: no usable ports")

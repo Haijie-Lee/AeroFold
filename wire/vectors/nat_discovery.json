@@ -1,0 +1,53 @@
+[
+  {
+    "name": "change-port-ok",
+    "request_hex": "000100082112a442a1a2a3a4a5a6a7a8a9aaabad0003000400000002",
+    "src_ip": "192.0.2.10",
+    "src_port": 51000,
+    "expect": "respond",
+    "response_hex": "0101000c2112a442a1a2a3a4a5a6a7a8a9aaabad002000080001e62ae112a648",
+    "alt_response": true
+  },
+  {
+    "name": "change-ip-only",
+    "request_hex": "000100082112a442b1b2b3b4b5b6b7b8b9babbbc0003000400000004",
+    "src_ip": "192.0.2.11",
+    "src_port": 51001,
+    "expect": "drop",
+    "response_hex": null
+  },
+  {
+    "name": "change-both",
+    "request_hex": "000100082112a442c1c2c3c4c5c6c7c8c9cacbcc0003000400000006",
+    "src_ip": "192.0.2.12",
+    "src_port": 51002,
+    "expect": "drop",
+    "response_hex": null
+  },
+  {
+    "name": "change-zero-flags",
+    "request_hex": "000100082112a442d1d2d3d4d5d6d7d8d9dadbdc0003000400000000",
+    "src_ip": "192.0.2.13",
+    "src_port": 51003,
+    "expect": "respond",
+    "response_hex": "0101000c2112a442d1d2d3d4d5d6d7d8d9dadbdc002000080001e629e112a64f",
+    "alt_response": false
+  },
+  {
+    "name": "plain-binding-regression",
+    "request_hex": "000100002112a442a1a2a3a4a5a6a7a8a9aaabac",
+    "src_ip": "192.168.1.10",
+    "src_port": 54321,
+    "expect": "respond",
+    "response_hex": "0101000c2112a442a1a2a3a4a5a6a7a8a9aaabac002000080001f523e1baa548",
+    "alt_response": false
+  },
+  {
+    "name": "change-port-bad-attrlen",
+    "request_hex": "0001000c2112a442e1e2e3e4e5e6e7e8e9eaebed000300080000000200000000",
+    "src_ip": "198.51.100.7",
+    "src_port": 51004,
+    "expect": "drop",
+    "response_hex": null
+  }
+]

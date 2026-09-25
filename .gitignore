@@ -9,6 +9,7 @@ poc/**/target/
 .env
 tools/m2probe/m2probe.exe
 server/m2relay.exe
+server/stunprobe.exe
 # go 构建缓存重定向目录（C 盘满载后 GOCACHE/GOTMPDIR 改指仓库根，勿入 git）
 /.gotmp/
 /.gocache/

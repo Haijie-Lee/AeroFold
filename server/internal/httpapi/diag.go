@@ -104,7 +104,8 @@ type diagStartResponse struct {
 }
 
 // diagSnapshotResponse GET 快照响应（§4.2 逐字：mbps/结论可空指针 → JSON null，
-// in_progress 态常态呈现）。
+// in_progress 态常态呈现）；nat_type 末位补列（U-M2-04 T5，契约 §3.9 MINOR——
+// nil → JSON null，与 recommended_path 同形）。
 type diagSnapshotResponse struct {
 	CheckID         string             `json:"check_id"`
 	Status          string             `json:"status"`
@@ -114,6 +115,7 @@ type diagSnapshotResponse struct {
 	DownlinkMbps    *string            `json:"downlink_mbps"`
 	EstSeconds      int                `json:"est_seconds"`
 	ProbeBytes      diagProbeBytesResp `json:"probe_bytes"`
+	NATType         *string            `json:"nat_type"`
 }
 
 // diagPolicyResponse GET policy 响应（§4.2 逐字四键——含 A6 补的 relay_baseline_default）。
@@ -404,6 +406,7 @@ func getDiagCheckHandler(d diagDeps) http.HandlerFunc {
 				Down:     sn.ProbeBytesDown,
 				ViaRelay: sn.ProbeBytesViaRelay,
 			},
+			NATType: sn.NATType,
 		})
 	}
 }
