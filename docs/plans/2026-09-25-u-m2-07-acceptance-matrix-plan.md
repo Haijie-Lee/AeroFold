@@ -151,7 +151,7 @@ M2 六单元（WS 中继数据面/rendezvous/契约/nat classify/QUIC punch fast
 |---|---|---|
 | V1 | 工具面：wsprobe 双构建在场+ECS 版本含 -scenario+tools/m7 双脚本语法/空跑合法+matrix-design.md 轮次表逐字命令 | T0 |
 | V2 | 部署门：healthz 双断言+六容器 Up+wsprobe-linux ECS 在场+最终二进制纪律宣告+override 锁步检查留痕 | T1 |
-| V3 | 矩阵执行：8 轮全执行 raw 全留存+判分总表 8 行+观测 delta 断言（created ≥+3/leg_bytes>0/breaker_open=0）+限流节拍零违规 | T2 |
+| V3 | 矩阵执行：8 有效轮全执行 raw 按四形态留存+判分总表（≥8 行含红轮存档行）+**观测 delta 断言修正（T2 执行期裁定 B 修正版）**：loopback 4 轮 PASS+hairpin 控制面全判据（relay-offer/relay-usage/diag）+公网数据面可达性（m2probe echo 过公网 TLS）——created/leg_bytes/close_code/AC16 四断言 **SUSPENDED-U-M2-08**（/pair 双腿 attach 元素缺位：m2probe=测速端点不经 hub、wsprobe 不拨数据面，plan 期未实测 Caddyfile 路由与工具面 attach 能力）+限流节拍零违规 | T2 |
 | V4 | D20 裁决：**ADR-0009** 在场+依据数字+重审条件+relay-limits.md 指针+零代码 diff 断言 | T3 |
 | V5 | 收口盘点：挂起移交表 7 行三态+触发器+收口报告节+known-issues/TODO 盘点留痕 | T4 |
 | V6 | 证据与回归：六节+V 核销+G6 三重扫描 0 命中+回归四连（relay/crates diff 空+test 全绿+vet 零告警+gofmt 净）+CI 行回填 | T5 |
@@ -178,4 +178,4 @@ R1 合裁 ~24 项（A 17+B 17 去重）→R2 合裁 ~14 项→R3 合裁 12 项�
 
 ## §8 执行期勘误（预留）
 
-（收尾期勘误回写落点。同域登记表检查 plan 期裁定：known-issues/TODO 的 M2 域 open 项=T4 步骤 3 显式盘点对象；TODO「Idempotency-Key 三端点统补」与本单元无交集（零写端点）。**R1 阶段偏差登记**：①挂起收口第 7 项范围=brief 写「U-M2-02/03」而 plan 扩为「U-M2-02/03/05 其余挂起行」（扩域裁定——u05 挂起行也需收口盘点，R1-B16）；②loopback 4 轮构成定稿=selftest 1+A1_r1 2+FI_k1 1（与 **plan v1 决策 10 初稿**「各 2 轮」的偏差=吸收 selftest 轮，R1-B2/R2-A6 指向修正）。）
+（收尾期勘误回写落点。同域登记表检查 plan 期裁定：known-issues/TODO 的 M2 域 open 项=T4 步骤 3 显式盘点对象；TODO「Idempotency-Key 三端点统补」与本单元无交集（零写端点）。**T2 执行期勘误（hairpin-r1 红轮双根因，裁定=B 修正版）**：①R1-P1-1 假绿警示前提证伪——数据面 URL 由服务端 relay_urls 下发（AEROFOLD_PUBLIC_ORIGIN→AssembleURLs），-api 仅驱动控制面；hairpin 轮 -api 改 http://127.0.0.1:8080（ECS 内网控制面，Caddy 部署态无 /api/* 公网路由=U-M1-06 既定顺延），-api 钉扎语义修正为「控制面入口钉扎」；②created_total/leg_bytes/pair conn 判据唯一来源=/pair 双腿 attach（hub host-first），现成工具面无 attach 元素（m2probe=source/sink/echo 测速端点不经 hub；wsprobe 铸票不拨数据面）→四断言 SUSPENDED-U-M2-08；③公网轮重定义=本机 m2probe.exe echo 直连 sslip（真公网数据面可达性证据），wsprobe 控制面判据不过公网边界；④AC16 -post-path 挂起同源。**R1 阶段偏差登记**：①挂起收口第 7 项范围=brief 写「U-M2-02/03」而 plan 扩为「U-M2-02/03/05 其余挂起行」（扩域裁定——u05 挂起行也需收口盘点，R1-B16）；②loopback 4 轮构成定稿=selftest 1+A1_r1 2+FI_k1 1（与 **plan v1 决策 10 初稿**「各 2 轮」的偏差=吸收 selftest 轮，R1-B2/R2-A6 指向修正）。）
