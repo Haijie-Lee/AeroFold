@@ -128,7 +128,8 @@ impl PathController {
 
 // FPX —— 指纹交换帧（走既有 Noise-E2E 中继字节流头部；端间各发各收恰一帧）
 // 线格式 39B：magic "AFFP1"(5B) + u16BE payload_len(=32) + fp(32B)。
-// controller 在中继流先读对端 39B、再写本端 39B；FPX_DEADLINE 内未齐→RelayOnly("fpx")，punch 不启动。
+// 时序（R3-F1：禁先读后写——双端对称先读=互等死锁）：**先写本端 39B（小帧写入即缓冲不阻塞）、
+// 再读对端 39B**；FPX_DEADLINE 内未齐→RelayOnly("fpx")，punch 不启动。
 
 // freeze.rs —— 冻结晋升（走 QUIC 控制流 stream 1；数据流 stream 0 承载应用字节）
 pub const FREEZE: u8 = 0x01;  pub const FREEZE_ACK: u8 = 0x02;   // 线格式 9B：1B type + u64BE count（count=stream 0 应用字节自计数）
@@ -188,7 +189,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 步骤（TDD：先红后绿）：
 1. identity.rs 按 §契约矩阵实现（Identity::generate/pin_verifier/fingerprint）。
-2. conn.rs：`QuicConn` 包装 `quinn::Connection` 的单条双向流（open_bi 对 client / accept_bi 对 server 各一条，本单元约定流索引 0）→ 实现 AsyncRead+AsyncWrite+stats（计数域=该流应用字节）。工厂 `endpoint_from_socket(sock: std::net::UdpSocket, is_server: bool, expected_fp: [u8;32], identity: &Identity) -> Result<quinn::Endpoint, TransportError>`：TransportConfig 设 keep_alive(12s)/idle_timeout(30s)；服务端 ServerConfig::with_single_cert；客户端 rustls ClientConfig+pin_verifier+ALPN(aerofold/1)+server_name 用 "aerofold"（SNI 不参与验证）。
+2. conn.rs：`QuicConn` 包装 `quinn::Connection` 的单条双向流（open_bi 对 client / accept_bi 对 server 各一条，本单元约定流索引 0）→ 实现 AsyncRead+AsyncWrite+stats（计数域=该流应用字节）。工厂 `endpoint_from_socket(sock: std::net::UdpSocket, is_server: bool, expected_fp: [u8;32], identity: &Identity) -> Result<quinn::Endpoint, TransportError>`：TransportConfig 设 keep_alive(12s)/idle_timeout(30s)；服务端 ServerConfig::with_single_cert + **alpn_protocols 声明 ALPN（服务端同须声明，漏设=握手 NoApplicationProtocol，R3-F3）**；客户端 rustls ClientConfig+pin_verifier+ALPN(aerofold/1)+server_name 用 "aerofold"（SNI 不参与验证）。
 3. 具名测试（≥7）：identity_generate_fingerprint_len（fp 全 32B 非全零）、pin_verifier_accepts_match、pin_verifier_rejects_mismatch（负向）、quic_conn_echo_loopback（本机 Endpoint 对拨，1KiB 回显）、quic_conn_stats_counting（echo 后 bytes_in/out==1024）、quic_idle_config_set（TransportConfig 取值断言或构造不 panic）、handshake_rejects_wrong_fp（对端用不同 Identity 服务端→客户端握手 Err）。
 
 验证期望：`cargo test -p aerofold-transport-quic --lib 2>&1 | grep -c "test result: ok"` = 1（单 lib target 一行 ok）；`cargo test -p aerofold-transport-quic --lib -- --list 2>/dev/null | grep -c "identity::"` ≥ 3 且 `grep -c "conn::"` ≥ 4（具名测试按模块天然分布：identity 3 + conn 4）；`cargo test --workspace` 既有三 crate 用例零红。
@@ -220,8 +221,8 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 画像: 性质=新增; 难度=集成; 领域词=[探针工具, 独立 crate, JSONL 出口]
 
 步骤：
-1. tools/quicprobe/（独立 crate，不挂 workspace——照 tools/pairprobe/Cargo.toml 先例：`[workspace]` 空表守卫+钉版注释）。依赖与来源分工：quinn/rcgen/rustls/ring/tokio 版本**照抄根 Cargo.toml [workspace.dependencies] 解析后实际版本**；**quinn/rustls/ring 三件必须整行照抄（含 default-features=false 与 features 集），仅把 version 换成解析后精确值——禁只抄版本号**（独立 workspace 不跨 feature unification，defaults 会拉 aws-lc-rs 撞 R1 同款炸点，R2-F-R2A-1）；clap(derive)/serde_json(preserve_order)/anyhow **照抄 tools/pairprobe/Cargo.toml 的钉版**（此三件不在根表，R1-F15）；另加 `aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }`（path 依赖，版本天然同步）。
-2. 两个场景：`selftest`（单进程：内存 relay+本机 UDP 全链：FPX→race→QUIC→晋升→写读→杀 QUIC→回退，逐事件打印）；`pair`（双进程直注候选：`--role host|guest --sid S --peers ip:port[,…] --listen ip:port`——同 sid/tag 配对，跳过 FPX 直接 race+QUIC+写读 1MiB）。回退触发两旗标：`--kill-after Ns`（**计时起点=Promoted 事件**，R1-F10）与 `--kill-before-promote`（事件旗标：**落在 guest 侧（FREEZE 接收方）——在收到 FREEZE 帧前杀 QUIC conn**；host 恒为发起方不收 FREEZE，该旗标落 host 侧永不触发，R2-F-R2A-2）。出口=末行单行 JSON：`{"scenario":…,"promoted":true|false,"fallback":…,"bytes":N,"events":[…]}`。
+1. tools/quicprobe/（独立 crate，不挂 workspace——照 tools/pairprobe/Cargo.toml 先例：`[workspace]` 空表守卫+钉版注释）。依赖与来源分工：quinn/rcgen/rustls/ring/tokio 版本**照抄根 Cargo.toml [workspace.dependencies] 解析后实际版本**；**quinn/rcgen/rustls/ring 四件必须整行照抄（含 default-features=false 与 features 集，rcgen 根表 default-features=false+["ring","pem"] 照抄后无歧义；tokio 仅 version 照抄），仅把 version 换成解析后精确值——禁只抄版本号**（独立 workspace 不跨 feature unification，defaults 会拉 aws-lc-rs 撞 R1 同款炸点，R2-F-R2A-1）；clap(derive)/serde_json(preserve_order)/anyhow **照抄 tools/pairprobe/Cargo.toml 的钉版**（此三件不在根表，R1-F15）；另加 `aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }`（path 依赖，版本天然同步）。
+2. 两个场景：`selftest`（单进程：内存 relay+本机 UDP 全链：FPX→race→QUIC→晋升→写读→杀 QUIC→回退，逐事件打印）；`pair`（双进程直注候选：`--role host|guest --sid S --peers ip:port[,…] --listen ip:port`——同 sid/tag 配对，跳过 FPX 直接 race+QUIC+写读 1MiB；**pair 模式的晋升形态唯一定义（R3-F2）：QUIC stream 1 走与 PathController 相同的 FREEZE/ACK 冻结序（host 恒发起；无 relay 可关，跳过中继关闭步），ACK 完成即记 Promoted（JSON promoted=true）——--kill-after/--kill-before-promote 两旗标在 pair 模式同样可用**）。回退触发两旗标：`--kill-after Ns`（**计时起点=Promoted 事件**，R1-F10）与 `--kill-before-promote`（事件旗标：**落在 guest 侧（FREEZE 接收方）——在收到 FREEZE 帧前杀 QUIC conn**；host 恒为发起方不收 FREEZE，该旗标落 host 侧永不触发，R2-F-R2A-2）。出口=末行单行 JSON：`{"scenario":…,"promoted":true|false,"fallback":…,"bytes":N,"events":[…]}`。
 
 验证期望：`cargo run --manifest-path tools/quicprobe/Cargo.toml -- selftest`，exit 0 且末行 JSON 含 `"promoted":true` 与 `"fallback":true`（先晋升后回退两段都跑到）；`cargo build --manifest-path tools/quicprobe/Cargo.toml --release` exit 0；`cargo tree --manifest-path tools/quicprobe/Cargo.toml | grep -c aws-lc-rs || true` = 0（**tools 侧独立 workspace 不被 V1 根表断言覆盖，此处为独立负向锚，R2-F-R2A-1**）。
 
@@ -284,7 +285,9 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 （T0⑤ 同域登记表检查结果与收尾期勘误回写落点。）
 
-- 2026-09-25 R1 双声部预记（B4/B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
+> 标记图例（R3-B）：正文括注中 R1-Fn / R1-Bn / R2-F-R2A-n = 双声部审查第 n 轮 finding 编号（溯源注记用，定义见 .caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md）；与 §6 风险登记 Rn（本 plan 内编号）无关。
+
+- 2026-09-25 R1 双声部预记（R1-B4/R1-B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
 
 ---
 *审查总结：（工序 3/3.5/4 完成后回填：发现数/分类分布/收敛轮次/技能消费裁定数/未决项。）*
