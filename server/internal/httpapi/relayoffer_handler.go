@@ -151,6 +151,14 @@ func relayOfferHandler(d sessionDeps) http.HandlerFunc {
 			return
 		}
 		obs.CountRelayOffer("minted")
+		// rate_hint 策略填充（U-M2-06 T3 矩阵②逐字：Payload 之后、响应写出之前）。
+		// 入参 = ① EvaluatePair 透传的 (v.Left, v.Unlimited)——禁二次查账（R1-F3
+		// 同源）。三短路面全落「保持 Payload 字面 0」：Degraded（故障期不下发策略
+		// 建议，R2-B2）、RelayQuota 缺席（既有集成 fixture 防御面，R3-F1）、Hint
+		// 未注入（默认关装配）。
+		if !v.Degraded && d.RelayQuota != nil && d.RelayOffer.Hint != nil {
+			p.RateHint = d.RelayOffer.Hint(v.Left, v.Unlimited)
+		}
 		writeJSON(w, http.StatusOK, p)
 	}
 }

@@ -86,6 +86,12 @@ type Service struct {
 	TTL  time.Duration    // 票有效期（默认 3600s，env AEROFOLD_RELAY_TICKET_TTL_S）
 	URLs URLs             // relay_urls/stun_servers 唯一来源（AssembleURLs 产出）
 	Now  func() time.Time // nil → time.Now（测试注 fake clock；调用点兜底，stunobs RateLimiter 同判例）
+	// Hint rate_hint 策略可选项（U-M2-06 T3）：nil → 恒 0（Payload 字面 0 不变，
+	// 既有测试零回归）。非 nil 由装配点 buildRelayOffer 注入 RateHint 闭包；唯一
+	// 调用点=handler GET relay-offer 矩阵②（Payload 后、响应前，入参=EvaluatePair
+	// 透传余量——Payload 本体不知配额，mint 纯 mint，歧义最小化）。WS 推送面不
+	// 消费（推送载荷恒 0，R1-F12 盲区挂 U-M2-08）。
+	Hint func(pairLeft int64, unlimited bool) int
 }
 
 // Configured 报告票 key 是否已配置（Key 非空）；调用方据此决定不挂
@@ -150,7 +156,7 @@ func (s *Service) Payload(sessionID, role string) (OfferPayload, error) {
 		RelayURLs:   relayURLs,
 		STUNServers: stun,
 		ExpiresAt:   expiresAt,
-		RateHint:    0, // 恒 0（U-M2-06 填充）
+		RateHint:    0, // 字面 0=填充点锚（U-M2-06 T3：handler ② 以 Service.Hint 透传更新；nil/默认关恒 0——金样自洽）
 	}, nil
 }
 

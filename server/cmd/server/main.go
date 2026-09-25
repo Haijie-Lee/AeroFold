@@ -117,11 +117,20 @@ func buildRelayOffer(logger *slog.Logger, stunPorts []string) *relayoffer.Servic
 			"value", ttlS, "default", defaultTicketTTL)
 		ttlS = defaultTicketTTL
 	}
-	return &relayoffer.Service{
+	svc := &relayoffer.Service{
 		Key:  []byte(key),
 		TTL:  time.Duration(ttlS) * time.Second,
 		URLs: relayoffer.AssembleURLs(os.Getenv("AEROFOLD_PUBLIC_ORIGIN"), stunPorts),
 	}
+	// [U-M2-06 T3] rate_hint 策略注入：env AEROFOLD_RELAY_HINT_MAX_MBPS 默认
+	// 0=关（RateHint 策略表 MaxMbps<=0 → 恒 0，与金样 rate_hint:0 自洽）。启动期
+	// 读值经闭包封存（env 进程生命周期不变）；恒注入——off 语义在策略表收口（与
+	// RelayQuota 恒装配 R2-B5 同口径），handler 侧 nil 检查仅防御面。
+	maxMbps := envInt("AEROFOLD_RELAY_HINT_MAX_MBPS", 0)
+	svc.Hint = func(pairLeft int64, unlimited bool) int {
+		return relayoffer.RateHint(pairLeft, unlimited, relayoffer.HintConfig{MaxMbps: maxMbps})
+	}
+	return svc
 }
 
 // startSTUN STUN 观测面装配（U-M2-03 T5 ①；U-M2-04 T3 重构）：先全部
