@@ -230,7 +230,7 @@ func Evaluate(v Verdict, err error) Verdict               // 包级纯函数可�
 ### T0 — 迁移+契约修订+单页
 
 画像: 性质=配置; 难度=机械; 领域词=[goose 迁移, 契约修订, 架构单页, D20 占位]
-技能消费: 无
+技能消费: verification-before-completion
 
 步骤：1. migrations/0005_relay_usage.sql（矩阵 DDL 逐字）。**警示（fresh-F1 实证）**：迁移文件任何 `--` 注释行不得含 "+goose" 注解前缀 token——goose v3.28（go.mod 钉死）sqlparser 对含该前缀的注释行做注解 EqualFold 精确匹配，未支持注解（如 Down 声明）=errInvalidAnnotation=store.Migrate 全链炸且 T0 的 grep/ls 验证抓不到（T1 连库才炸）；既有 0001-0004 仅裸 Up 注解先例。+确认 migrations.go embed 通配已覆盖。2. contract-v1.md QUOTA_EXCEEDED 扩行+两端点行+追踪表；wire-contract-relay.md C.12 措辞+金样 note+覆盖面注记（注记含 U-M2-08 字样）；session_offer.json note 行更新（含 U-M2-08 字样）。3. docs/architecture/relay-limits.md 单页（≤80 行：双闸图/覆盖面含 WS 盲区/env 表/D20 占位/挂起表照 §0）。4. server 侧 env AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS 读取位（cmd/server/main.go **包级 var** `relayAcceptProbeSeconds = envInt(...)`——包级免 declared-and-not-used 编译错，R2-A11；恒默认 5+D20 触发器注释；无消费点）。
 
@@ -241,7 +241,7 @@ func Evaluate(v Verdict, err error) Verdict               // 包级纯函数可�
 画像: 性质=新增; 难度=集成; 领域词=[PG 账本, 幂等键, 月窗, REST 端点, fail-open]
 技能消费: [test-driven-development, systematic-debugging（断言分诊）]
 
-步骤（TDD）：1. relayquota 包（Service/Record/Remaining/Evaluate/EvaluatePair 照矩阵——EvaluatePair 归 T1 创建（quota_evaluate_fail_open 即测其 fail-open 收口，fresh-F2）；Record 用 BEGIN+事件表 INSERT ON CONFLICT+`INSERT ... ON CONFLICT (device_id,month) DO UPDATE SET bytes_used = bytes_used + EXCLUDED.bytes, updated_at = now()`+RowsAffected 判定）。2. httpapi 两端点（校验链照矩阵含 reporter 角色绑定；sessionDeps 加 RelayQuota *relayquota.Service）+cmd/server/main.go 唯一装配点（AEROFOLD_RELAY_DEVICE_QUOTA_BYTES→envInt→int64 转换→NewService+值打包，R1-F1/R3-F5）。3. diag.Service 加可选字段 RelayQuota *relayquota.Service（nil→跳过并账），main.go diag 装配处注入与 sessionDeps 同一实例（R2-A2 接线钉死）。Submit 成功路径（事务提交后）同步 Record，Record err→warn 不失败 Submit（少算=安全向）（C10 并账；诊断账与月账独立判定并存——Submit 既有 24h 配额判定不动）。**来源钉死（R1-F2）**：sessionID=Submit 事务内读 adopted_by_session 列值（0004 已有列；SubmitInput 无 SessionID 字段，禁传空串——空串让 PK=("","diag") 全局碰撞）；NULL→跳过 Record（探针未被会话收养即无会话键）；仅 in.ProbeBytesViaRelay != nil && *in.ProbeBytesViaRelay > 0 才 Record（nil/0 不占幂等键——0 字节先占键会让后续真实上报被幂等吸收，C10 并账系统性归零陷阱）；同会话多 check 首报钉键=少算方向（安全向）。4. 具名测试（集成，真库；placement=quota_record_idempotent_replay/quota_month_window_reset/quota_evaluate_fail_open→relayquota 包，quota_remaining_unlimited_when_zero（GET 200 断言需 httpapi fixture）与 usage_endpoint_*→httpapi 包，diag_submit_feeds_device_ledger→diag 包 integration 文件（fresh-F3））：quota_record_idempotent_replay（同键重放 recorded=false 且账不增）/quota_month_window_reset（注钟跨月账重置旧月留存）/quota_remaining_unlimited_when_zero（quota=0→unlimited；GET 200 断言 quota_bytes=0/used 直出/unlimited:true——字段形状防反推取数，R3-F3）/usage_endpoint_party_only（非当事方 404）/usage_endpoint_rejects_bad_reporter（guest2→400）/usage_endpoint_reporter_must_match_role（guest 身份报 host→400 角色不匹配，R1-B4）/usage_endpoint_bytes_must_be_positive（0/-1→400）/diag_submit_feeds_device_ledger（Submit 后月账含 probe bytes）/quota_evaluate_fail_open（PG 错误注入→Allowed=true+Degraded=true；注入手段=Service 指向已关闭 pool（连接失效态），禁 DROP TABLE——真库共享面，fresh-F7）。
+步骤（TDD）：1. relayquota 包（Service/Record/Remaining/Evaluate/EvaluatePair 照矩阵——EvaluatePair 归 T1 创建（quota_evaluate_fail_open 即测其 fail-open 收口，fresh-F2）；Record 用 BEGIN+事件表 INSERT ON CONFLICT+`INSERT ... ON CONFLICT (device_id,month) DO UPDATE SET bytes_used = bytes_used + EXCLUDED.bytes, updated_at = now()`+RowsAffected 判定）。2. httpapi 两端点（校验链照矩阵含 reporter 角色绑定；sessionDeps 加 RelayQuota *relayquota.Service）+cmd/server/main.go 唯一装配点（AEROFOLD_RELAY_DEVICE_QUOTA_BYTES→envInt→int64 转换→NewService+值打包，R1-F1/R3-F5）。3. diag.Service 加可选字段 RelayQuota *relayquota.Service（nil→跳过并账），main.go diag 装配处注入与 sessionDeps 同一实例（R2-A2 接线钉死）。Submit 成功路径（事务提交后）同步 Record，Record err→warn 不失败 Submit（少算=安全向）（C10 并账；诊断账与月账独立判定并存——Submit 既有 24h 配额判定不动）。**来源钉死（R1-F2）**：sessionID=Submit 事务内读 adopted_by_session 列值（0004 已有列；SubmitInput 无 SessionID 字段，禁传空串——空串让 PK=("","diag") 全局碰撞）；NULL→跳过 Record（探针未被会话收养即无会话键）；仅 in.ProbeBytesViaRelay != nil && *in.ProbeBytesViaRelay > 0 才 Record（nil/0 不占幂等键——0 字节先占键会让后续真实上报被幂等吸收，C10 并账系统性归零陷阱）；同会话多 check 首报钉键=少算方向（安全向）。**测试种子（litmus-C1）**：现库该列无生产写入方恒 NULL——集成测试 fixture 先 `UPDATE link_checks SET adopted_by_session=<种子会话 id>` 再 Submit（Submit 事务首个 SELECT 需扩读该列，*string 承接）；禁越界让 Submit 写该列（写入方属后续单元）。4. 具名测试（集成，真库；placement=quota_record_idempotent_replay/quota_month_window_reset/quota_evaluate_fail_open→relayquota 包，quota_remaining_unlimited_when_zero（GET 200 断言需 httpapi fixture）与 usage_endpoint_*→httpapi 包，diag_submit_feeds_device_ledger→diag 包 integration 文件（fresh-F3））：quota_record_idempotent_replay（同键重放 recorded=false 且账不增）/quota_month_window_reset（注钟跨月账重置旧月留存）/quota_remaining_unlimited_when_zero（quota=0→unlimited；GET 200 断言 quota_bytes=0/used 直出/unlimited:true——字段形状防反推取数，R3-F3）/usage_endpoint_party_only（非当事方 404）/usage_endpoint_rejects_bad_reporter（guest2→400）/usage_endpoint_reporter_must_match_role（guest 身份报 host→400 角色不匹配，R1-B4）/usage_endpoint_bytes_must_be_positive（0/-1→400）/diag_submit_feeds_device_ledger（Submit 后月账含 probe bytes）/quota_evaluate_fail_open（PG 错误注入→Allowed=true+Degraded=true；注入手段=Service 指向已关闭 pool（连接失效态），禁 DROP TABLE——真库共享面，fresh-F7）。
 
 验证期望：`go test -tags integration -race -count=1 ./internal/relayquota/... ./internal/httpapi/... ./internal/diag/...` 全绿——**具名测试=集成 tag（//go:build integration），本地无 tag 跑不到，必须带 -tags integration；且本地无 DATABASE_URL→skip≠证据（§3 连库说明，R2-A10）**（R1-B6 实证 diag_integration_test.go 首行先例）；具名在场=全名锚定（R1-F11/B14：禁既有 TestQuotaExceeded 凑数）：`go test -tags integration -list "Test" ./internal/relayquota/... ./internal/httpapi/... ./internal/diag/... | grep -cE "^Test(QuotaRecordIdempotentReplay|QuotaMonthWindowReset|QuotaRemainingUnlimitedWhenZero|UsageEndpointPartyOnly|UsageEndpointRejectsBadReporter|UsageEndpointReporterMustMatchRole|UsageEndpointBytesMustBePositive|DiagSubmitFeedsDeviceLedger|QuotaEvaluateFailOpen)$"` =9。
 
@@ -250,7 +250,7 @@ func Evaluate(v Verdict, err error) Verdict               // 包级纯函数可�
 画像: 性质=新增; 难度=集成; 领域词=[门槛谓词, 429, QUOTA_EXCEEDED, 拒绝前置, 组合层]
 技能消费: [test-driven-development, systematic-debugging]
 
-步骤（TDD）：1. relayoffer_handler.go 组合层门槛（矩阵逐字；StateAllowed/Configured 之后、Payload 之前 429 早退；EvaluatePair 唯一入口禁散写双方 min；fail-open Degraded 放行）。**②点 hint 更新归 T3**（届时 Service.Hint 才创建），T2 不动 payload.RateHint（R2-A5 任务切分正交）。quota_gate_* 五测试落**新建** server/internal/httpapi/quota_gate_integration_test.go（//go:build integration 文件头；fail_open 需真库错误注入，R2-A3/B3）——既有 relayoffer_handler_test.go/relayoffer_integration_test.go **字节级不动**（R3-F7/B2：禁追加）。2. obs.CountRelayQuotaRejection（label 闭集 {"quota","degraded"}+懒注册）。3. 具名测试：quota_gate_blocks_over_quota_party（一方超额→GET 429 QUOTA_EXCEEDED+details 含 left）/quota_gate_rejects_both_when_one_over（仅 host 超额→guest 侧 GET 也 429——**双方任一超额即拒，语义钉死：会话是共享成本**）/quota_gate_fail_open_on_db_error（错误注入→200+degraded 计数；注入手段同 T1=已关闭 pool，fresh-F7）/quota_gate_default_off_never_blocks（quota=0 任意账→恒 200）/quota_gate_state_checks_unchanged（pending/terminal 仍 409 先行——门槛叠加不破坏既有校验序）。
+步骤（TDD）：1. relayoffer_handler.go 组合层门槛（矩阵逐字；StateAllowed/Configured 之后、Payload 之前 429 早退；EvaluatePair 唯一入口禁散写双方 min；fail-open Degraded 放行）。**②点 hint 更新归 T3**（届时 Service.Hint 才创建），T2 不动 payload.RateHint（R2-A5 任务切分正交）。quota_gate_* 五测试落**新建** server/internal/httpapi/quota_gate_integration_test.go（//go:build integration 文件头；fail_open 需真库错误注入，R2-A3/B3）——既有 relayoffer_handler_test.go/relayoffer_integration_test.go **字节级不动**（R3-F7/B2：禁追加）。**fixture 注入（litmus-C2）**：RelayQuota 注入用**新增**构造器变体（落新建 quota_gate 文件或 sessions_integration_test.go——后者不在字节级不动名单可改）；**禁改 newSessFixtureRelay 既有签名**（其调用点全在不动名单文件内，改签名=波及不动名单）。2. obs.CountRelayQuotaRejection（label 闭集 {"quota","degraded"}+懒注册）。3. 具名测试：quota_gate_blocks_over_quota_party（一方超额→GET 429 QUOTA_EXCEEDED+details 含 left）/quota_gate_rejects_both_when_one_over（仅 host 超额→guest 侧 GET 也 429——**双方任一超额即拒，语义钉死：会话是共享成本**）/quota_gate_fail_open_on_db_error（错误注入→200+degraded 计数；注入手段同 T1=已关闭 pool，fresh-F7）/quota_gate_default_off_never_blocks（quota=0 任意账→恒 200）/quota_gate_state_checks_unchanged（pending/terminal 仍 409 先行——门槛叠加不破坏既有校验序）。
 
 验证期望：`go test -tags integration -list "Test" ./internal/httpapi/... | grep -cE "^Test(QuotaGateBlocksOverQuotaParty|QuotaGateRejectsBothWhenOneOver|QuotaGateFailOpenOnDbError|QuotaGateDefaultOffNeverBlocks|QuotaGateStateChecksUnchanged)$"` =5（全名锚定+集成 tag，照 T1 口径，R2-A3/B3）；`go test -tags integration -race -count=1 ./internal/httpapi/...` 全绿（skip≠证据，见 §3）；`grep -c "QUOTA_EXCEEDED" server/internal/httpapi/relayoffer_handler.go` ≥1（字面值形态，diag.go 先例——B 转A 实证）；既有 relayoffer_handler_test.go+relayoffer_integration_test.go 全绿零删改（R2-A12 实名）。
 
@@ -268,18 +268,18 @@ func Evaluate(v Verdict, err error) Verdict               // 包级纯函数可�
 画像: 性质=新增; 难度=判断; 领域词=[滑动窗聚合, 滞回, 503 熔断, 哑管不破, env 钉扎]
 技能消费: [test-driven-development, systematic-debugging（振荡类竞态 ≥3 次失败升级）]
 
-步骤（TDD）：1. main.go app 加 breaker（矩阵逐字；环形秒桶+**promMetrics.LegBytes 方法体内**同步累加（cmd/m2relay/main.go；hub.go 调用点属零触碰区禁改——否则踩 T4 自设 diff 空 断言返工，R2-A7）+handlePair 升级前判定插入 ticket key 检查之后）。2. 503+Retry-After 头+CountPairRejected("breaker_open")+breakerGauge（promMetrics 私有 registry——矩阵 R1-F6，禁 obs 包）。3. env 三件（默认 off；坏值 warn+default）。4. 具名测试（main_test.go 先例形态/或拆 breaker_test.go 同包）：breaker_off_by_default（env 缺→任意流量不 503）/breaker_opens_over_threshold（合成推流越阈→503+Retry-After 头在+计数+gauge=1）/breaker_hysteresis_no_flap（超阈开→降流至 open×0.5 以下持续 WINDOW_S→恢复；开窗期内即使瞬时低速率不恢复——恢复口径=矩阵唯一口径，禁自造 close 阈，R1-F5/B3）/breaker_min_open_time（降流即刻仍 open 直至 minOpen）/breaker_env_invalid_falls_back（坏值→off+warn）/breaker_shaper_untouched（熔断开期间既有腿 CREDIT 授予序列不变——shaper 测试套件回归锚）。5. 振荡类测试 ≥3 次修复失败→升级上报（禁死磕）。
+步骤（TDD）：1. main.go app 加 breaker（矩阵逐字；环形秒桶+**promMetrics.LegBytes 方法体内**同步累加（cmd/m2relay/main.go；hub.go 调用点属零触碰区禁改——否则踩 T4 自设 diff 空 断言返工，R2-A7）+handlePair 升级前判定插入 ticket key 检查之后）。2. 503+Retry-After 头+CountPairRejected("breaker_open")+breakerGauge（promMetrics 私有 registry——矩阵 R1-F6，禁 obs 包）。3. env 三件（默认 off；坏值 warn+default）。**测试时间轴（litmus-C3）**：具名测试经 env 调小 M2RELAY_BREAKER_WINDOW_S/MIN_OPEN_S（如 1/1）压缩时间轴，禁长真 sleep（-count=1 下慢且抖、白耗升级额度）；桶时间源=time.Now，禁新增注入钟面（矩阵无此契约）。4. 具名测试（main_test.go 先例形态/或拆 breaker_test.go 同包）：breaker_off_by_default（env 缺→任意流量不 503）/breaker_opens_over_threshold（合成推流越阈→503+Retry-After 头在+计数+gauge=1）/breaker_hysteresis_no_flap（超阈开→降流至 open×0.5 以下持续 WINDOW_S→恢复；开窗期内即使瞬时低速率不恢复——恢复口径=矩阵唯一口径，禁自造 close 阈，R1-F5/B3）/breaker_min_open_time（降流即刻仍 open 直至 minOpen）/breaker_env_invalid_falls_back（坏值→off+warn）/breaker_shaper_untouched（熔断开期间既有腿 CREDIT 授予序列不变——shaper 测试套件回归锚）。5. 振荡类测试 ≥3 次修复失败→升级上报（禁死磕）。
 
 验证期望：`go test -list "Test" ./cmd/m2relay/... | grep -cE "^Test(BreakerOffByDefault|BreakerOpensOverThreshold|BreakerHysteresisNoFlap|BreakerMinOpenTime|BreakerEnvInvalidFallsBack|BreakerShaperUntouched)$"` =6（全名锚定，fresh-F4）；`go test -race -count=1 ./cmd/m2relay/...` 全绿；hub_test 23+shaper_test 8 零红零删改（`git diff --stat main -- server/internal/relay/` =空）。
 
 ### T5 — 集成核验+证据
 
 画像: 性质=文档; 难度=集成; 领域词=[真库集成, 观测核销, gate 证据, 负向断言]
-技能消费: code-review（可选双轴走查）
+技能消费: [verification-before-completion, code-review（备选双轴走查）]
 
-步骤：1. 端到端集成测试补齐（httpapi integration（//go:build integration 文件头）：上报→账→门槛 429→fail-open 全链，真库）。2. `go test -race -count=1 ./...` 全绿+`go test -tags integration -race -count=1 ./...` 全绿+`go vet ./...` 零告警。3. 写 .campaign/evidence/m2/u06-limits-metering.md（六节照 U-M2-05 惯例：交付面/验证矩阵实录/V 核销/G4/差异与待办（挂起表全量+WS 盲区残余口径明示+Scope Change 登记）/结论提请 gate）。4. 收尾核验：`git diff --stat main -- crates/ tools/quicprobe` =空（Rust 零改动）；`git diff --stat main -- server/internal/relay/` =空（数据面零回归）；CI workflow_dispatch 取证（编排者执行，证据回填 run id）。
+步骤：1. 端到端集成测试补齐：**新建具名** quota_e2e_report_then_gate（httpapi integration（//go:build integration 文件头）：POST relay-usage 上报至超额→GET relay-offer 429→GET relay-usage used/left 反映，真库全链——litmus-C4 根钉，防「复用 T1/T2 已覆盖=零操作过闸」读法）。2. `go test -race -count=1 ./...` 全绿+`go test -tags integration -race -count=1 ./...` 全绿+`go vet ./...` 零告警。3. 写 .campaign/evidence/m2/u06-limits-metering.md（六节照 U-M2-05 惯例：交付面/验证矩阵实录/V 核销/G4/差异与待办（挂起表全量+WS 盲区残余口径明示+Scope Change 登记）/结论提请 gate）。4. 收尾核验：`git diff --stat main -- crates/ tools/quicprobe` =空（Rust 零改动）；`git diff --stat main -- server/internal/relay/` =空（数据面零回归）；CI workflow_dispatch 取证（编排者执行，证据回填 run id）。
 
-验证期望（逐条列举，fresh-F5）：①`go test -race -count=1 ./...` 全绿（cwd=server/）②`go test -tags integration -race -count=1 ./...` 全绿且非 skip（§3 双 env）③`go vet ./...` 零告警④`git diff --stat main -- crates/ tools/quicprobe` =空 且 `git diff --stat main -- server/internal/relay/` =空；`test -f .campaign/evidence/m2/u06-limits-metering.md`；证据含 V1-V6 核销表与挂起登记节。
+验证期望（逐条列举，fresh-F5）：①`go test -race -count=1 ./...` 全绿（cwd=server/）②`go test -tags integration -race -count=1 ./...` 全绿且非 skip（§3 双 env）③`go vet ./...` 零告警④`go test -tags integration -list "Test" ./internal/httpapi/... | grep -c "TestQuotaE2EReportThenGate"` =1（litmus-C4 全链具名锚）⑥`git diff --stat main -- crates/ tools/quicprobe` =空 且 `git diff --stat main -- server/internal/relay/` =空；`test -f .campaign/evidence/m2/u06-limits-metering.md`；证据含 V1-V6 核销表与挂起登记节。
 
 ## §5 验收判据 V1-V6
 
@@ -303,13 +303,22 @@ func Evaluate(v Verdict, err error) Verdict               // 包级纯函数可�
 | R5 | 月账行膨胀（device×月） | 长期 | 微（PG 常规量级） | 可逆 | PK 谓词查询 O(1)；不建 GC（挂计费需求） |
 | R6 | quinn 侧 hint 消费分歧 | 客户端实现 | 行为分歧 | 可逆 | rate_hint 非绑定语义四钉（C.12）+0=无建议；U-M2-08 Rust 消费时按注记实现 |
 
-## 技能消费裁定
+## 技能消费裁定（litmus 彩排回写，工序 4）
 
-（占位——litmus 彩排后回写预绑定。）
+| 任务 | 预绑定 | 理由（挂风险形状） |
+|---|---|---|
+| T0 | verification-before-completion | goose 注解炸弹（fresh-F1）爆炸点在 T1 连库，本任务 grep 验证面天然弱+假绿锚有前科（R2-A4）——收尾逐条实证、确认计数非恒真是唯一防线 |
+| T1 | test-driven-development + systematic-debugging（断言分诊） | 幂等键 ON CONFLICT+RowsAffected 双保险=TDD 红绿典型面；跨月注钟/fail-open 注入/adopted_by_session 种子断言密集，红灯需假设驱动分诊 |
+| T2 | test-driven-development + systematic-debugging | 429 早退插序+nil 缺省陷阱（R3-F1）：blocks_over_quota_party 先红再绿；红灯区分门槛 bug vs fixture 注入缺口（C2 形状）靠分诊 |
+| T3 | test-driven-development | 纯函数策略表（clamp 边界/整除/恒 0 面）=表驱动红绿最典型形状；机械难度无 debugging 面 |
+| T4 | test-driven-development + systematic-debugging（振荡类竞态 ≥3 次失败升级） | 滑窗+滞回+minOpen 并发面（-race）、时间轴压缩（C3）、hub.go 禁区自设 diff 断言——竞态红灯需分诊+升级纪律防死磕 |
+| T5 | verification-before-completion + code-review（备选双轴走查） | 假绿汇总层：skip≠证据、双 env、diff 空负向断言、证据六节完整性——收尾验证纪律最强匹配；code-review 做 V1-V6 对表走查 |
+
+- 全任务不绑 superpowers:writing-plans（plan 已终稿，执行者无 plan 写作面）；不绑 resolving-merge-conflicts（单元分支基线固定，rebase/merge 属编排者收尾职责，执行期冲突升级编排者而非执行者自裁）。
 
 ## §8 执行期勘误（预留）
 
 （本节=同域登记表检查结果与收尾期勘误回写落点（检查 plan 期已裁定，无 T0 步骤——R2-B6 悬空指针清理）。同域登记表=docs/known-issues.md 与 docs/TODO.md 的 open 项，域=限速/配额/计量/中继面。**plan 期裁定（R1-B9）**：TODO 2026-09-22「Idempotency-Key 三端点统补」不命中 relay-usage——通知型幂等端点（POST 幂等吸收 200）非 Idempotency-Key 机制域；触发器照旧。**stage1 偏差登记（R2-A9，Global Constraints「偏差记 §8」条款）**：①diag policy 投影 stage1 写「扩键 MINOR」→本单元钉零改动（device 级余量走 GET relay-usage 不进 policy），扩键挂 U-M2-08；②accept 推送面闸 stage1 写「accept 推送跳过」→维持跳过+挂 U-M2-08（理由见 §0 挂起行）。）
 
 ---
-*审查总结：（工序 3/3.5/4 完成后回填。）*
+*审查总结（工序 3/3.5/4 完成）：R1 合裁 28 项（A13+B19 去重）→R2 16 项→R3 9 项→fresh 闸口 7 项→litmus 4 项必修+技能映射回写，累计 64 项发现全落修（10 行审计总线=.caliber/review-logs/2026-09-25-u-m2-06-limits-metering-plan.md）。版本链：v1（1fcf51d）→v2 R1 合裁（d8d45ca）→v3 R2 合裁（81345af）→v4 R3 合裁+编排者复核收敛（7cd3db2）→v5 fresh 闸口 PASS（4466cef）→v6 litmus READY。*
