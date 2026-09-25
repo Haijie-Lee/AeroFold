@@ -14,6 +14,7 @@ mod connect;
 mod jwt;
 mod pipe;
 mod reattach;
+mod report;
 
 #[cfg(test)]
 mod fake_relay;
@@ -25,6 +26,8 @@ use aerofold_transport::{ConnectOpts, Transport, TransportConn, TransportError};
 pub use conn::RelayConn;
 pub use connect::Params;
 pub use reattach::{reattach, Decision};
+// C-B 上报钩子契约面（HTTP 实现在 aerofold-report::ReportClient，path 依赖本 crate）
+pub use report::{ReportAck, ReportError, UsageReporter};
 
 /// relay transport 实现（`Transport` port 的 WS/noise adapter；QUIC 为 U-M2-05 同契约另 adapter）。
 pub struct RelayTransport;

@@ -27,3 +27,7 @@ base64 = "0.23.1"
 quinn = { version = "0.11", default-features = false, features = ["rustls", "ring", "runtime-tokio", "log"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 ring SHA-256，根表须有条目（0.17=当前生态主流线，解析后回填实测）
+# U-M2-08 T4 追加：serde_json 首次进运行时依赖族（aerofold-report 控制面 HTTP 客户端的
+# JSON 序列化/解析，plan C-C「workspace 钉版」明示）。版本对齐既有 dev-deps 钉版
+# （aerofold-wire / aerofold-transport-relay dev-dependencies 同为 1.0.151，2026-09-23 cargo search 实测）。
+serde_json = "1.0.151"

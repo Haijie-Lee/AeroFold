@@ -21,6 +21,7 @@ use aerofold_wire::{decode_credit, CREDIT_FRAME_LEN, CloseCode};
 
 use crate::conn::{self, Shared};
 use crate::jwt::{self, Role};
+use crate::report::UsageReporter;
 
 /// Noise_XX 契约（§3.9/C.9 唯一真源）：25519 + ChaChaPoly + SHA256。
 pub(crate) const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
@@ -34,7 +35,9 @@ pub(crate) fn make_prologue(sid: &str) -> Vec<u8> {
 }
 
 /// 连接参数（出厂默认 = 契约值；测试经字段覆盖缩短时窗）。
-#[derive(Debug, Clone, Copy)]
+/// C-B：`usage_reporter` 为 dyn trait 字段（非 Copy 非 Debug）——derive 移除 Copy/Debug
+/// 保留 Clone；按值复制/格式化点已按编译器指路处置为 clone()/借用（T4 实证）。
+#[derive(Clone)]
 pub struct Params {
     /// TCP 拨号超时。
     pub dial_timeout: Duration,
@@ -48,6 +51,11 @@ pub struct Params {
     pub watchdog_idle: Duration,
     /// 看门狗巡检周期。
     pub watchdog_tick: Duration,
+    /// relay-usage 收尾上报钩子（C-B/C-A）：None = 不上报。同步 trait（dyn 兼容），
+    /// HTTP 实现面 = aerofold-report::ReportClient；收尾调用点 = conn.rs poll_shutdown
+    /// （close 交换终结后 sent 终值已定——「会话字节确定后」时点）。装配台账：本单元
+    /// 仅 relaypair host 腿装配（T3 面），guest 腿/生产客户端装配 = T3/T9 消费。
+    pub usage_reporter: Option<Arc<dyn UsageReporter>>,
 }
 
 impl Default for Params {
@@ -58,6 +66,7 @@ impl Default for Params {
             credit_wait: Duration::from_secs(10),
             watchdog_idle: Duration::from_secs(45),
             watchdog_tick: Duration::from_secs(1),
+            usage_reporter: None,
         }
     }
 }
@@ -135,7 +144,16 @@ pub(crate) async fn connect_relay(
     let prologue = make_prologue(&ticket.sid);
     let noise_state = e2e_handshake(&mut ws, ticket.role, &prologue, params, &shared).await?;
 
-    let conn = conn::spawn_tasks(ws, Arc::new(Mutex::new(noise_state)), shared, *params);
+    // 收尾上报实参自 ticket 解出（sid/role 单源）；spawn_tasks 持sid+role 到 conn，
+    // 由 poll_shutdown 在会话字节确定后上报（conn.rs 注释）。
+    let conn = conn::spawn_tasks(
+        ws,
+        Arc::new(Mutex::new(noise_state)),
+        shared,
+        params.clone(),
+        ticket.sid,
+        ticket.role,
+    );
     Ok(conn)
 }
 
