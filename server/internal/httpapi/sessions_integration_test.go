@@ -40,6 +40,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
@@ -70,8 +71,17 @@ func newSessFixture(t *testing.T) *sessFixture { return newSessFixtureRelay(t, n
 // newSessFixtureRelay 同上栈但注入 relayoffer.Service（U-M2-03 T2 集成测试专用；
 // relay nil = 既有行为：不挂 relay-offer 路由、accept 推送静默跳过）。非 nil 时
 // accept 后当事方各多收一帧 connect.session_offer（插入点 = pair.accepted 后）——
-// 消费既有帧序的用例一律不得改走本构造器。
+// 消费既有帧序的用例一律不得改走本构造器。既有签名不动（U-M2-06 litmus-C2），
+// 装配体下沉 newSessFixtureStack 与配额注入变体共用。
 func newSessFixtureRelay(t *testing.T, relay *relayoffer.Service) *sessFixture {
+	return newSessFixtureStack(t, relay, 0)
+}
+
+// newSessFixtureStack 全栈装配原点（U-M2-06 T1 litmus-C2 拆出）：quotaBytes 由
+// 配额注入变体（relayusage_integration_test newSessFixtureQuota）直传，既有两
+// 构造器传 0——恒装配语义（R2-B5：quota=0 也装配，off=Remaining 内 unlimited，
+// 与 main.go 生产装配同源）。
+func newSessFixtureStack(t *testing.T, relay *relayoffer.Service, quotaBytes int64) *sessFixture {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
 	redisAddr := os.Getenv("REDIS_ADDR")
@@ -114,6 +124,9 @@ func newSessFixtureRelay(t *testing.T, relay *relayoffer.Service) *sessFixture {
 	candStore := candidates.New()
 	// filesSvc 单实例双注入（Files 与 Tus.Files 同源——tus 落库全程经 files 扩展方法）
 	filesSvc := &files.Service{DB: pool}
+	// quotaSvc 恒装配（U-M2-06 litmus-C2/R2-B5：quotaBytes=0 也装配，与生产同语义
+	// ——off 只关判定不关记账），RelayQuota 路由挂载与 usage 用例注入同一实例
+	quotaSvc := relayquota.NewService(pool, quotaBytes)
 	fx := &sessFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc, base: base,
 		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1), cands: candStore, relay: relay}
 	mux, err := NewRouter(Config{
@@ -123,6 +136,7 @@ func newSessFixtureRelay(t *testing.T, relay *relayoffer.Service) *sessFixture {
 		Sessions: &session.Service{DB: pool}, Files: filesSvc,
 		Candidates: candStore,
 		RelayOffer: relay,
+		RelayQuota: quotaSvc,
 		Diag:       diag.NewService(pool), Tus: tus.NewService(pool, filesSvc),
 		Redis: rdb, Presence: &presence.Service{Redis: rdb, DB: pool}, Hub: hub, Clock: fc,
 	})
