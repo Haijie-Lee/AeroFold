@@ -1,6 +1,6 @@
 # P2P 直连路径（QUIC 打洞 fast-path）——域真相单页
 
-> 唯一真源 = docs/plans/2026-09-25-u-m2-05-quic-punch-plan.md §契约矩阵（本页为执行版浓缩，冲突以 plan 为准）。[MODIFIED 2026-09-25 T3：standby 语义+事件 reason 清单+PUNCH 宽限]
+> 唯一真源 = docs/plans/2026-09-25-u-m2-05-quic-punch-plan.md §契约矩阵（本页为执行版浓缩，冲突以 plan 为准）。[MODIFIED 2026-09-26 U-M2-08 T5：常量表增 path_score 择优评分]
 
 ## 目标
 
@@ -29,6 +29,7 @@
 | FREEZE_ACK_TIMEOUT | 2s | 弃晋升阈值（防半死对端挂死） |
 | QUIC_KEEP_ALIVE | 12s | FR-8.17 双阈值模式落点；12s=stage1 借鉴值（SRS 探测周期为 15s，此处非其数值，gate-F1） |
 | QUIC_IDLE_TIMEOUT | 30s | FR-8.17 判死阈值（SRS 30s 判死窗口逐字） |
+| path_score | `score = throughput_mbps × (1 − if relay { relay_penalty } else { 0 }) × (200 / (200 + rtt_ms))` | relay_penalty=0.35（SRS :576 锚，常量单点=score.rs `RELAY_PENALTY`）；rtt 因子半衰 200ms（200ms→0.5，单调递减有界）。实码 `crates/aerofold-transport-quic/src/score.rs::path_score`；controller 决策点经决策日志留痕消费（`decision_log()`），实时采样面挂阶段3 [ADDED 2026-09-26 U-M2-08] |
 
 ## 线格式（端间 E2E 字节，不经服务端；全部大端 BE）
 

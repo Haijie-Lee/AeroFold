@@ -77,6 +77,40 @@ pub enum PathEvent {
     RelayOnly(&'static str),
 }
 
+/// 决策点选中的承载路径（C-E 留痕面；与六态解耦——只关心换路去向/回落去向）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// QUIC 直连（晋升去向）。
+    Quic,
+    /// 中继（回退去向/初始承载）。
+    Relay,
+}
+
+/// 决策日志条目（C-E 留痕态）：promote/fallback 决策点处被选路径的 score 基准。
+/// throughput/rtt 采样面属阶段3（U-M2-07 三网矩阵，p2p-direct-path.md 挂起表）——
+/// 本单元决策点无采样输入，槽位与 score 记 None；口径先行钉扎，采样接入后 score
+/// 经 [`decision_score`] 落 [`crate::score::path_score`] 实时值。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecisionScore {
+    /// 决策选中的路径（Quic=晋升去向；Relay=回退去向）。
+    pub path: PathKind,
+    /// 路径吞吐采样（Mbps；None=本决策点无采样）。
+    pub throughput_mbps: Option<f64>,
+    /// 路径 rtt 采样（ms；None=本决策点无采样）。
+    pub rtt_ms: Option<f64>,
+    /// path_score(throughput, rtt, is_relay)——双采样齐备时产出。
+    pub score: Option<f64>,
+}
+
+/// 决策点 score 计算（C-E 留痕态消费点）：双采样齐备才产出——禁以缺省值虚构输入
+/// （失真分数比无分数更有害），单/双缺采样记 None。
+fn decision_score(path: PathKind, throughput_mbps: Option<f64>, rtt_ms: Option<f64>) -> Option<f64> {
+    match (throughput_mbps, rtt_ms) {
+        (Some(t), Some(r)) => Some(crate::score::path_score(t, r, path == PathKind::Relay)),
+        _ => None,
+    }
+}
+
 /// controller 启动参数（契约矩阵逐字字段集；litmus P16：无 bind 字段=生产钉死 0.0.0.0:0，
 /// 测试/探针经 testutil 注册表预注入）。不 derive Debug：sid 属 G4 口径敏感值。
 pub struct PathControllerOpts {
@@ -184,6 +218,9 @@ struct Shared {
     fpx_done: AtomicBool,
     /// relay_dead 事件一次性护栏（应用侧持续轮询不重复发事件）。
     relay_dead_reported: AtomicBool,
+    /// 决策日志（C-E 留痕态）：promote/fallback 决策点的 score 基准逐条留痕。
+    /// 条数有界：晋升恰一次、回退受幂等护栏约束至多一次，无需封顶。
+    decision_log: Mutex<Vec<DecisionScore>>,
 }
 
 impl Shared {
@@ -213,6 +250,7 @@ impl Shared {
             events,
             fpx_done: AtomicBool::new(fpx_done),
             relay_dead_reported: AtomicBool::new(false),
+            decision_log: Mutex::new(Vec::new()),
         }
     }
 
@@ -223,6 +261,20 @@ impl Shared {
         }
         let total = self.bytes_in.fetch_add(added, Ordering::Relaxed) + added;
         self.in_tx.send_replace(total);
+    }
+
+    /// 决策点留痕（C-E 消费态=留痕/Ruling 记台账）：实文判定点为确定性状态机切换
+    /// （握手成→冻结晋升 / QUIC 死→回退），无双路径 score 直接可比场景——切换触发
+    /// 条件不变，score 作为比较基准写入决策日志；采样面属阶段3（U-M2-07 三网矩阵），
+    /// 本单元 inputs=None。调用点均在 inner 临界区外，此处独立短临界区。
+    fn record_decision(&self, path: PathKind, throughput_mbps: Option<f64>, rtt_ms: Option<f64>) {
+        let entry = DecisionScore {
+            path,
+            throughput_mbps,
+            rtt_ms,
+            score: decision_score(path, throughput_mbps, rtt_ms),
+        };
+        self.decision_log.lock().expect("decision log poisoned").push(entry);
     }
 }
 
@@ -333,6 +385,11 @@ impl PathController {
         } else {
             0
         }
+    }
+
+    /// 决策日志只读快照（C-E 留痕观测面：测试/诊断消费；阶段3 采样接入后含实时 score）。
+    pub fn decision_log(&self) -> Vec<DecisionScore> {
+        self.shared.decision_log.lock().expect("decision log poisoned").clone()
     }
 }
 
@@ -738,6 +795,8 @@ fn promote_swap(sh: &Shared, qconn: QuicConn) {
     for w in wakers {
         w.wake();
     }
+    // C-E 留痕：晋升决策点记 QUIC 条目——先入账后 emit，事件观察者见 Promoted 时日志必已落地
+    sh.record_decision(PathKind::Quic, None, None);
 }
 
 /// 回退：active 换回中继句柄（standby 取用）；中继已死/已弃→Gone（应用报错、调用方
@@ -761,6 +820,8 @@ fn force_fallback(sh: &Shared, reason: &'static str) {
     for w in wakers {
         w.wake();
     }
+    // C-E 留痕：回退决策点记 Relay 条目（幂等护栏后=仅真实回退入账）——先入账后 emit
+    sh.record_decision(PathKind::Relay, None, None);
     sh.emit(PathEvent::FellBack(reason));
 }
 
@@ -1451,5 +1512,70 @@ mod tests {
             grand_total += qb.len() + tail.len();
         }
         assert_eq!(grand_total, 3 * 8192, "三轮总字节恰等（无重无失）");
+    }
+
+    // ---------- T5 择优评分消费（C-E 留痕态）具名测试 ----------
+
+    /// T5 具名测试 1：decision_score 双采样齐备必经 path_score（on-path/relay 两态）；
+    /// 采样缺失（任一 None）→ None——禁以缺省值虚构输入。两态差=relay 罚分（引常量）。
+    #[test]
+    fn controller_decision_score_wiring_calls_path_score() {
+        let on = crate::score::path_score(5.54, 50.0, false);
+        assert_eq!(
+            decision_score(PathKind::Quic, Some(5.54), Some(50.0)),
+            Some(on),
+            "双采样必须产出 path_score 实值（on-path）"
+        );
+        let relay = crate::score::path_score(5.54, 50.0, true);
+        assert_eq!(
+            decision_score(PathKind::Relay, Some(5.54), Some(50.0)),
+            Some(relay),
+            "双采样必须产出 path_score 实值（relay）"
+        );
+        assert!((on / relay - 1.0 / (1.0 - crate::score::RELAY_PENALTY)).abs() < 1e-9);
+        assert_eq!(decision_score(PathKind::Quic, Some(5.54), None), None);
+        assert_eq!(decision_score(PathKind::Quic, None, Some(50.0)), None);
+        assert_eq!(decision_score(PathKind::Relay, None, None), None);
+    }
+
+    /// T5 具名测试 2：晋升/回退决策点各留痕恰一条（顺序与路径归属正确；本单元无采样
+    /// 面→inputs/score=None，切换触发条件不变——阶段3 采样接入后有实值）。
+    #[tokio::test]
+    async fn controller_decision_log_records_promote_and_fallback() {
+        // FullThenKill+tail_len=0：manual 读走 QUIC 段后杀 conn 触发回退，尾部无读
+        let (mut host, mut rx, manual_task) = start_against_manual(
+            "t5-decision-log-host",
+            Windows::fast(),
+            ManualMode::FullThenKill { quic_len: 4096 },
+            0,
+        ).await;
+        let ev1 = next_event(&mut rx, "confirmed").await;
+        assert!(matches!(ev1, PathEvent::PunchConfirmed(_)));
+        assert!(host.decision_log().is_empty(), "晋升前决策日志必须为空");
+        let ev2 = next_event(&mut rx, "promoted").await;
+        assert!(matches!(ev2, PathEvent::Promoted));
+        assert_eq!(
+            host.decision_log(),
+            vec![DecisionScore {
+                path: PathKind::Quic,
+                throughput_mbps: None,
+                rtt_ms: None,
+                score: None,
+            }],
+            "晋升决策点必须留痕 QUIC 条目"
+        );
+        host.write_all(&pattern(4096, 31)).await.expect("quic write");
+        let ev3 = next_event(&mut rx, "fallback").await;
+        assert_eq!(ev3, PathEvent::FellBack("quic_dead"));
+        assert_eq!(
+            host.decision_log(),
+            vec![
+                DecisionScore { path: PathKind::Quic, throughput_mbps: None, rtt_ms: None, score: None },
+                DecisionScore { path: PathKind::Relay, throughput_mbps: None, rtt_ms: None, score: None },
+            ],
+            "回退决策点必须留痕 Relay 条目（晋升在前）"
+        );
+        // manual 收尾（已无尾读，仅回收任务证实无悬挂）
+        timeout(GUARD, manual_task).await.expect("manual guard").expect("manual task");
     }
 }
