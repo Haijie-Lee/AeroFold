@@ -26,7 +26,12 @@ const contentStyle: React.CSSProperties = {
   color: "var(--color-text-primary)",
 };
 
-const btnRow: React.CSSProperties = { display: "flex", gap: "12px", marginTop: "22px", justifyContent: "flex-end" };
+const btnRow: React.CSSProperties = {
+  display: "flex",
+  gap: "12px",
+  marginTop: "22px",
+  justifyContent: "flex-end",
+};
 
 export default function AwaitingConsentDialog() {
   const state = useSessionStore((s) => s.state);
@@ -36,7 +41,9 @@ export default function AwaitingConsentDialog() {
 
   const open = state === "awaiting_consent" && awaiting !== null;
   const etaSec =
-    awaiting && awaiting.measured_mbps > 0 ? (totalBytes * 8) / (awaiting.measured_mbps * 1_000_000) : 0;
+    awaiting && awaiting.measured_mbps > 0
+      ? (totalBytes * 8) / (awaiting.measured_mbps * 1_000_000)
+      : 0;
 
   const decide = (decision: ConsentDecision) => {
     if (sessionId) void postConsent(sessionId, decision);
@@ -62,7 +69,8 @@ export default function AwaitingConsentDialog() {
                 <b className="af-num">{awaiting.measured_mbps.toFixed(1)} Mbps</b>（低于直连下限）
               </div>
               <div>
-                预计耗时：约 <b className="af-num">{etaSec.toFixed(1)} 秒</b>（{fmtBytes(totalBytes)} @ {awaiting.measured_mbps.toFixed(1)} Mbps）
+                预计耗时：约 <b className="af-num">{etaSec.toFixed(1)} 秒</b>（
+                {fmtBytes(totalBytes)} @ {awaiting.measured_mbps.toFixed(1)} Mbps）
               </div>
               <div style={{ color: "var(--color-state-danger)" }}>
                 注意：中继兜底将占用服务端带宽，速率受中继节点限制。

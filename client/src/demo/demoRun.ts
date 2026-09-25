@@ -52,7 +52,9 @@ async function waitState(states: string[], timeoutMs = 30000): Promise<void> {
     if (states.includes(useSessionStore.getState().state)) return;
     await sleep(200);
   }
-  throw new Error(`等待 state [${states.join("|")}] 超时（当前 ${useSessionStore.getState().state}）`);
+  throw new Error(
+    `等待 state [${states.join("|")}] 超时（当前 ${useSessionStore.getState().state}）`,
+  );
 }
 
 /* 剧本 A（?demo=1）happy：上线→drop 2 文件→填密钥→发送→runScenario happy→completed */

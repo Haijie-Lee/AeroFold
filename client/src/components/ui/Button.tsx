@@ -8,9 +8,15 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: Size;
 }
 
-export default function Button({ variant = "default", size = "md", className = "", ...rest }: ButtonProps) {
+export default function Button({
+  variant = "default",
+  size = "md",
+  className = "",
+  ...rest
+}: ButtonProps) {
   const base = "af-btn";
-  const byVariant = variant === "primary" ? "af-btn-primary" : variant === "ghost" ? "af-btn-ghost" : "";
+  const byVariant =
+    variant === "primary" ? "af-btn-primary" : variant === "ghost" ? "af-btn-ghost" : "";
   const bySize = size === "sm" ? "af-btn-sm" : "";
   return <button className={`${base} ${byVariant} ${bySize} ${className}`.trim()} {...rest} />;
 }

@@ -58,7 +58,10 @@ export function disconnectWS(): void {
 
 export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> {
   // 幂等：StrictMode 双挂载 / 重连竞态下不重复建连
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+  if (
+    socket &&
+    (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+  ) {
     return;
   }
   disposed = false;

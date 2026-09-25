@@ -156,7 +156,9 @@ export function SendScreen() {
   return (
     <section>
       <div className="af-page-title">发送文件</div>
-      <div className="af-page-desc">拖入文件 → 输入接收端密钥 → 对端在线才能发送。单次最多 9 个文件。</div>
+      <div className="af-page-desc">
+        拖入文件 → 输入接收端密钥 → 对端在线才能发送。单次最多 9 个文件。
+      </div>
 
       <div className="af-g13">
         <div>
@@ -165,7 +167,12 @@ export function SendScreen() {
               <span className="af-card-t">文件清单</span>
               <span className="af-tag">{files.length} / 9 个</span>
               <div className="af-card-h-right">
-                <Button variant="ghost" size="sm" onClick={clearFiles} disabled={files.length === 0}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={clearFiles}
+                  disabled={files.length === 0}
+                >
                   全部清空
                 </Button>
               </div>
@@ -191,9 +198,17 @@ export function SendScreen() {
               >
                 <div className="af-dz-icon"></div>
                 <div className="af-dropzone-big">将文件拖拽到此处，或点击选择</div>
-                <div className="af-dropzone-small">支持多选 · 单次最多 9 个文件 · 单文件最大 100 GB</div>
+                <div className="af-dropzone-small">
+                  支持多选 · 单次最多 9 个文件 · 单文件最大 100 GB
+                </div>
               </div>
-              <input ref={fileInputRef} type="file" multiple style={{ display: "none" }} onChange={onPick} />
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                style={{ display: "none" }}
+                onChange={onPick}
+              />
               {rejectMsg && (
                 <div
                   data-demo="reject-reason"
@@ -226,7 +241,10 @@ export function SendScreen() {
                       {files.map((f) => (
                         <tr key={f.id}>
                           <td>
-                            <div className="af-hatch" style={{ width: "20px", height: "24px", borderRadius: "2px" }}></div>
+                            <div
+                              className="af-hatch"
+                              style={{ width: "20px", height: "24px", borderRadius: "2px" }}
+                            ></div>
                           </td>
                           <td>
                             <b>{f.rel_path}</b>
@@ -236,7 +254,12 @@ export function SendScreen() {
                             <span className="af-tag">{typeTag(f.rel_path)}</span>
                           </td>
                           <td>
-                            <Button variant="ghost" size="sm" aria-label={`移除 ${f.rel_path}`} onClick={() => removeFile(f.id)}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`移除 ${f.rel_path}`}
+                              onClick={() => removeFile(f.id)}
+                            >
                               ×
                             </Button>
                           </td>
@@ -256,7 +279,10 @@ export function SendScreen() {
                 }}
               >
                 <span>
-                  共 <b style={{ color: "var(--color-text-primary)" }}>{files.length} 个文件 · {fmtSize(totalSize)}</b>
+                  共{" "}
+                  <b style={{ color: "var(--color-text-primary)" }}>
+                    {files.length} 个文件 · {fmtSize(totalSize)}
+                  </b>
                 </span>
                 <span>重名策略：自动重命名</span>
               </div>
@@ -306,7 +332,10 @@ export function SendScreen() {
                   background: "var(--color-bg-surface)",
                 }}
               >
-                <div className="af-hatch" style={{ width: "38px", height: "38px", borderRadius: "50%" }}></div>
+                <div
+                  className="af-hatch"
+                  style={{ width: "38px", height: "38px", borderRadius: "50%" }}
+                ></div>
                 <div style={{ flex: 1 }}>
                   <div style={{ color: "var(--color-text-primary)", fontWeight: 700 }}>
                     MockReceiver <span className="af-tag">windows</span>
@@ -314,7 +343,11 @@ export function SendScreen() {
                   </div>
                   <div
                     className="af-mono"
-                    style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)", marginTop: "4px" }}
+                    style={{
+                      fontSize: "var(--fs-11)",
+                      color: "var(--color-text-secondary)",
+                      marginTop: "4px",
+                    }}
                   >
                     dev-receiver-01 · 发送前置检查决定可发性
                   </div>
@@ -343,7 +376,9 @@ export function SendScreen() {
                   >
                     备选状态 · 接收端离线时
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap" }}>
+                  <div
+                    style={{ display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap" }}
+                  >
                     <span className="af-badge" id="send-offline-reason">
                       <StatusDot state="offline" />
                       离线：接收端不在线，发送已锁定；对端上线后自动解锁
@@ -357,7 +392,11 @@ export function SendScreen() {
                         alignItems: "center",
                       }}
                     >
-                      <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} />
+                      <input
+                        type="checkbox"
+                        checked={remind}
+                        onChange={(e) => setRemind(e.target.checked)}
+                      />
                       上线后自动提醒我
                     </label>
                   </div>
@@ -415,14 +454,19 @@ export function SendScreen() {
                   未体检（可选）
                 </b>
               </div>
-              <div className="af-annot">未体检时发送后自动探测路径（约 3 s）；30 分钟内的体检结果直接作为选路先验。</div>
+              <div className="af-annot">
+                未体检时发送后自动探测路径（约 3 s）；30 分钟内的体检结果直接作为选路先验。
+              </div>
             </div>
           </div>
           <div className="af-card">
             <div className="af-card-h">
               <span className="af-card-t">断点续传提示</span>
             </div>
-            <div className="af-card-b" style={{ fontSize: "var(--fs-13)", color: "var(--color-text-primary)" }}>
+            <div
+              className="af-card-b"
+              style={{ fontSize: "var(--fs-13)", color: "var(--color-text-primary)" }}
+            >
               对端掉线时会话自动转为<b>等待上线</b>，进度不丢失；重新上线后自动续传或手动继续。
             </div>
           </div>

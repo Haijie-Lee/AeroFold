@@ -43,7 +43,11 @@ export async function ensureDevice(): Promise<DeviceIdentity> {
   const res = await fetch("/api/v1/devices/register", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ public_key: bytesToB64(rawPub), platform: "windows", name: "AeroFold-UI" }),
+    body: JSON.stringify({
+      public_key: bytesToB64(rawPub),
+      platform: "windows",
+      name: "AeroFold-UI",
+    }),
   });
   if (!res.ok) throw new Error(`register failed: HTTP ${res.status}`);
   const reg = (await res.json()) as { device_id: string; server_nonce: string; token: string };
@@ -58,7 +62,11 @@ export async function ensureDevice(): Promise<DeviceIdentity> {
   return identity;
 }
 
-export async function apiFetch(path: string, init?: RequestInit, retried = false): Promise<Response> {
+export async function apiFetch(
+  path: string,
+  init?: RequestInit,
+  retried = false,
+): Promise<Response> {
   const dev = await ensureDevice();
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${dev.token}`);

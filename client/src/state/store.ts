@@ -5,8 +5,16 @@ import { create } from "zustand";
 export type EndId = "sender" | "receiver" | "cloud";
 
 export type ViewId =
-  | "send" | "transfer" | "checkup" | "send-history" | "send-settings"
-  | "standby" | "inbox" | "browser" | "recv-history" | "recv-settings"
+  | "send"
+  | "transfer"
+  | "checkup"
+  | "send-history"
+  | "send-settings"
+  | "standby"
+  | "inbox"
+  | "browser"
+  | "recv-history"
+  | "recv-settings"
   | "cloud-dashboard";
 
 const END_DEFAULT_VIEW: Record<EndId, ViewId> = {

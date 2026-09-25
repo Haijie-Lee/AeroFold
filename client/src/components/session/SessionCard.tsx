@@ -58,12 +58,16 @@ export default function SessionCard() {
       </div>
       <div className="af-card-b">
         {phaseText && (
-          <div style={{ fontSize: "var(--fs-14)", color: "var(--color-text-primary)" }}>{phaseText}</div>
+          <div style={{ fontSize: "var(--fs-14)", color: "var(--color-text-primary)" }}>
+            {phaseText}
+          </div>
         )}
 
         {state === "transferring" && (
           <div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}>
+            <div
+              style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}
+            >
               <span>
                 <b>{fmtSize(progress.bytes_sent)}</b> / {fmtSize(progress.total_bytes)}
               </span>
@@ -82,7 +86,9 @@ export default function SessionCard() {
               />
             </div>
             <div style={{ marginTop: "10px" }}>
-              <span className="af-badge af-badge-solid">{pathType ? PATH_LABEL[pathType] ?? pathType : "选路中"}</span>
+              <span className="af-badge af-badge-solid">
+                {pathType ? (PATH_LABEL[pathType] ?? pathType) : "选路中"}
+              </span>
             </div>
           </div>
         )}
@@ -91,18 +97,29 @@ export default function SessionCard() {
           <div style={{ marginTop: "8px", fontSize: "var(--fs-13)" }}>
             <b>等待对端上线 · 进度保留</b>
             {lastReason && (
-              <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>原因：{lastReason}</div>
+              <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
+                原因：{lastReason}
+              </div>
             )}
           </div>
         )}
 
-        {(state === "completed" || state === "rejected" || state === "failed" || state === "expired") && (
+        {(state === "completed" ||
+          state === "rejected" ||
+          state === "failed" ||
+          state === "expired") && (
           <div style={{ marginTop: "8px", fontSize: "var(--fs-14)" }}>
             {state === "completed" ? (
-              <b style={{ color: "var(--color-state-success)" }}>传输完成 · 共 {fmtSize(progress.total_bytes)}</b>
+              <b style={{ color: "var(--color-state-success)" }}>
+                传输完成 · 共 {fmtSize(progress.total_bytes)}
+              </b>
             ) : (
               <b style={{ color: "var(--color-state-danger)" }}>
-                {state === "rejected" ? "对端已拒绝" : state === "failed" ? "传输失败" : "会话已过期"}
+                {state === "rejected"
+                  ? "对端已拒绝"
+                  : state === "failed"
+                    ? "传输失败"
+                    : "会话已过期"}
               </b>
             )}
             {state === "failed" && lastReason === "strict_mode_blocked" && (
@@ -111,7 +128,9 @@ export default function SessionCard() {
               </div>
             )}
             {state !== "completed" && lastReason && state !== "failed" && (
-              <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>原因：{lastReason}</div>
+              <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
+                原因：{lastReason}
+              </div>
             )}
           </div>
         )}

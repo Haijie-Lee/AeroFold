@@ -11,5 +11,5 @@ if (demo) import("./demo/demoRun").then((m) => m.run(demo));
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
-  </StrictMode>
+  </StrictMode>,
 );
