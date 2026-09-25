@@ -6,3 +6,5 @@
 | 2026-09-22 | connecting 态会话无超时桶（Sweep 仅 pending/transferring/paused 三桶，滞留 connecting 会话候选缓存不 Drop，≤48 条/会话；来源 U-M1-04 plan §13 Minor-①） | M2 会话超时表层设计（SRS 裁决归属）时 | open |
 | 2026-09-22 | Idempotency-Key 机制三端点统补（契约 :81 强制 /pair、/sessions/{id}/candidates、/diag/checks；前序 pair/candidates 均未实现，单独补 diag 是伪一致性——U-M1-05 plan §11 A5） | M2 客户端联调或契约 REVISION 轮 | open |
 | 2026-09-23 | 用户提供 RAM AccessKey（已录 .env，gitignored；来源 U-M1-06 部署协作 + 终审评估 #8）禁用/轮换确认——部署已完成且 Key 曾出现于会话记录，建议用户在阿里云控制台禁用并换新【2026-09-23 关闭】用户裁定：工程环境，不轮换 | — | closed |
+| 2026-09-25 | ECS 安全组 3478/3479/udp 放行（用户侧操作）——连续四单元依赖其降级口径（U-M2-04/05/06/07），U-M2-07 收口报告已升格为里程碑级残余：真 NAT punch 补证+公网 STUN classify 补证被阻塞 | 用户在场时（U-M2-08 前置催办） | open |
+| 2026-09-25 | diag checks 契约补 peer_device_id 必填（POST /diag/checks 实测 400 VALIDATION_FAILED 无该字段即拒——contract-v1.md §3.9 请求体未载，来源 U-M2-07 T2 hairpin-r3 实测） | 契约 REVISION 轮或 U-M2-08 联调前 | open |

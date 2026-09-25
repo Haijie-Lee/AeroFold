@@ -47,12 +47,14 @@
 
 D20 探针时长实测裁决（5s vs 30s）挂起（触发器 = 中继通道可用性恢复，KI-018；测量程序已钉 U-M1-07 plan v3.1）。本单元交付 = 配置位 `AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS` + 分支点，不重建测量程序；实测恢复时经该值接入 accept 探针分支。
 
+> [MODIFIED 2026-09-25] U-M2-07 T3：D20 已定案——维持 5s（`AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS` 默认 5，零配置 diff）；裁决/依据/重审条件见 `docs/adr/ADR-0009-d20-relay-probe-duration.md`（挂起项表勾销由 U-M2-07 T4 收口盘点统一处理）。
+
 ## 挂起项（带触发器）
 
 | 项 | 触发器 |
 |---|---|
-| D20 探针时长实测裁决（5s vs 30s） | 中继通道可用性恢复（KI-018 触发；测量程序已钉 U-M1-07 plan v3.1） |
-| rx 8MiB/s 中继限速裁决 | 同上（shaper 默认参数本单元不动） |
+| D20 探针时长实测裁决（5s vs 30s） | 中继通道可用性恢复（KI-018 触发；测量程序已钉 U-M1-07 plan v3.1）——**【2026-09-25 勾销→ADR-0009：维持 5s】** |
+| rx 8MiB/s 中继限速裁决 | 同上（shaper 默认参数本单元不动）——**【2026-09-25 U-M2-07 终裁：维持（三网实测 4.19Mbps≪67Mbps）】** |
 | 客户端 relay-usage 上报发送侧（Rust） | U-M2-08 真链路集成（Scope Change 已裁定） |
 | **WS 自动推送面（connect.session_offer）的配额闸** | 本单元执行点=server REST GET relay-offer（429）+m2relay /pair 升级前 breaker；WS 推送面（server httpapi pushSessionOffers，有 DB 可查账）的配额闸挂 U-M2-08——闸面设计随客户端上报闭环一并裁定（单侧闸=半覆盖语义，R2-A9）；本单元证据诚实登记此残余口径 |
 | **WS 自动推送面的 rate_hint**（推送载荷恒 0 无策略面，R1-F12） | 同上——hint 仅 REST GET 策略面生效；推送面闸随 U-M2-08 闸面重评一并（理由同配额行 R2-A9） |

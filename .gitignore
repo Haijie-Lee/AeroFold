@@ -15,3 +15,7 @@ server/stunprobe.exe
 /.gocache/
 # tools 下独立 crate 的 Rust 构建产物（U-M2-05 T0：quicprobe 等，不挂根 workspace）
 tools/*/target/
+# U-M2-07 T0 构建产物（wsprobe 双构建 + m2probe linux 交叉件；沿既有 exe 先例禁误 add）
+server/wsprobe-linux
+server/wsprobe.exe
+tools/m2probe/m2probe-linux

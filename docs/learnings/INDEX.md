@@ -16,3 +16,4 @@
 | 2026-09-25 | [2026-09-25-u-m2-04-udp-env-traps-and-anchor-drift.md](2026-09-25-u-m2-04-udp-env-traps-and-anchor-drift.md) | 写 UDP 打洞/STUN 探针/等异源回包代码时；容器内自测双口 STUN 时；编排 plan 任务产物落盘路径时（gate 锚对齐）；引 RFC 5780 属性定义前 |
 | 2026-09-25 | [2026-09-25-u-m2-05-quic-punch-lessons.md](2026-09-25-u-m2-05-quic-punch-lessons.md) | 用 quinn 0.11 做 accept_bi/open_bi 流交换时；设计 UDP 竞速/请求-应答协议（确认方退出时序）时；cargo 报 SSL connect error 而 curl 正常时（火绒杀 shim） |
 2026-09-25 | 2026-09-25-u-m2-06-ci-evidence-and-plan-sql-template.md | 本地无集成环境的单元跑 CI 取证前（SQL 模板/假绿锚/lint 门禁/skip 证据链四陷阱——真库 smoke 早跑纪律）
+2026-09-25 | 2026-09-25-u-m2-07-acceptance-unit-env-gaps.md | 验收型单元开工前（部署态拓扑+工具面能力矩阵实证/判分器反漏判/子代理平台故障接管纪律）
