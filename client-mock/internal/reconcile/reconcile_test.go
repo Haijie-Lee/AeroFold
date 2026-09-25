@@ -1,5 +1,5 @@
 // 契约对账门测试 — TestContractReconcile：契约每行归桶 IMPL / EXCLUDED(理由) / 缺失；
-// 缺失 > 0 即 Fatal。行数断言内置（REST=30、WS=31）防 parser 漏行假绿（Review Focus 1）。
+// 缺失 > 0 即 Fatal。行数断言内置（REST=32、WS=31）防 parser 漏行假绿（Review Focus 1）。
 // env MOCK_RECONCILE_OUT 非空时把 markdown 报告锚定到 module 根后写盘（T5-A2/A3/A4 锚）。
 package reconcile
 
@@ -43,11 +43,12 @@ func TestContractReconcile(t *testing.T) {
 		t.Fatalf("WS 事件行 = %d, want %d —— §4.2 prose 称 30 = 契约内部不一致，以表格 31 为准", len(idx.WS), wantWSLines)
 	}
 
-	// 注册表自检：恰 IMPL 14 + EXCLUDED 16 / IMPL 21 + EXCLUDED 10（契约矩阵「IMPL/EXCLUDED 划分」行）
+	// 注册表自检：恰 IMPL 14 + EXCLUDED 18 / IMPL 21 + EXCLUDED 10（契约矩阵「IMPL/EXCLUDED 划分」行；
+	// EXCLUDED 18 = 原 16 + relay-usage 两行，U-M2-08 T1 随 main 契约 32 行对齐）
 	restImpl, restExcl := countRest(restRegistry)
 	wsImpl, wsExcl := countWS(wsRegistry)
-	if restImpl != 14 || restExcl != 16 {
-		t.Fatalf("REST 注册表 = IMPL %d + EXCLUDED %d, want 14 + 16", restImpl, restExcl)
+	if restImpl != 14 || restExcl != 18 {
+		t.Fatalf("REST 注册表 = IMPL %d + EXCLUDED %d, want 14 + 18", restImpl, restExcl)
 	}
 	if wsImpl != 21 || wsExcl != 10 {
 		t.Fatalf("WS 注册表 = IMPL %d + EXCLUDED %d, want 21 + 10", wsImpl, wsExcl)
@@ -165,9 +166,9 @@ func renderReport(idx contractIndex, rest, ws []rowVerdict) string {
 	b.WriteString("> 生成时间：" + time.Now().UTC().Format(time.RFC3339) + "（证据件；.campaign/ 已 gitignore 不入 git）\n")
 	b.WriteString("> 契约权威：docs/api/contract-v1.md v1.0（只读；漂移登记见 docs/api/DRIFT-LOG.md）\n")
 	b.WriteString("> mock 实现：client-mock/（U-UI-02 T1–T4；module `github.com/Haijie-Lee/AeroFold/client-mock`）\n")
-	b.WriteString("> 统计：REST IMPL 14 + EXCLUDED 16；WS IMPL 21 + EXCLUDED 10；缺失 0\n\n")
+	b.WriteString("> 统计：REST IMPL 14 + EXCLUDED 18；WS IMPL 21 + EXCLUDED 10；缺失 0\n\n")
 
-	b.WriteString(fmt.Sprintf("## ① REST 行级对账（契约 %d 行 = IMPL 14 + EXCLUDED 16）\n\n", wantRESTLines))
+	b.WriteString(fmt.Sprintf("## ① REST 行级对账（契约 %d 行 = IMPL 14 + EXCLUDED 18）\n\n", wantRESTLines))
 	for i, r := range idx.REST {
 		b.WriteString(fmt.Sprintf("| `%s` | `%s` | %s |\n", r.Method, r.Path, verdictCell(rest[i])))
 	}

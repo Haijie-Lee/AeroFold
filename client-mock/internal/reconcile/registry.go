@@ -1,8 +1,9 @@
 // Package reconcile — U-UI-02 契约对账门（T5）。
 //
-// registry.go：mock 端点/事件注册表——REST 14 IMPL + 16 EXCLUDED、WS 21 IMPL +
+// registry.go：mock 端点/事件注册表——REST 14 IMPL + 18 EXCLUDED、WS 21 IMPL +
 // 10 EXCLUDED、MOCK-ONLY 清单。理由逐字按 U-UI-02 plan T5（docs/plans/
-// 2026-09-25-uui-02-mock-contract-reconcile-plan.md）；契约权威 = docs/api/contract-v1.md 只读。
+// 2026-09-25-uui-02-mock-contract-reconcile-plan.md；2026-09-26 U-M2-08 T1 补 relay-usage
+// 两 EXCLUDED 行对齐 main 契约 32 行）；契约权威 = docs/api/contract-v1.md 只读。
 package reconcile
 
 // restEntry — REST 注册行：Impl=true 为 mock 实现（T1-T4 已落地）；false 为排除项（Reason 必填）。
@@ -20,7 +21,7 @@ type wsEntry struct {
 	Reason string
 }
 
-// restRegistry — REST 全量 30 行逐行注册（IMPL 14 + EXCLUDED 16）。
+// restRegistry — REST 全量 32 行逐行注册（IMPL 14 + EXCLUDED 18）。
 var restRegistry = []restEntry{
 	// ── IMPL 14（T1 health/devices 族、T2 pair 族、T3 sessions 族）──
 	{Method: "GET", Path: "/health", Impl: true},
@@ -37,7 +38,7 @@ var restRegistry = []restEntry{
 	{Method: "POST", Path: "/sessions/{id}/path", Impl: true},
 	{Method: "POST", Path: "/sessions/{id}/resume-state", Impl: true},
 	{Method: "POST", Path: "/sessions/{id}/files", Impl: true},
-	// ── EXCLUDED 16 ──
+	// ── EXCLUDED 18 ──
 	{Method: "POST", Path: "/receive/keys", Reason: "接收端域，发送端 UI 不消费"},
 	{Method: "GET", Path: "/receive/keys", Reason: "接收端域，发送端 UI 不消费"},
 	{Method: "POST", Path: "/receive/keys/{id}/rotate", Reason: "接收端域，发送端 UI 不消费"},
@@ -46,6 +47,9 @@ var restRegistry = []restEntry{
 	{Method: "POST", Path: "/allowlist", Reason: "接收端域"},
 	{Method: "DELETE", Path: "/allowlist/{sender_device_id}", Reason: "接收端域"},
 	{Method: "GET", Path: "/stun/credentials", Reason: "引擎面（可选），UI 不消费"},
+	// U-M2-08 T1（2026-09-26）：main 契约 §3.6 relay-usage 两行（U-M2-06 新增），mock 按 EXCLUDED 对账
+	{Method: "POST", Path: "/sessions/{id}/relay-usage", Reason: "mock 无账务面实现，U-M2-06 新增端点"},
+	{Method: "GET", Path: "/sessions/{id}/relay-usage", Reason: "mock 无账务面实现，U-M2-06 新增端点"},
 	{Method: "PATCH", Path: "/uploads/{upload_id}", Reason: "引擎数据面（降级传输），UI 只消费降级确认态"},
 	{Method: "HEAD", Path: "/uploads/{upload_id}", Reason: "引擎数据面（降级传输），UI 只消费降级确认态"},
 	{Method: "DELETE", Path: "/uploads/{upload_id}", Reason: "引擎数据面（降级传输），UI 只消费降级确认态"},

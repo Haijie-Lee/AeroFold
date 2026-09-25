@@ -4,7 +4,7 @@
 //   REST 行 = 首格属方法白名单 {GET,POST,PUT,DELETE,PATCH,HEAD} 且次格以 `/` 开头的双反引号表行；
 //   WS 行   = §4.2 节内首格反引号、含 `.` 的小写事件名行。
 // §0/§1/§2 等非端点表天然不命中（其行首列为文字非 `METHOD`，plan R3 实测备注）。
-// 行数断言（REST=30、WS=31）在 reconcile_test 内置——不符即 FAIL，防 parser 漏行假绿。
+// 行数断言（REST=32、WS=31）在 reconcile_test 内置——不符即 FAIL，防 parser 漏行假绿。
 package reconcile
 
 import (
@@ -13,10 +13,11 @@ import (
 	"strings"
 )
 
-// wantRESTLines / wantWSLines — 契约行数基准（2026-09-25 逐表实数；
-// §3.1–3.9 = 1+3+4+3+2+9+4+1+3；§4.2 表实列 31 行，prose 称 30 = 契约内部不一致，落 DRIFT-LOG）。
+// wantRESTLines / wantWSLines — 契约行数基准（2026-09-25 逐表实数；2026-09-26 U-M2-08 T1
+// 随 main 契约 §3.6 增 relay-usage 两行（U-M2-06）再实数；§3.1–3.9 = 1+3+4+3+2+11+4+1+3；
+// §4.2 表实列 31 行，prose 称 30 = 契约内部不一致，落 DRIFT-LOG）。
 const (
-	wantRESTLines = 30
+	wantRESTLines = 32
 	wantWSLines   = 31
 )
 
