@@ -171,7 +171,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 2. `cargo update -p quinn -p rcgen -p ring 2>&1`（或首次 `cargo build -p aerofold-transport-quic` 触发解析）→ 把解析出的精确版本回填：Cargo.toml 注释行 + docs/architecture/wire-contract-relay.md 附录 A.1 追加三行（quinn/rcgen/ring，格式照既有行）。
 3. **R1 首跑验证**：`cargo tree | grep -c aws-lc-rs || true` 期望 0；`cargo tree -p aerofold-transport-quic | grep -c quinn` 期望 ≥1。前者非 0 → 停，按 R1 处置（调 feature 组合重试一次；再失败升级编排者）。
 4. .gitignore 追加一行 `tools/*/target/`（U-M2-05 选材发现：tools 下 Rust 构建产物未忽略）。
-5. 写 docs/architecture/p2p-direct-path.md（域真相单页 ≤80 行）：目标重推/状态机六态序列（RelayActive→Racing→QuicVerifying→Frozen→QuicActive→FallingBack，照本 plan T3 状态机）/常量表（本 plan 契约矩阵**六**个 Duration 常量逐字）/线格式四节（PUNCH/PUNCH_ACK、FPX、FREEZE——照契约矩阵逐字）/信任模型（票对/sid 锚+pin 验证，与 Noise_XX 等价论证一句）/范围与挂起（照 §0 挂起表，含 FPX 前缀行）。
+5. 写 docs/architecture/p2p-direct-path.md（域真相单页 ≤80 行）：目标重推/状态机六态序列（RelayActive→Racing→QuicVerifying→Frozen→QuicActive→FallingBack；QuicVerifying=QUIC 握手+pin 验进行中，超时转 FallingBack）/常量表（本 plan 契约矩阵**六**个 Duration 常量逐字）/线格式四节（**PUNCH、PUNCH_ACK、FPX、FREEZE**——照契约矩阵逐字）/信任模型（票对/sid 锚+pin 验证，与 Noise_XX 等价论证一句）/范围与挂起（照 §0 挂起表，含 FPX 前缀行）。
 
 验证期望：
 - `grep -c "^quinn" Cargo.toml` = 1；`grep -c "^rcgen" Cargo.toml` = 1；`grep -c "^ring " Cargo.toml` = 1（行首锚定，注释行不命中）；`cargo tree | grep -c aws-lc-rs || true` = 0（grep -c 零命中 exit 1，须 `|| true` 兜住再断言 0）。
@@ -231,8 +231,8 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 1. 场景 A（本机 loopback 双进程）：build release 后两终端跑 pair（role host/guest，peers 互指 127.0.0.1 端口），双向 1MiB + kill-after 回退。实录行脱敏（规程见 T6/V7）入证据。
 2. 场景 B（本机跨地址双进程）：两进程分别绑 127.0.0.2 与 127.0.0.1（Windows loopback 整段 /8 可绑，R1-F4——不依赖 docker/跨平台二进制），peers 互指对侧地址；同上实录。docker 双容器为**可选加分项**（本机 docker 可用时 rust:1-bookworm 容器内构建 linux 产物再跑；不可用不阻塞，零降级声明的义务——loopback 已覆盖地址形态差异）。
 3. 场景 C（真实 NAT）与公网 STUN：挂起补证（§0 挂起表）；证据里以降级口径声明「loopback 矩阵验收状态机与传输语义本体；NAT 穿越语义未实测」。
-4. 故障注入（场景 A 基础上）：`--kill-after 1`（晋升后 1s）/`--kill-after 5`（晋升后 5s）/`--kill-before-promote`（晋升前一瞬）三档各 3 轮——**每档 3 轮全 PASS 才算过（U-M2-02 强度验收纪律：单轮 PASS 无证据力）**；失败形态归因（同形重复=确定性缺陷）。
-5. **降级出货判据承接（R1-B4）**：任一档 3 轮出现同形 FAIL → 停：归因实录入证据 → 若根因在晋升层且当日不可修 → 按 §0 选定记录以 B 形态出货（V4 冻结相关判据转挂起+证据注记）→ **升级编排者裁定后方可继续**；执行者不得自行裁断改断言或跳档。
+4. 故障注入（场景 A 基础上）：`--kill-after 1s`（晋升后 1s）/`--kill-after 5s`（晋升后 5s）/`--kill-before-promote`（晋升前一瞬）三档各 3 轮——**每档 3 轮全 PASS 才算过（U-M2-02 强度验收纪律：单轮 PASS 无证据力）**；失败形态归因（同形重复=确定性缺陷）。
+5. **降级出货判据承接（R1-B4）**：任一档 3 轮出现同形 FAIL → 停：归因实录入证据 → 若根因在晋升层且当日不可修 → 按 §0 选定记录以 B 形态出货（**V4 中冻结相关用例子集转挂起**——子集枚举由编排者裁定记录在降级出货裁定时给出，R2-B6；V6 两分支核销以裁定记录为准，不得以降级出货规避可修复缺陷）→ **升级编排者裁定后方可继续**；执行者不得自行裁断改断言或跳档。
 
 验证期望：场景 A/B 末行 JSON `"promoted":true` 且 kill 档 `"fallback":true`；9 轮故障注入零挂死零重复（对端字节计数恰等）；证据文件 §实链 含全部实录行。
 
@@ -252,7 +252,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 | # | 判据 | 锚 |
 |---|---|---|
-| V1 | 钉扎落位+provider 收敛：quinn/rcgen/ring 行首锚各恰 1 处；`cargo tree \| grep -c aws-lc-rs \|\| true`=0；附录 A.1 三行回填（≥2 命中断言）+.gitignore 行断言 | T0 步 1-3 |
+| V1 | 钉扎落位+provider 收敛：quinn/rcgen/ring 行首锚各恰 1 处；`cargo tree \| grep -c aws-lc-rs \|\| true`=0；附录 A.1 三行回填（≥2 命中断言）+.gitignore 行断言 | T0 步 1-4 |
 | V2 | 身份与 pin：identity:: ≥3 + conn:: ≥4 具名测试 PASS 含 reject 负向；指纹 32B；ALPN=aerofold/1 | T1 |
 | V3 | punch：punch:: ≥8 具名测试 PASS；punch.rs `.connect( \|\| true`=0；loopback race 实测 <window | T2 |
 | V4 | 状态机：controller:: ≥11 具名测试 PASS（**含 controller_handshake_timeout 与 controller_consumed_prefix_reported**）；晋升字节连续性（65536+65536=131072 恰等零重零失）；freeze 三失败路径（计数不符/ACK 超时/QUIC 死）+握手超时各有独立用例 | T3 |
@@ -282,7 +282,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 （T0⑤ 同域登记表检查结果与收尾期勘误回写落点。）
 
-- 2026-09-25 R1 双声部预记（B4/B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器措辞已按 stage1-alignment.md 原文统一（阶段4 行含 FR-8.6+FR-10.6 双锚）——plan v1 措辞为浓缩漂移，以本行为准。
+- 2026-09-25 R1 双声部预记（B4/B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器**以 stage1-alignment.md 触发器为基础统一**（阶段4 行补 FR-8.6+FR-10.6 双锚；QoS/TCP 行补充分支与场景注记）——以本 plan 三行现文为准，非 stage1 原文逐字（R2-B4 措辞校正）。
 
 ---
 *审查总结：（工序 3/3.5/4 完成后回填：发现数/分类分布/收敛轮次/技能消费裁定数/未决项。）*
