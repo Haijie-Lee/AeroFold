@@ -103,6 +103,18 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      /* 数字键 1-5 切视图为 React 侧新增（hifi 无键盘导航）；输入焦点与修饰键组合
+         必须放行，否则在密钥/路径输入框里敲数字会整页切走（2026-09-25 实证 bug） */
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable)
+      )
+        return;
       const hit = nav[Number(e.key) - 1];
       if (hit) setView(hit.id);
     };
