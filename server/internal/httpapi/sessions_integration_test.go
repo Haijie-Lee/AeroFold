@@ -80,8 +80,20 @@ func newSessFixtureRelay(t *testing.T, relay *relayoffer.Service) *sessFixture {
 // newSessFixtureStack 全栈装配原点（U-M2-06 T1 litmus-C2 拆出）：quotaBytes 由
 // 配额注入变体（relayusage_integration_test newSessFixtureQuota）直传，既有两
 // 构造器传 0——恒装配语义（R2-B5：quota=0 也装配，off=Remaining 内 unlimited，
-// 与 main.go 生产装配同源）。
+// 与 main.go 生产装配同源）。quota 工厂默认=主池恒装配（生产同源）；换装入口
+// 见 newSessFixtureStackQuota（U-M2-06 T2 fail-open 已关闭池注入面）。
 func newSessFixtureStack(t *testing.T, relay *relayoffer.Service, quotaBytes int64) *sessFixture {
+	return newSessFixtureStackQuota(t, relay, func(pool *store.Pool) *relayquota.Service {
+		return relayquota.NewService(pool, quotaBytes)
+	})
+}
+
+// newSessFixtureStackQuota 全栈装配工厂原点（U-M2-06 T2 拆出）：quotaFn 决定
+// RelayQuota 装配（入参=fixture 主池；fail-open 用例换指向已关闭独立池的
+// Service——fresh-F7 注入手形），其余装配体与 T1 版逐字同源。既有构造器链
+// （newSessFixture/newSessFixtureRelay/newSessFixtureQuota）经默认工厂进本函数，
+// 装配语义零漂移。
+func newSessFixtureStackQuota(t *testing.T, relay *relayoffer.Service, quotaFn func(*store.Pool) *relayquota.Service) *sessFixture {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
 	redisAddr := os.Getenv("REDIS_ADDR")
@@ -125,8 +137,9 @@ func newSessFixtureStack(t *testing.T, relay *relayoffer.Service, quotaBytes int
 	// filesSvc 单实例双注入（Files 与 Tus.Files 同源——tus 落库全程经 files 扩展方法）
 	filesSvc := &files.Service{DB: pool}
 	// quotaSvc 恒装配（U-M2-06 litmus-C2/R2-B5：quotaBytes=0 也装配，与生产同语义
-	// ——off 只关判定不关记账），RelayQuota 路由挂载与 usage 用例注入同一实例
-	quotaSvc := relayquota.NewService(pool, quotaBytes)
+	// ——off 只关判定不关记账），RelayQuota 路由挂载与 usage 用例注入同一实例；
+	// 经 quotaFn 工厂产出（T2 fail-open 用例换已关闭独立池 Service）
+	quotaSvc := quotaFn(pool)
 	fx := &sessFixture{t: t, pool: pool, rdb: rdb, hub: hub, fc: fc, base: base,
 		ip: fmt.Sprintf("203.0.113.%d", sessIPSeq.Add(1)%250+1), cands: candStore, relay: relay}
 	mux, err := NewRouter(Config{
