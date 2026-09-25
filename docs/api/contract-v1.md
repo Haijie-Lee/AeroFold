@@ -253,4 +253,4 @@
 
 > 2026-09-25 U-M2-06（REVISION/MINOR）：§2.2 `QUOTA_EXCEEDED` 语义扩为「体检（D17/C10）或单设备中继流量配额超限（FR-8.11）」；§3.6 新增 POST/GET `/sessions/{id}/relay-usage` 两端点；§6 追溯表加行。
 
-> 2026-09-26 U-M2-08（REVISION/MINOR）：解除 §3.6/§4.2【在途扩展】标注（U-M2-03 定版）；§4.2 标题事件数 30→31（以表体为准）；§3.9 diag checks 请求体补 `peer_device_id` 必填；§4.1 Idempotency-Key 行补实施状态注记。
+> 2026-09-26 U-M2-08（REVISION/MINOR）：解除 §3.6/§4.2【在途扩展】标注（U-M2-03 定版）；§4.2 标题事件数 30→31（以表体为准）；§3.9 diag checks 请求体补 `peer_device_id` 必填；§2.4 Idempotency-Key 行补实施状态注记。
