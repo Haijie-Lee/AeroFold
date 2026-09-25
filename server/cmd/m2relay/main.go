@@ -108,6 +108,11 @@ type config struct {
 	resumeGraceS   int64
 	guestPairWaitS int64 // 配对窗口秒数（M2RELAY_GUEST_PAIR_WAIT；≤0 回落 2，见 hubConfig）
 	metricsAddr    string
+
+	// breaker env 三件（U-M2-06 矩阵）：默认 0=off（把误伤形状设计性消除）
+	breakerBytesPerS int64 // 成本熔断阈值 B/s（M2RELAY_BREAKER_BYTES_PER_S；≤0=off）
+	breakerWindowS   int64 // 滑窗秒数（M2RELAY_BREAKER_WINDOW_S；<1 装配时钳 1）
+	breakerMinOpenS  int64 // 最小 open 时长秒（M2RELAY_BREAKER_MIN_OPEN_S；<0 装配时钳 0）
 }
 
 func defaultConfig() config {
@@ -147,6 +152,10 @@ func loadConfig() config {
 	c.waitPeerS = envInt64("M2RELAY_WAIT_PEER_S", c.waitPeerS)
 	c.resumeGraceS = envInt64("M2RELAY_RESUME_GRACE_S", c.resumeGraceS)
 	c.guestPairWaitS = envInt64("M2RELAY_GUEST_PAIR_WAIT", c.guestPairWaitS)
+	// breaker env 三件（U-M2-06）：坏值 warn+default（envInt64 先例形态）
+	c.breakerBytesPerS = envInt64("M2RELAY_BREAKER_BYTES_PER_S", 0)
+	c.breakerWindowS = envInt64("M2RELAY_BREAKER_WINDOW_S", defaultBreakerWindowS)
+	c.breakerMinOpenS = envInt64("M2RELAY_BREAKER_MIN_OPEN_S", defaultBreakerMinOpenS)
 	if v, ok := os.LookupEnv("M2RELAY_METRICS_ADDR"); ok {
 		c.metricsAddr = v
 	}
@@ -263,8 +272,11 @@ type promMetrics struct {
 	sessionsCreated prometheus.Counter
 	sessionClose    *prometheus.CounterVec
 	legBytes        *prometheus.CounterVec
+	pairRejected    *prometheus.CounterVec // relay_pair_rejected_total{reason}（U-M2-06：闭集={"breaker_open"}，唯一调用点字面值）
+	breakerOpen     prometheus.Gauge       // relay_breaker_open 0/1（成本熔断状态）
 	shaperWait      prometheus.Counter
 	creditOverflow  prometheus.Counter
+	brk             *breaker // 非 nil 时 LegBytes 同步累加熔断滑窗（聚合点=本方法体内；hub.go 调用点零触碰 R2-A7）
 }
 
 func newPromMetrics(reg *prometheus.Registry) *promMetrics {
@@ -285,6 +297,14 @@ func newPromMetrics(reg *prometheus.Registry) *promMetrics {
 			Name: "relay_leg_bytes_total",
 			Help: "Data-plane bytes per leg; CREDIT frames not counted (R1-RA12).",
 		}, []string{"role", "dir"}),
+		pairRejected: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "relay_pair_rejected_total",
+			Help: "Pair upgrades rejected pre-handshake by reason (closed label set: breaker_open).",
+		}, []string{"reason"}),
+		breakerOpen: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "relay_breaker_open",
+			Help: "Relay bandwidth cost breaker state (1=open, 0=closed).",
+		}),
 		shaperWait: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "relay_shaper_wait_seconds_total",
 			Help: "Cumulative seconds the write pumps spent waiting on the shaper.",
@@ -294,13 +314,15 @@ func newPromMetrics(reg *prometheus.Registry) *promMetrics {
 			Help: "Client sends beyond cumulative credit (close 4000) count.",
 		}),
 	}
-	reg.MustRegister(m.sessionsActive, m.sessionsCreated, m.sessionClose, m.legBytes, m.shaperWait, m.creditOverflow)
+	reg.MustRegister(m.sessionsActive, m.sessionsCreated, m.sessionClose, m.legBytes, m.pairRejected, m.breakerOpen, m.shaperWait, m.creditOverflow)
 	// 四标签组合启动预初始化为 0（R2-RB7：带标签 counter 首观测前无序列，抓取断言会扑空）
 	for _, role := range []string{relayticket.RoleHost, relayticket.RoleGuest} {
 		for _, dir := range []string{relay.DirIngress, relay.DirEgress} {
 			m.legBytes.WithLabelValues(role, dir)
 		}
 	}
+	// 熔断拒绝计数同款预初始化（闭集唯一 label 值；R2-RB7 先例）
+	m.pairRejected.WithLabelValues("breaker_open")
 	return m
 }
 
@@ -309,9 +331,163 @@ func (m *promMetrics) SessionCreated()              { m.sessionsCreated.Inc() }
 func (m *promMetrics) SessionClosed(reason string)  { m.sessionClose.WithLabelValues(reason).Inc() }
 func (m *promMetrics) LegBytes(role, dir string, n int64) {
 	m.legBytes.WithLabelValues(role, dir).Add(float64(n))
+	if m.brk != nil {
+		m.brk.add(n) // 成本熔断滑窗同步累加（矩阵：聚合在方法体内；hub.go 调用点不动）
+	}
 }
-func (m *promMetrics) ShaperWait(d time.Duration) { m.shaperWait.Add(d.Seconds()) }
-func (m *promMetrics) CreditOverflow()            { m.creditOverflow.Inc() }
+func (m *promMetrics) ShaperWait(d time.Duration)      { m.shaperWait.Add(d.Seconds()) }
+func (m *promMetrics) CreditOverflow()                 { m.creditOverflow.Inc() }
+func (m *promMetrics) CountPairRejected(reason string) { m.pairRejected.WithLabelValues(reason).Inc() }
+
+// setBreakerGauge relay_breaker_open 出口（newApp 接线给 breaker，防 breaker↔promMetrics 互指）。
+func (m *promMetrics) setBreakerGauge(open bool) {
+	if open {
+		m.breakerOpen.Set(1)
+		return
+	}
+	m.breakerOpen.Set(0)
+}
+
+// ---------- 带宽成本熔断（U-M2-06 矩阵「m2relay breaker」节；hub/shaper 零触碰） ----------
+
+// breaker 出厂窗长与最小 open 时长（env 三件之二；BYTES_PER_S 默认 0=off 不设常量——
+// off 是把误伤形状设计性消除的默认态）
+const (
+	defaultBreakerWindowS  = 10
+	defaultBreakerMinOpenS = 30
+)
+
+// breaker 中继带宽成本熔断：环形秒桶滑窗聚合 + 503 滞回熔断，纯进程内
+// （单实例拓扑=进程内计数即全局；WS 升级前拒绝，不进 close code 注册表）。
+type breaker struct {
+	win        []*atomic.Int64 // 环形秒桶：每桶=某一秒入账字节（锁粒度=桶内原子+切换 mu，矩阵钉死）
+	cur        atomic.Int32    // 当前桶游标（归属 curSec 那一秒；add 快路径无锁读）
+	curSec     atomic.Int64    // 游标桶归属的 unix 秒（惰性推进：add/admit 时旋转，无后台 ticker）
+	openSince  time.Time       // open 时刻；零值=未 open（仅 mu 内读写）
+	bytesPerS  int64           // open 阈值 B/s（>0 才有实例；恢复线=×0.5，禁另设 close 阈 R1-F5/B3）
+	minOpenDur time.Duration   // 最小 open 时长（防振荡；env MIN_OPEN_S）
+	setOpen    func(bool)      // relay_breaker_open gauge 出口（newApp 装配）
+	mu         sync.Mutex      // 保护游标推进与 openSince/恢复判定（admit 低频，判定整段持锁）
+}
+
+// newBreaker 装配成本熔断；bytesPerS≤0 → nil（off）。语义坏值钳扎（hubConfig poolCapKB<1
+// 先例形态）：窗 <1 钳 1（除零+窗口退化）、minOpen <0 钳 0——均 warn 不静默。
+func newBreaker(cfg config, setOpen func(bool)) *breaker {
+	if cfg.breakerBytesPerS <= 0 {
+		return nil
+	}
+	winS := cfg.breakerWindowS
+	if winS < 1 {
+		fmt.Fprintf(os.Stderr, "[m2relay] env M2RELAY_BREAKER_WINDOW_S=%d invalid, clamped to 1\n", winS)
+		winS = 1
+	}
+	minOpenS := cfg.breakerMinOpenS
+	if minOpenS < 0 {
+		fmt.Fprintf(os.Stderr, "[m2relay] env M2RELAY_BREAKER_MIN_OPEN_S=%d invalid, clamped to 0\n", minOpenS)
+		minOpenS = 0
+	}
+	win := make([]*atomic.Int64, winS)
+	for i := range win {
+		win[i] = &atomic.Int64{}
+	}
+	b := &breaker{
+		win:        win,
+		bytesPerS:  cfg.breakerBytesPerS,
+		minOpenDur: time.Duration(minOpenS) * time.Second,
+		setOpen:    setOpen,
+	}
+	b.curSec.Store(time.Now().Unix())
+	return b
+}
+
+// add 热路径累加（hub 数据腿每帧经 promMetrics.LegBytes 进入）：快路径=当前桶原子加，
+// 跨秒才拿 mu 旋转。竞态余量：读游标与加之间发生旋转时本帧可能落进已被清零重用的桶
+// （≤1 帧=256KiB 误差）——对 B/s 级阈值与 10s 窗量级无感，不为此上全锁（矩阵锁粒度钉死）。
+func (b *breaker) add(n int64) {
+	now := time.Now().Unix()
+	if b.curSec.Load() != now {
+		b.mu.Lock()
+		b.rotate(now)
+		b.mu.Unlock()
+	}
+	b.win[int(b.cur.Load())].Add(n)
+}
+
+// rotate 惰性推进游标至 nowSec（须持 mu）：沿途清零过期桶；空档 ≥ 窗长时一次清零整环。
+func (b *breaker) rotate(nowSec int64) {
+	cs := b.curSec.Load()
+	if nowSec <= cs {
+		return
+	}
+	n := int64(len(b.win))
+	if nowSec-cs >= n {
+		for _, c := range b.win {
+			c.Store(0)
+		}
+		b.cur.Store(int32(nowSec % n))
+		b.curSec.Store(nowSec)
+		return
+	}
+	for cs < nowSec {
+		cs++
+		nx := int(b.cur.Load()) + 1
+		if nx >= len(b.win) {
+			nx = 0
+		}
+		b.cur.Store(int32(nx))
+		b.win[nx].Store(0)
+	}
+	b.curSec.Store(cs)
+}
+
+// windowRate 滑窗均值 B/s（桶内原子读；与旋转的竞态误差 ≤1 帧，成本口径无感）。
+func (b *breaker) windowRate() float64 {
+	var sum int64
+	for _, c := range b.win {
+		sum += c.Load()
+	}
+	return float64(sum) / float64(len(b.win))
+}
+
+// admit /pair 升级前判定（矩阵「判定」+「恢复滞回」唯一口径）：
+//
+//	open：滑窗速率 Σ/窗秒 > bytesPerS → open 并拒本请求；
+//	恢复（R1-F5/B3 唯一口径，禁自造 close 窗/阈）：open 后同窗速率 < bytesPerS×0.5 且
+//	open 时长 ≥ minOpen → close 并放行本请求。滑窗均值本身即窗长聚合——窗口未排空时
+//	任一瞬时低速率都不恢复（突发仍在桶内托高速率）。
+//
+// 返回 (retryAfterS, admitted)；拒时 retryAfterS=最早可恢复秒数（≥1）。
+func (b *breaker) admit(now time.Time) (int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.rotate(now.Unix())
+	if b.openSince.IsZero() {
+		if b.windowRate() > float64(b.bytesPerS) {
+			b.openSince = now
+			b.setOpen(true)
+		} else {
+			return 0, true
+		}
+	} else if now.Sub(b.openSince) >= b.minOpenDur && b.windowRate() < float64(b.bytesPerS)*0.5 {
+		b.openSince = time.Time{}
+		b.setOpen(false)
+		return 0, true
+	}
+	return b.retryAfter(now), false
+}
+
+// retryAfter 最早可恢复秒数：minOpen 未满→其剩余（向上取整）；已满→一个窗长
+// （恢复还差「速率降穿半阈」，最短也需等窗排空）。恒 ≥1。
+func (b *breaker) retryAfter(now time.Time) int {
+	remain := int64(len(b.win))
+	if d := b.minOpenDur - now.Sub(b.openSince); d > 0 {
+		remain = (int64(d) + int64(time.Second) - 1) / int64(time.Second)
+	}
+	if remain < 1 {
+		remain = 1
+	}
+	return int(remain)
+}
 
 // ---------- app 装配 ----------
 
@@ -320,6 +496,7 @@ type app struct {
 	reg *prometheus.Registry
 	m   *promMetrics
 	hub *relay.Hub
+	brk *breaker // 带宽成本熔断（off=nil；handlePair 升级前判定）
 
 	srv        *http.Server
 	metricsSrv *http.Server
@@ -333,13 +510,16 @@ type app struct {
 func newApp(cfg config) *app {
 	reg := prometheus.NewRegistry()
 	m := newPromMetrics(reg)
+	// 聚合挂点与 gauge 出口装配期单向接线（off=newBreaker 返 nil，LegBytes 判空直通）
+	b := newBreaker(cfg, m.setBreakerGauge)
+	m.brk = b
 	hc := cfg.hubConfig(m)
 	// Hub 侧会话日志统一出口：sid 已在 Hub 内 precision 截断（G4），此处只加前缀
 	hc.Logf = func(format string, args ...any) {
 		fmt.Printf("[m2relay] hub "+format+"\n", args...)
 	}
 	return &app{
-		cfg: cfg, reg: reg, m: m, hub: relay.NewHub(hc),
+		cfg: cfg, reg: reg, m: m, brk: b, hub: relay.NewHub(hc),
 		pumpStop: make(chan struct{}), pumpDone: make(chan struct{}),
 	}
 }
@@ -395,6 +575,16 @@ func (a *app) handlePair(w http.ResponseWriter, r *http.Request) {
 		// §3.7：未配票据 key 的部署必须显式拒绝，静默 404/升级失败不可运维
 		http.Error(w, "ticket key not configured", http.StatusServiceUnavailable)
 		return
+	}
+	if a.brk != nil {
+		// 升级前成本熔断判定（矩阵：ticket key 检查之后、WS 升级之前；off=nil 直通）
+		if retryAfter, ok := a.brk.admit(time.Now()); !ok {
+			// Retry-After 标准头新用（plan 钉死）：须在 http.Error 写响应前设置
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			a.m.CountPairRejected("breaker_open") // 闭集={"breaker_open"} 唯一调用点字面值（R1-B15）
+			http.Error(w, "relay bandwidth breaker open", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	ticket := r.URL.Query().Get("ticket")
 	if ticket == "" {

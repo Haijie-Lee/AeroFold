@@ -14,13 +14,16 @@ package httpapi
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 )
 
@@ -109,6 +112,32 @@ func relayOfferHandler(d sessionDeps) http.HandlerFunc {
 			http.Error(w, "ticket key not configured", http.StatusServiceUnavailable)
 			return
 		}
+		// 配额门槛（U-M2-06 T2 矩阵①逐字：StateAllowed/Configured 之后、Payload
+		// 之前 429 早退省构造）。v 缺省=放行形态（R3-F1/B1 钉死禁零值缺省：零值
+		// Left=0 会让 RelayQuota 为 nil 的路径误触 429 fail-closed，且既有
+		// relayoffer 集成 fixture 恒走 nil 路径——零值缺省=CI 必红）
+		v := relayquota.Verdict{Allowed: true, Unlimited: true, Left: math.MaxInt64}
+		if d.RelayQuota != nil {
+			// EvaluatePair 组合入口唯一调用点（R1-F3 禁 handler 散写双方 min——
+			// 形状漂移之源）；err 已在 Evaluate 内收口为 Degraded 放行 Verdict，
+			// 此处显式弃用=矩阵伪码逐字。参数顺序无关 min 结果（双方各按
+			// deviceID 查账）
+			v, _ = d.RelayQuota.EvaluatePair(r.Context(), rec.SenderDeviceID, rec.ReceiverDeviceID, time.Now().UTC())
+		}
+		if !v.Unlimited && v.Left <= 0 {
+			// 双方任一超额即拒（语义钉死：会话是共享成本）；429 走 HTTP 层不进
+			// close code 注册表（9 值钉死）——QUOTA_EXCEEDED 为契约 §2.2 扩行
+			// 既有码；details 携带 left（超额负值如实过，客户端可自证）
+			obs.CountRelayQuotaRejection("quota")
+			writeError(w, r, http.StatusTooManyRequests, "QUOTA_EXCEEDED",
+				"relay quota exceeded for session party", map[string]any{"left": v.Left})
+			return
+		}
+		if v.Degraded {
+			// fail-open 放行但必须留痕（R1：PG 抖动不可演变为无观测误伤——
+			// 限额是成本闸非安全闸）
+			obs.CountRelayQuotaRejection("degraded")
+		}
 		p, err := d.RelayOffer.Payload(rec.ID, relayRoleOf(rec, deviceID))
 		if errors.Is(err, relayoffer.ErrNotConfigured) {
 			// Configured 检查后的防御分支（key 构造后恒不热变，正常不可达）：
@@ -122,6 +151,14 @@ func relayOfferHandler(d sessionDeps) http.HandlerFunc {
 			return
 		}
 		obs.CountRelayOffer("minted")
+		// rate_hint 策略填充（U-M2-06 T3 矩阵②逐字：Payload 之后、响应写出之前）。
+		// 入参 = ① EvaluatePair 透传的 (v.Left, v.Unlimited)——禁二次查账（R1-F3
+		// 同源）。三短路面全落「保持 Payload 字面 0」：Degraded（故障期不下发策略
+		// 建议，R2-B2）、RelayQuota 缺席（既有集成 fixture 防御面，R3-F1）、Hint
+		// 未注入（默认关装配）。
+		if !v.Degraded && d.RelayQuota != nil && d.RelayOffer.Hint != nil {
+			p.RateHint = d.RelayOffer.Hint(v.Left, v.Unlimited)
+		}
 		writeJSON(w, http.StatusOK, p)
 	}
 }

@@ -58,7 +58,7 @@
 | `TICKET_EXPIRED` | 401 | 会话票据过期，需凭设备签名换新 | SRS §6.1.3 |
 | `DEVICE_AUTH_FAILED` | 401 | 设备签名校验失败 | §1 |
 | `RATE_LIMITED` | 429 | 触发限流（见 §2.3），附 `retry_after_seconds` | SRS §6.1.2 限流 |
-| `QUOTA_EXCEEDED` | 429 | 体检中继流量配额超限（D17/C10 计量告知） | SRS §8.2 |
+| `QUOTA_EXCEEDED` | 429 | 体检中继流量配额超限（D17/C10）或单设备中继流量配额超限（FR-8.11） | SRS §8.2 |
 | `UPLOAD_OFFSET_MISMATCH` | 409 | tus 续传偏移与服务端记录不一致 | SRS §6.5 tus |
 | `PAYLOAD_TOO_LARGE` | 413 | 超出接口声明的大小上限 | 通用 |
 | `VALIDATION_FAILED` | 400 | 请求字段校验失败，`details.fields` 指明字段 | 通用 |
@@ -140,6 +140,8 @@
 | `POST` | `/sessions/{id}/resume-state` | 接收端上报续传状态：`{file_id, contiguous_offset, bitmap_ranges, verified_ok}`，云端转发发送端 |
 | `POST` | `/sessions/{id}/files` | 声明文件元数据 `{rel_path, size, hash}`；直连路径仅控制面登记，数据不经此接口 |
 | `GET` | `/stun/credentials` | （可选）自建 STUN 临时凭据；STUN 本身走标准协议不经业务网关 |
+| `POST` | `/sessions/{id}/relay-usage` | 上报本端中继用量（FR-8.11，U-M2-06）：`{reporter:"host"\|"guest", bytes:<int64>0}`；`reporter` 为闭集且必须与调用方会话角色一致（sender 只能报 `host`，receiver 只能报 `guest`，防代报多算）。→ `200 {recorded:true, left:<int64>}`；同会话同报告方重放 = 幂等吸收 `200 {recorded:false, left:<int64>}`（left 与成功态对称恒返回——终审 Minor 处置）（上报语义是「通知」非「创建资源」，故 200 非 409）。错误：404 非当事方/会话不存在；400 `VALIDATION_FAILED`（`reporter` 闭集外/角色不匹配/`bytes`≤0）；503 `INTERNAL_ERROR`（PG 不可用，账未落，客户端可重试——上报路径不做 fail-open） |
+| `GET` | `/sessions/{id}/relay-usage` | 当事方中继配额余量查询（FR-8.11，U-M2-06）→ `200 {quota_bytes:<int64>, used:<int64>, left:<int64>, unlimited:<bool>}`；`used` 为当月账面直出、`quota_bytes` 为配置值直出（禁 used+left 反推）；配额未配置（quota=0）→ `unlimited:true`。错误：404 非当事方/会话不存在；503 `INTERNAL_ERROR`（PG 不可用——查询路径如实错误面，不做 fail-open 假 200） |
 
 ### 3.7 降级上传/下载（tus 兼容，仅降级路径）
 
@@ -242,8 +244,11 @@
 | 降级叙事/前置确认（§4.2） | C8、FR-10.10、NFR-2.12～2.14 |
 | 限流（§2.3） | §6.1.2、NFR-4.3 |
 | 错误码 `QUOTA_EXCEEDED` | C10、§8.2 配额 |
+| 中继用量上报与配额余量（§3.6 `relay-usage` 两端点） | FR-8.11、C10、§8.2 配额 |
 
 ---
 *U-M0-02 产出；2026-09-24 契约出仓固化（ADR-0002）。修订走 campaign REVISION 模式（§0 变更流程）。*
 
 > 2026-09-25 U-M2-04（REVISION/MINOR）：§3.9 GET 快照载荷增 nat_type。
+
+> 2026-09-25 U-M2-06（REVISION/MINOR）：§2.2 `QUOTA_EXCEEDED` 语义扩为「体检（D17/C10）或单设备中继流量配额超限（FR-8.11）」；§3.6 新增 POST/GET `/sessions/{id}/relay-usage` 两端点；§6 追溯表加行。

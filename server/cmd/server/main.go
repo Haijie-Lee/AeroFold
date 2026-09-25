@@ -27,6 +27,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/stunobs"
@@ -36,6 +37,13 @@ import (
 
 // version 由构建注入：go build -ldflags "-X main.version=<tag>"；默认 dev。
 var version = "dev"
+
+// relayAcceptProbeSeconds 是 D20 探针时长的配置位（包级 var：本单元无消费点，
+// 局部 var 会触发 declared-and-not-used 编译错）。挂起登记：D20 探针时长实测
+// 裁决（5s vs 30s）挂起，触发器 = 中继通道可用性恢复（KI-018），测量程序已钉
+// U-M1-07 plan v3.1——本单元只交付配置位+分支点，实测恢复时经此值接入 accept
+// 探针分支（relay-limits.md「D20 占位」节）。
+var relayAcceptProbeSeconds = envInt("AEROFOLD_RELAY_ACCEPT_PROBE_SECONDS", 5) //nolint:unused // D20 占位配置位，无消费点属设计（挂起登记见上注）
 
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -109,11 +117,20 @@ func buildRelayOffer(logger *slog.Logger, stunPorts []string) *relayoffer.Servic
 			"value", ttlS, "default", defaultTicketTTL)
 		ttlS = defaultTicketTTL
 	}
-	return &relayoffer.Service{
+	svc := &relayoffer.Service{
 		Key:  []byte(key),
 		TTL:  time.Duration(ttlS) * time.Second,
 		URLs: relayoffer.AssembleURLs(os.Getenv("AEROFOLD_PUBLIC_ORIGIN"), stunPorts),
 	}
+	// [U-M2-06 T3] rate_hint 策略注入：env AEROFOLD_RELAY_HINT_MAX_MBPS 默认
+	// 0=关（RateHint 策略表 MaxMbps<=0 → 恒 0，与金样 rate_hint:0 自洽）。启动期
+	// 读值经闭包封存（env 进程生命周期不变）；恒注入——off 语义在策略表收口（与
+	// RelayQuota 恒装配 R2-B5 同口径），handler 侧 nil 检查仅防御面。
+	maxMbps := envInt("AEROFOLD_RELAY_HINT_MAX_MBPS", 0)
+	svc.Hint = func(pairLeft int64, unlimited bool) int {
+		return relayoffer.RateHint(pairLeft, unlimited, relayoffer.HintConfig{MaxMbps: maxMbps})
+	}
+	return svc
 }
 
 // startSTUN STUN 观测面装配（U-M2-03 T5 ①；U-M2-04 T3 重构）：先全部
@@ -257,10 +274,19 @@ func main() {
 	// 客户端 Trickle 会重报
 	candStore := candidates.New()
 
+	// [U-M2-06 T1] 中继配额账本装配（恒装配——R2-B5：env=0 也装配，off 语义=
+	// Remaining 内 QuotaBytes<=0 → unlimited，记账不受 off 影响）。本处为 env
+	// AEROFOLD_RELAY_DEVICE_QUOTA_BYTES 唯一装配点（R1-F1，禁另读 env）：envInt
+	// 返 int → NewService 实参处显式 int64 转换（R3-F5）→ 同一实例双注入
+	// sessionDeps.RelayQuota 与 diag.Service.RelayQuota（R2-A2）。
+	relayQuotaSvc := relayquota.NewService(pool, int64(envInt("AEROFOLD_RELAY_DEVICE_QUOTA_BYTES", 0)))
+
 	// [U-M1-05 T3] diag/tus 装配：tus.NewService 双参注入（装配序在 files 之后——
 	// Files 字段依赖）；均由既有 DATABASE_URL 派生，无新 env。diagnostics 组与
-	// uploads 组挂载前置见 router.go Config 注释
+	// uploads 组挂载前置见 router.go Config 注释。diag 并账注入同一 relayQuotaSvc
+	// 实例（U-M2-06 T1，R2-A2）
 	diagSvc := diag.NewService(pool)
+	diagSvc.RelayQuota = relayQuotaSvc
 	tusSvc := tus.NewService(pool, filesSvc)
 
 	// [U-M2-03 T5] 会合面装配：STUN 双口先解析（URLs 与监听同一 ports 单源），
@@ -298,8 +324,10 @@ func main() {
 		Sessions: sessionSvc, Files: filesSvc, Candidates: candStore,
 		Diag: diagSvc, Tus: tusSvc,
 		// 会合面注入（U-M2-03 T5）：RelayOffer 挂 GET relay-offer 路由 + accept
-		// 双推；WSInboundRate 为每连接入站令牌桶速率（0 → 组件出厂默认）
+		// 双推；WSInboundRate 为每连接入站令牌桶速率（0 → 组件出厂默认）。
+		// RelayQuota 挂 POST/GET relay-usage 双路由（U-M2-06 T1，恒装配）
 		RelayOffer:    relaySvc,
+		RelayQuota:    relayQuotaSvc,
 		WSInboundRate: envInt("AEROFOLD_WS_INBOUND_RATE", 0),
 	})
 	if err != nil {

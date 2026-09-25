@@ -28,6 +28,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/redisc"
 	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/tus"
@@ -87,6 +88,12 @@ type Config struct {
 	// 装配位 = cmd/server/main.go 构造（T5；key 未配 → Configured=false，路由照挂
 	// 走 503 降级）。
 	RelayOffer *relayoffer.Service
+	// RelayQuota 单设备中继配额账本（U-M2-06 T1）。sessions 组内 POST/GET
+	// relay-usage 双路由以它为挂载前置（Files/Candidates/RelayOffer 同判例——
+	// 组内既有路由不受影响）。装配位 = cmd/server/main.go 恒装配（env
+	// AEROFOLD_RELAY_DEVICE_QUOTA_BYTES 默认 0=off 也装配——R2-B5；与 diag.Service.
+	// RelayQuota 同一实例，R2-A2）。
+	RelayQuota *relayquota.Service
 	// Hub 进程内连接注册表与订阅表（U-M1-03 T3）。
 	Hub *ws.Hub
 	// Clock 注入时钟（U-M1-03 T3；R-CONTRACT-5：全部定时判定经注入时钟）。
@@ -253,6 +260,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				Files:      cfg.Files,
 				Candidates: cfg.Candidates,
 				RelayOffer: cfg.RelayOffer,
+				RelayQuota: cfg.RelayQuota,
 			}
 			sr.Get("/{id}", getSessionHandler(sdeps))
 			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
@@ -273,6 +281,13 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			// 内部 nil 判断，两处缺席口径单源
 			if cfg.RelayOffer != nil {
 				sr.Get("/{id}/relay-offer", relayOfferHandler(sdeps))
+			}
+			// POST/GET relay-usage（U-M2-06 T1）：RelayQuota 缺席不挂双路由
+			//（Files/Candidates/RelayOffer 同判例——组内追加路由以自身依赖为挂载
+			// 前置）；生产恒装配故恒挂，校验链与错误面见 relayusage.go
+			if cfg.RelayQuota != nil {
+				sr.Post("/{id}/relay-usage", relayUsageReportHandler(sdeps))
+				sr.Get("/{id}/relay-usage", relayUsageQueryHandler(sdeps))
 			}
 			sr.Post("/{id}/path", pathHandler(sdeps))
 			sr.Post("/{id}/resume-state", resumeStateHandler(sdeps))

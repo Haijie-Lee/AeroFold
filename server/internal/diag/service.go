@@ -12,11 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -115,7 +117,14 @@ func statusOf(uplink, downlink *string, bottleneck, recommendedPath string) stri
 func quotaExceeded(sum24h, incoming, quota int64) bool { return sum24h+incoming > quota }
 
 // Service 链路体检服务（对齐 files/session.Service 模式：只持 DB，SQL 直跑 store.Pool）。
-type Service struct{ DB *store.Pool }
+// RelayQuota 可选（U-M2-06 T1）：非 nil 时 Submit 提交后并账 relayquota 统一月账
+// （C10 核销并入统一账；诊断账与月账独立判定并存——Submit 既有 24h 配额判定不动）；
+// nil → 跳过并账（既有单测/既有装配不受影响）。注入点 = main.go diag 装配处，与
+// httpapi sessionDeps.RelayQuota 同一实例（R2-A2）。
+type Service struct {
+	DB         *store.Pool
+	RelayQuota *relayquota.Service
+}
 
 // NewService 装配入口（main.go Task 3 消费；plan §6 逐字）。
 func NewService(db *store.Pool) *Service { return &Service{DB: db} }
@@ -202,12 +211,17 @@ func (s *Service) Submit(ctx context.Context, deviceID string, in SubmitInput, n
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// 行归属校验（check_id+device_id，404 面）+ completed 复检投影。mbps 以
-	// ::text 读回（NUMERIC → 十进制串；列可空 → NULL 直扫 *string 为 nil）
+	// ::text 读回（NUMERIC → 十进制串；列可空 → NULL 直扫 *string 为 nil）。
+	// adopted_by_session（0004 列，U-M2-06 T1 扩读）：会话收养键——并账 relayquota
+	// 月账的会话侧幂等键来源（R1-F2：SubmitInput 无 SessionID，禁传空串——空串
+	// 会让 PK=("","diag") 全局碰撞）。*string 承接 NULL（未被会话收养 → 跳过并账）；
+	// 只读不写：本列写入方属后续单元，禁越界（plan T1 来源钉死）。
 	var uplink, downlink, bottleneckCol, recommendedCol *string
+	var adoptedBySession *string
 	if err := tx.QueryRow(ctx,
-		`SELECT uplink_mbps::text, downlink_mbps::text, bottleneck, recommended_path
+		`SELECT uplink_mbps::text, downlink_mbps::text, bottleneck, recommended_path, adopted_by_session
 		   FROM link_checks WHERE check_id = $1 AND device_id = $2`,
-		in.CheckID, deviceID).Scan(&uplink, &downlink, &bottleneckCol, &recommendedCol); err != nil {
+		in.CheckID, deviceID).Scan(&uplink, &downlink, &bottleneckCol, &recommendedCol, &adoptedBySession); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -338,7 +352,20 @@ func (s *Service) Submit(ctx context.Context, deviceID string, in SubmitInput, n
 		}
 		return fmt.Errorf("%w: check %s already completed", ErrConflict, in.CheckID)
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	// 并账统一配额账（U-M2-06 T1，C10 核销并入）：仅 relay 探针字节 >0 且已收养
+	// 才 Record——0 字节先占 (session,diag) 幂等键会吸收后续真实上报（C10 并账
+	// 系统性归零陷阱）；未收养（NULL）无会话键可挂。事务已提交，记账失败只 warn
+	// 不回滚 Submit（少算=安全向，plan T1 逐字）；同会话多 check 首报钉键=少算方向
+	//（安全向）。G4：日志不带 sid/device_id 明文。
+	if s.RelayQuota != nil && in.ProbeBytesViaRelay != nil && *in.ProbeBytesViaRelay > 0 && adoptedBySession != nil {
+		if _, rErr := s.RelayQuota.Record(ctx, deviceID, *adoptedBySession, "diag", *in.ProbeBytesViaRelay, now); rErr != nil {
+			slog.Warn("diag submit relay usage record failed", "err", rErr)
+		}
+	}
+	return nil
 }
 
 // Snapshot 快照响应投影（plan §6 逐字）：RecommendedPath/Bottleneck/UplinkMbps/

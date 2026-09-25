@@ -24,6 +24,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/relayoffer"
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
@@ -62,6 +63,11 @@ type sessionDeps struct {
 	// 非 nil 但 key 未配（Configured=false）→ 路由照挂（503）、推送跳过+计数
 	//（plan §3.7 降级语义，relayoffer_handler.go warnTicketKeyOnce）。
 	RelayOffer *relayoffer.Service
+	// RelayQuota 单设备中继配额账本（U-M2-06 T1 装配；POST/GET relay-usage 双路由
+	// 消费）。nil 容忍沿 Files 判例：缺席时仅不挂 relay-usage 双路由（router.go），
+	// 组内既有路由不受影响；生产 main.go 恒装配（env=0 也装配——R2-B5，off 语义=
+	// Remaining 内 unlimited，记账不受 off 影响）。
+	RelayQuota *relayquota.Service
 }
 
 // ---- 出站 WS 载荷（§4 出站事件逐字表键名） ----

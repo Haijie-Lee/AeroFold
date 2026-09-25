@@ -69,12 +69,20 @@ var (
 		Name: "aerofold_stun_requests_total",
 		Help: "STUN 观测面请求数（按 result=respond|drop|malformed|respond_alt 分桶；限流超限计入 drop；respond_alt=经备口回包）",
 	}, []string{"result"})
+	// relayQuotaRejections 中继配额门槛计数器（U-M2-06 T2 plan 矩阵「观测三件套」
+	// 逐字）：reason=quota（门槛 429 拒——双方任一超额）|degraded（PG 错误
+	// fail-open 放行留痕——限额是成本闸非安全闸，拒/放行两向皆可观测）。label
+	// 只经调用点字面值进入（C8 闭集纪律同族）。
+	relayQuotaRejections = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "aerofold_relay_quota_rejections_total",
+		Help: "中继配额门槛计数（按 reason=quota|degraded 分桶；429 拒绝记 quota，PG 错误放行记 degraded）",
+	}, []string{"reason"})
 )
 
-// registerBusinessMetrics 八计数器一次性挂默认 registry（仅经 metricsOnce 达；
+// registerBusinessMetrics 九计数器一次性挂默认 registry（仅经 metricsOnce 达；
 // sync.Once 守护 MustRegister——测试内重复触达不 panic，判例同上三计数器）。
 func registerBusinessMetrics() {
-	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers, wsInbound, stunRequests)
+	prometheus.MustRegister(ipv6CandidateSessions, ipv6Established, ghostFiltered, diagChecks, diagProbeBytes, relayOffers, wsInbound, stunRequests, relayQuotaRejections)
 }
 
 // CountIPv6CandidateSession 口径①：首次出现有效 ipv6 候选的会话数 +1（Task 3
@@ -147,4 +155,12 @@ func CountWSInbound(typ, result string) {
 func CountSTUNRequest(result string) {
 	metricsOnce.Do(registerBusinessMetrics)
 	stunRequests.WithLabelValues(result).Inc()
+}
+
+// CountRelayQuotaRejection 中继配额门槛计数（U-M2-06 T2；唯一调用点 =
+// relayOfferHandler 门槛分支）：reason ∈ quota|degraded 闭集字面值——quota=
+// 超额 429 拒，degraded=PG 错误 fail-open 放行留痕（C8 纪律同上）。
+func CountRelayQuotaRejection(reason string) {
+	metricsOnce.Do(registerBusinessMetrics)
+	relayQuotaRejections.WithLabelValues(reason).Inc()
 }
