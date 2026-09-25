@@ -76,6 +76,7 @@
 ```rust
 // identity.rs —— 身份与指纹
 pub const ALPN: &str = "aerofold/1";
+pub const SERVER_NAME: &str = "aerofold";   // connect(addr, ·) 的 server_name 占位（SNI 不参与验证；quinn 0.11 端点级不可配——R8 勘误④）
 pub struct Identity { /* cert_der: CertificateDer<'static>, key_der: PrivateKeyDer<'static>, fp: [u8; 32] */ }
 impl Identity {
     pub fn generate() -> Result<Self, TransportError>;   // rcgen ephemeral 自签，ECDSA P-256
@@ -136,7 +137,8 @@ impl PathController {
 // 再读对端 39B**；FPX_DEADLINE 内未齐→RelayOnly("fpx")，punch 不启动。
 
 // conn.rs（litmus P9 补：QuicConn 构造形态）——
-pub struct QuicConn { /* conn: quinn::Connection, send: quinn::SendStream, recv: quinn::RecvStream, in/out: AtomicU64 */ }
+pub struct QuicConn { /* conn: quinn::Connection, send: quinn::SendStream, recv: quinn::RecvStream, bytes_in/bytes_out: AtomicU64 */ }
+// 注：矩阵原记 "in/out: AtomicU64"，落码改 bytes_in/bytes_out——in 为 Rust 关键字（R8 勘误⑥）。
 pub async fn accept_or_open(conn: quinn::Connection, is_client: bool) -> Result<QuicConn, TransportError>;
 // is_client=true→conn.open_bi()（流索引 0）；false→conn.accept_bi()；构造即完成流建立，QuicConn 的
 // AsyncRead/AsyncWrite 直通 recv/send 并更新自计数（计数域=stream 0 应用字节，litmus P9）。
@@ -211,7 +213,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 步骤（TDD：先红后绿）：
 1. identity.rs 按 §契约矩阵实现（Identity::generate/pin_verifier/fingerprint）。
-2. conn.rs：`QuicConn` 包装 `quinn::Connection` 的单条双向流（open_bi 对 client / accept_bi 对 server 各一条，本单元约定流索引 0）→ 实现 AsyncRead+AsyncWrite+stats（计数域=该流应用字节）。工厂 `endpoint_from_socket(sock: std::net::UdpSocket, is_server: bool, expected_fp: [u8;32], identity: &Identity) -> Result<quinn::Endpoint, TransportError>`：TransportConfig 设 keep_alive(12s)/idle_timeout(30s)；服务端 ServerConfig::with_single_cert + **alpn_protocols 声明 ALPN（服务端同须声明，漏设=握手 NoApplicationProtocol，R3-F3）**；客户端 rustls ClientConfig+pin_verifier+ALPN(aerofold/1)+server_name 用 "aerofold"（SNI 不参与验证）。
+2. conn.rs：`QuicConn` 包装 `quinn::Connection` 的单条双向流（open_bi 对 client / accept_bi 对 server 各一条，本单元约定流索引 0）→ 实现 AsyncRead+AsyncWrite+stats（计数域=该流应用字节）。工厂 `endpoint_from_socket(sock: std::net::UdpSocket, is_server: bool, expected_fp: [u8;32], identity: &Identity) -> Result<quinn::Endpoint, TransportError>`：TransportConfig 设 keep_alive_interval(12s)/max_idle_timeout(30s)（quinn 0.11.12 实名——plan 伪码 keep_alive/idle_timeout 经 R8 勘误①②落码）；服务端 rustls::ServerConfig.with_single_cert + **alpn_protocols 声明 ALPN（服务端同须声明，漏设=握手 NoApplicationProtocol，R3-F3；quinn with_single_cert 无 ALPN 挂点，经 QuicServerConfig::try_from+with_crypto 装配——R8 勘误③）**；客户端 rustls ClientConfig+pin_verifier+ALPN(aerofold/1)+server_name 用 "aerofold"（SNI 不参与验证；server_name 在 connect(addr, SERVER_NAME) 传入——R8 勘误④）。
 3. 具名测试（≥7）：identity_generate_fingerprint_len（fp 全 32B 非全零）、pin_verifier_accepts_match、pin_verifier_rejects_mismatch（负向）、quic_conn_echo_loopback（本机 Endpoint 对拨，1KiB 回显）、quic_conn_stats_counting（echo 后 bytes_in/out==1024）、quic_idle_config_set（TransportConfig 取值断言或构造不 panic）、handshake_rejects_wrong_fp（对端用不同 Identity 服务端→客户端握手 Err）。
 
 验证期望：`cargo test -p aerofold-transport-quic --lib 2>&1 | grep -c "test result: ok"` = 1（单 lib target 一行 ok）；`cargo test -p aerofold-transport-quic --lib -- --list 2>/dev/null | grep -c "identity::"` ≥ 3 且 `grep -c "conn::"` ≥ 4（具名测试按模块天然分布：identity 3 + conn 4）；`cargo test --workspace` 既有三 crate 用例零红。
@@ -330,6 +332,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 - 2026-09-25 R1 双声部预记（R1-B4/R1-B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
 - 2026-09-25 闸口（gate）三项偏差登记（gate-F3，保守方向，编排者裁定接受）：①验证矩阵较 stage1 前提 6 收窄——LAN/双家宽互打从基线降为挂起（触发器=第二台可协调设备/网络可用），容器矩阵降为可选加分项；本机 loopback 双地址承担状态机与传输语义验收；②前提 5 的 SG 降级菜单未选「公共 STUN/udppunch 对端回告」，本单元 srflx=外部注入（quicprobe CLI），两菜单项留 SG 放行后补证时择用；③G4 指纹口径放宽——SPKI 指纹（公钥哈希）可记录（stage1「指纹前 8 口径」过严，公钥哈希非机密；票/sid 前 8 口径不变）。
+- 2026-09-25 T1 执行期勘误（R8：quinn 0.11.12 / quinn-proto 0.11.18 / rustls 0.23.45 API 实证，T1 验证全过后落痕；契约矩阵 conn.rs/identity.rs 段与 T1 任务块已同步修订）：①伪码 keep_alive(12s)→落码 `TransportConfig::keep_alive_interval(Some(QUIC_KEEP_ALIVE))`；②伪码 idle_timeout(30s)→落码 `TransportConfig::max_idle_timeout(Some(IdleTimeout))`（`IdleTimeout::try_from(Duration)`）；③服务端 ALPN：quinn `ServerConfig::with_single_cert` 无 ALPN 挂点→自建 `rustls::ServerConfig` 设 `alpn_protocols` 后经 `quinn::crypto::rustls::QuicServerConfig::try_from`+`ServerConfig::with_crypto` 装配；④server_name 非端点级配置（quinn 在 `endpoint.connect(addr, name)` 传入）→调用方用新增 `identity::SERVER_NAME: &str = "aerofold"`（additive 常量）；⑤客户端形态装配=`Endpoint::new(cfg, None, sock, runtime)` 后 `set_default_client_config(ClientConfig)`（plan 伪码原意为构造期传入客户端配置）；⑥QuicConn 计数字段矩阵注释 "in/out"→落码 `bytes_in/bytes_out`（`in` 为 Rust 关键字）；⑦additive：`QuicConn::connection() -> &quinn::Connection` 访问器（T3 controller 开 stream 1 控制流所需）。
 
 ---
 *审查总结：R1 24 项（A17+B12，去重）→R2 11 项（A5+B6）→R3 5 项（A3+B2）→fresh 复验 0 FAIL→闸口 3P2+3P3 放行落修 4→litmus 27 点位（硬伤 3：P5 命名漂移/P11 PunchError/P21 testutil；协议级 1：P14 跨流屏障；V4 缝隙 1：P17；轻注记 22）——全部落修，User Challenge 0；收敛轮次 R3+阶梯①复验；技能消费裁定 8 行（采用 3/显式空 1/弃用 4）；P2 处置=闸口三项偏差 §8 登记。routing.yaml 过期（U-M2-03 产物）裁定不重装——技能面已由彩排三建议覆盖（ledger Ruling）。审计全文=.caliber/review-logs/2026-09-25-u-m2-05-quic-punch-plan.md。NO UNRESOLVED。*
