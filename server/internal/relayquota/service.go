@@ -1,9 +1,9 @@
 // Package relayquota 实现单设备中继流量配额账本（U-M2-06 T1；plan 契约矩阵
 // 「新包 server/internal/relayquota/」节逐字）：relay_usage_events 幂等事件表
-//（PK (session_id, reporter)——同会话同报告方恰一次）+ device_relay_usage 月账
-//（PK (device_id, month)——UTC 日历月窗口键）。持久化=PG 否 Redis（ratelimit
+// （PK (session_id, reporter)——同会话同报告方恰一次）+ device_relay_usage 月账
+// （PK (device_id, month)——UTC 日历月窗口键）。持久化=PG 否 Redis（ratelimit
 // 先例+低频账不值第二存储，§0 分歧裁定）。off 语义 = QuotaBytes<=0 → unlimited
-//（判定放行，记账无条件执行不受 off 影响——R2-B5：恒装配 env=0 也装配，
+// （判定放行，记账无条件执行不受 off 影响——R2-B5：恒装配 env=0 也装配，
 // quota_gate_default_off_never_blocks 两种装配读法分叉在此收口）。
 // fail-open 纪律：PG 不可用 → 判定放行（Evaluate 收口）+上层计数；记账/查询
 // 路径如实返回错误（fail-open 只保护判定路径，plan 矩阵钉死）。
@@ -40,10 +40,10 @@ func NewService(db *store.Pool, quotaBytes int64) *Service {
 
 // Record 落一次用量上报（幂等双保险，plan 矩阵逐字）：BEGIN → 事件表 INSERT ON
 // CONFLICT (session_id, reporter) DO NOTHING → 仅插入行数=1 才 upsert 月账
-//（重放在此被 RowsAffected 门吸收，账不增——R2 幂等缺口多算=误伤方向的反面）→
+// （重放在此被 RowsAffected 门吸收，账不增——R2 幂等缺口多算=误伤方向的反面）→
 // COMMIT。返回 recorded=false = 重复上报（幂等吸收；POST 语义是「通知」非「创建
 // 资源」→ 上层 200 非 409，plan 钉死此裁定）。now 注入事件 reported_at 与月键
-//（GC5：测试零 sleep）；月账 updated_at 用 DB now()（矩阵 SQL 逐字）。
+// （GC5：测试零 sleep）；月账 updated_at 用 DB now()（矩阵 SQL 逐字）。
 func (s *Service) Record(ctx context.Context, deviceID, sessionID, reporter string, bytes int64, now time.Time) (bool, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *Service) Record(ctx context.Context, deviceID, sessionID, reporter stri
 // ——禁 quota-left 反推：unlimited 时 left=MaxInt64 反推必溢出，R1-F8）；
 // QuotaBytes<=0 → left=math.MaxInt64 + unlimited=true（off 语义；记账不受 off 影响，
 // 判定放行）。PG 错误如实上抛——fail-open 语义在谓词层收口（Evaluate），本层不吞错
-//（R1-F13：查询路径不做 fail-open 假 200）。
+// （R1-F13：查询路径不做 fail-open 假 200）。
 func (s *Service) Remaining(ctx context.Context, deviceID string, now time.Time) (used, left int64, unlimited bool, err error) {
 	if err := s.DB.QueryRow(ctx,
 		`SELECT bytes_used FROM device_relay_usage WHERE device_id = $1 AND month = $2`,
@@ -107,7 +107,7 @@ type Verdict struct {
 // Evaluate 谓词纯函数（包级可单测；fail-open 在此层收口，plan 矩阵逐字）：
 // err!=nil → 放行 + Degraded + Left 钉 math.MaxInt64（R2-B1：禁零值——零值会让
 // 上层 left<=0 判定先触发变 fail-closed）；unlimited → 放行；left<=0 → 拒
-//（含超额负 left——429 details 如实携带，语义「余量已穿底」）。
+// （含超额负 left——429 details 如实携带，语义「余量已穿底」）。
 func Evaluate(v Verdict, err error) Verdict {
 	if err != nil {
 		return Verdict{Allowed: true, Degraded: true, Left: math.MaxInt64}

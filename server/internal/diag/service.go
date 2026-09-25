@@ -118,7 +118,7 @@ func quotaExceeded(sum24h, incoming, quota int64) bool { return sum24h+incoming 
 
 // Service 链路体检服务（对齐 files/session.Service 模式：只持 DB，SQL 直跑 store.Pool）。
 // RelayQuota 可选（U-M2-06 T1）：非 nil 时 Submit 提交后并账 relayquota 统一月账
-//（C10 核销并入统一账；诊断账与月账独立判定并存——Submit 既有 24h 配额判定不动）；
+// （C10 核销并入统一账；诊断账与月账独立判定并存——Submit 既有 24h 配额判定不动）；
 // nil → 跳过并账（既有单测/既有装配不受影响）。注入点 = main.go diag 装配处，与
 // httpapi sessionDeps.RelayQuota 同一实例（R2-A2）。
 type Service struct {
