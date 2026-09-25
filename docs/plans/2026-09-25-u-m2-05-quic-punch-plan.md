@@ -132,6 +132,8 @@ impl PathController {
 
 // freeze.rs —— 冻结晋升（走 QUIC 控制流 stream 1；数据流 stream 0 承载应用字节）
 pub const FREEZE: u8 = 0x01;  pub const FREEZE_ACK: u8 = 0x02;   // 线格式 9B：1B type + u64BE count（count=stream 0 应用字节自计数）
+// 晋升发起方选举（R2-F-R2A-2）：**host 恒为发起方，guest 只 ACK**（角色确定性=无发起竞态）；
+// guest 收 FREEZE 后比对 count 与自身自计 bytes_in，一致回 ACK。
 // 晋升序：发起方停写→发 FREEZE(last_seq)→对端 ACK(echo last_seq)→计数一致→双方原子换 active→
 // 中继 conn 关闭；ACK 超时/计数不符→弃晋升（QUIC 关闭，留在中继）。
 
@@ -218,10 +220,10 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 画像: 性质=新增; 难度=集成; 领域词=[探针工具, 独立 crate, JSONL 出口]
 
 步骤：
-1. tools/quicprobe/（独立 crate，不挂 workspace——照 tools/pairprobe/Cargo.toml 先例：`[workspace]` 空表守卫+钉版注释）。依赖与来源分工：quinn/rcgen/rustls/tokio/ring 版本**照抄根 Cargo.toml [workspace.dependencies] 解析后实际版本**（`cargo tree -p aerofold-transport-quic | head` 查询后回填）；clap(derive)/serde_json(preserve_order)/anyhow **照抄 tools/pairprobe/Cargo.toml 的钉版**（此三件不在根表，R1-F15）；另加 `aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }`（path 依赖，版本天然同步）。
-2. 两个场景：`selftest`（单进程：内存 relay+本机 UDP 全链：FPX→race→QUIC→晋升→写读→杀 QUIC→回退，逐事件打印）；`pair`（双进程直注候选：`--role host|guest --sid S --peers ip:port[,…] --listen ip:port`——同 sid/tag 配对，跳过 FPX 直接 race+QUIC+写读 1MiB）。回退触发两旗标：`--kill-after Ns`（**计时起点=Promoted 事件**，R1-F10）与 `--kill-before-promote`（事件旗标：收到 FREEZE 帧前杀 QUIC conn）。出口=末行单行 JSON：`{"scenario":…,"promoted":true|false,"fallback":…,"bytes":N,"events":[…]}`。
+1. tools/quicprobe/（独立 crate，不挂 workspace——照 tools/pairprobe/Cargo.toml 先例：`[workspace]` 空表守卫+钉版注释）。依赖与来源分工：quinn/rcgen/rustls/ring/tokio 版本**照抄根 Cargo.toml [workspace.dependencies] 解析后实际版本**；**quinn/rustls/ring 三件必须整行照抄（含 default-features=false 与 features 集），仅把 version 换成解析后精确值——禁只抄版本号**（独立 workspace 不跨 feature unification，defaults 会拉 aws-lc-rs 撞 R1 同款炸点，R2-F-R2A-1）；clap(derive)/serde_json(preserve_order)/anyhow **照抄 tools/pairprobe/Cargo.toml 的钉版**（此三件不在根表，R1-F15）；另加 `aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }`（path 依赖，版本天然同步）。
+2. 两个场景：`selftest`（单进程：内存 relay+本机 UDP 全链：FPX→race→QUIC→晋升→写读→杀 QUIC→回退，逐事件打印）；`pair`（双进程直注候选：`--role host|guest --sid S --peers ip:port[,…] --listen ip:port`——同 sid/tag 配对，跳过 FPX 直接 race+QUIC+写读 1MiB）。回退触发两旗标：`--kill-after Ns`（**计时起点=Promoted 事件**，R1-F10）与 `--kill-before-promote`（事件旗标：**落在 guest 侧（FREEZE 接收方）——在收到 FREEZE 帧前杀 QUIC conn**；host 恒为发起方不收 FREEZE，该旗标落 host 侧永不触发，R2-F-R2A-2）。出口=末行单行 JSON：`{"scenario":…,"promoted":true|false,"fallback":…,"bytes":N,"events":[…]}`。
 
-验证期望：`cargo run --manifest-path tools/quicprobe/Cargo.toml -- selftest`，exit 0 且末行 JSON 含 `"promoted":true` 与 `"fallback":true`（先晋升后回退两段都跑到）；`cargo build --manifest-path tools/quicprobe/Cargo.toml --release` exit 0。
+验证期望：`cargo run --manifest-path tools/quicprobe/Cargo.toml -- selftest`，exit 0 且末行 JSON 含 `"promoted":true` 与 `"fallback":true`（先晋升后回退两段都跑到）；`cargo build --manifest-path tools/quicprobe/Cargo.toml --release` exit 0；`cargo tree --manifest-path tools/quicprobe/Cargo.toml | grep -c aws-lc-rs || true` = 0（**tools 侧独立 workspace 不被 V1 根表断言覆盖，此处为独立负向锚，R2-F-R2A-1**）。
 
 ### T5 — 实链验证矩阵
 
@@ -231,7 +233,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 1. 场景 A（本机 loopback 双进程）：build release 后两终端跑 pair（role host/guest，peers 互指 127.0.0.1 端口），双向 1MiB + kill-after 回退。实录行脱敏（规程见 T6/V7）入证据。
 2. 场景 B（本机跨地址双进程）：两进程分别绑 127.0.0.2 与 127.0.0.1（Windows loopback 整段 /8 可绑，R1-F4——不依赖 docker/跨平台二进制），peers 互指对侧地址；同上实录。docker 双容器为**可选加分项**（本机 docker 可用时 rust:1-bookworm 容器内构建 linux 产物再跑；不可用不阻塞，零降级声明的义务——loopback 已覆盖地址形态差异）。
 3. 场景 C（真实 NAT）与公网 STUN：挂起补证（§0 挂起表）；证据里以降级口径声明「loopback 矩阵验收状态机与传输语义本体；NAT 穿越语义未实测」。
-4. 故障注入（场景 A 基础上）：`--kill-after 1s`（晋升后 1s）/`--kill-after 5s`（晋升后 5s）/`--kill-before-promote`（晋升前一瞬）三档各 3 轮——**每档 3 轮全 PASS 才算过（U-M2-02 强度验收纪律：单轮 PASS 无证据力）**；失败形态归因（同形重复=确定性缺陷）。
+4. 故障注入（场景 A 基础上）：`--kill-after 1s`（晋升后 1s，host/guest 任一侧）/`--kill-after 5s`（晋升后 5s）/`--kill-before-promote`（晋升前一瞬，**落 guest 侧终端**——见 T4 旗标定义，R2-F-R2A-2）三档各 3 轮——**每档 3 轮全 PASS 才算过（U-M2-02 强度验收纪律：单轮 PASS 无证据力）**；失败形态归因（同形重复=确定性缺陷）。
 5. **降级出货判据承接（R1-B4）**：任一档 3 轮出现同形 FAIL → 停：归因实录入证据 → 若根因在晋升层且当日不可修 → 按 §0 选定记录以 B 形态出货（**V4 中冻结相关用例子集转挂起**——子集枚举由编排者裁定记录在降级出货裁定时给出，R2-B6；V6 两分支核销以裁定记录为准，不得以降级出货规避可修复缺陷）→ **升级编排者裁定后方可继续**；执行者不得自行裁断改断言或跳档。
 
 验证期望：场景 A/B 末行 JSON `"promoted":true` 且 kill 档 `"fallback":true`；9 轮故障注入零挂死零重复（对端字节计数恰等）；证据文件 §实链 含全部实录行。
@@ -256,9 +258,9 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 | V2 | 身份与 pin：identity:: ≥3 + conn:: ≥4 具名测试 PASS 含 reject 负向；指纹 32B；ALPN=aerofold/1 | T1 |
 | V3 | punch：punch:: ≥8 具名测试 PASS；punch.rs `.connect( \|\| true`=0；loopback race 实测 <window | T2 |
 | V4 | 状态机：controller:: ≥11 具名测试 PASS（**含 controller_handshake_timeout 与 controller_consumed_prefix_reported**）；晋升字节连续性（65536+65536=131072 恰等零重零失）；freeze 三失败路径（计数不符/ACK 超时/QUIC 死）+握手超时各有独立用例 | T3 |
-| V5 | 探针：selftest 末行 JSON promoted=true 且 fallback=true；release build 成功 | T4 |
-| V6 | 实链：场景 A/B 实录在证据；故障注入 3 档×3 轮全 PASS（或 T5 步 5 降级出货判据已走完+编排者裁定记录）；降级口径声明在场 | T5 |
-| V7 | G4+G2：证据落盘前完整 sid 字面 grep=0 自验记录；四空 diff 断言全过 | T6 步 2 |
+| V5 | 探针：selftest 末行 JSON promoted=true 且 fallback=true（**B 形态出货时 promoted 相关断言随 T5 步 5 一并转挂起，与 V4 同口径，R2-F-R2A-3**）；release build 成功；tools 侧 aws-lc-rs=0 | T4 |
+| V6 | 实链：场景 A/B 实录在证据；故障注入 3 档×3 轮全 PASS（或 T5 步 5 降级出货判据已走完+编排者裁定记录——**B 形态出货时本行 promoted 相关子句一并转挂起，R2-F-R2A-3**）；降级口径声明在场 | T5 |
+| V7 | G4+G2：证据落盘前完整 sid 字面 grep=0 自验记录（规程见 T6 步 1）；四空 diff 断言全过（T6 步 2） | T6 步 1-2 |
 | V8 | 回归：cargo test --workspace 全绿（既有三 crate 零红）；go test -race 23 包 ok（U-M2-04 口径）；分支 workflow_dispatch 三 job 绿 | T6 步 3-4 |
 
 ## §6 风险登记
@@ -282,7 +284,7 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 
 （T0⑤ 同域登记表检查结果与收尾期勘误回写落点。）
 
-- 2026-09-25 R1 双声部预记（B4/B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器**以 stage1-alignment.md 触发器为基础统一**（阶段4 行补 FR-8.6+FR-10.6 双锚；QoS/TCP 行补充分支与场景注记）——以本 plan 三行现文为准，非 stage1 原文逐字（R2-B4 措辞校正）。
+- 2026-09-25 R1 双声部预记（B4/B6）：①降级出货判据已承接至 T5 步 5（本 v2 落修，非遗留）；②§0 挂起表阶段4/QoS/TCP 三行触发器为 stage1-alignment.md 原文的**有意超集扩写**（阶段4 行补 FR-8.6+FR-10.6 双锚与传输层依赖触发；QoS/TCP 行补充分支与场景注记），非逐字统一（R2-B4/F-R2A-4 双轮校正）——以本 plan 三行现文为准。
 
 ---
 *审查总结：（工序 3/3.5/4 完成后回填：发现数/分类分布/收敛轮次/技能消费裁定数/未决项。）*
