@@ -21,3 +21,9 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "s
 snow = "0.10.0"
 futures = "0.3.34"
 base64 = "0.23.1"
+# U-M2-05 T0 追加（钉版出处 = docs/plans/2026-09-25-u-m2-05-quic-punch-plan.md §契约矩阵 + 附录 A.1 回填）：
+# default-features=false + ring——防 aws-lc-rs 经 feature unification 混入（R1，Windows 构建炸点）；
+# 解析实测回填（cargo build -p aerofold-transport-quic，2026-09-25）：quinn 0.11.12 / rcgen 0.13.2 / ring 0.17.14。
+quinn = { version = "0.11", default-features = false, features = ["rustls", "ring", "runtime-tokio", "log"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 ring SHA-256，根表须有条目（0.17=当前生态主流线，解析后回填实测）

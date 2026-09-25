@@ -32,6 +32,8 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 
 四件钉版（执行时最新 stable，`cargo add` 自动解析 + `Cargo.lock` 核对）：
 
+> [MODIFIED 2026-09-25] U-M2-05 T0：本附录 A.1 表追加三行 quinn/rcgen/ring（钉版出处 = docs/plans/2026-09-25-u-m2-05-quic-punch-plan.md §契约矩阵；解析实测 = `cargo build -p aerofold-transport-quic` + `Cargo.lock`，2026-09-25；R1 负向断言 `cargo tree | grep -c aws-lc-rs` = 0 通过）：
+
 | 依赖 | 版本 | 用途（U-M2-02） |
 |---|---|---|
 | tokio-tungstenite | **0.30.0**（features=`["rustls-tls-webpki-roots"]`） | WS 客户端 + rustls 传输 |
@@ -39,6 +41,9 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 | snow | **0.10.0** | Noise_XX E2E 握手（T7） |
 | futures | **0.3.34** | StreamExt/SinkExt（split 读/写并发） |
 | base64 | **0.23.1** | JWT payload base64url 解码（`URL_SAFE_NO_PAD` 引擎，litmus#5 同口径） |
+| quinn | **0.11.12**（default-features=false，features=`["rustls","ring","runtime-tokio","log"]`） | QUIC 传输（U-M2-05 T0；ring provider 防 aws-lc-rs feature unification，R1；随行 quinn-proto 0.11.18 / quinn-udp 0.5.15） |
+| rcgen | **0.13.2**（default-features=false，features=`["ring","pem"]`） | ephemeral 自签证书（U-M2-05 T0） |
+| ring | **0.17.14**（default-features=false） | T1 直用 ring SHA-256 + rustls/quinn/rcgen 共同 provider（U-M2-05 T0） |
 
 源码落点：`~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/<crate>-<version>/`（`cargo fetch` 已下载，litmus#3）。
 

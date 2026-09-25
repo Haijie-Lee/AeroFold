@@ -1,0 +1,16 @@
+[package]
+name = "aerofold-transport-quic"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AeroFold QUIC 打洞 fast-path：身份钉扎 + UDP 竞速 + 冻结晋升（U-M2-05）"
+
+[dependencies]
+# 依赖一律经 [workspace.dependencies] workspace = true 引用（照 transport-relay 先例；钉版出处 = 附录 A.1）。
+# aerofold-transport 为内部 crate，用 path 形态（workspace.dependencies 表不收内部 crate，同 transport-relay）。
+aerofold-transport = { path = "../aerofold-transport" }
+quinn = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+ring = { workspace = true }
+tokio = { workspace = true }
