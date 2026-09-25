@@ -103,7 +103,9 @@
 - [x] 微差：tag radius 3px、-webkit-font-smoothing、::selection、
   复制/手动刷新按钮两行布局、接收端卡片指纹行 11px
 - [x] 卡片层溢出：11 处表格加 `.af-tbl-wrap` 横向滚动兜底；补搬 hifi 两段
-  @media；`.af-page` 类化（2026-09-25 晚实施，实证见 §五）
+      @media；`.af-page` 类化（2026-09-25 晚实施，实证见 §五）
+- [x] hifi 第三段 @media（640px，onboarding 专属）随引导层保真重建补搬；
+      引导层四偏离登记见 U-M2-08 checklist §3-6/7/8（2026-09-26）
 
 ## 四、第二批实施的新实证（2026-09-25，三端全量对拍门 9/9 绿）
 
