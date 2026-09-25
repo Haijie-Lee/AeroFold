@@ -21,6 +21,8 @@ use aerofold_transport_relay::{ReportAck, ReportError, UsageReporter};
 const SID: &str = "0123456789abcdef0123456789abcdef";
 /// 测试等待上界：防 mini server 意外挂死拖垮套件。
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// I-1 预算测试用收缩预算（禁用 5s 默认预算跑测试——测试须秒级）。
+const BUDGET_100MS: Duration = Duration::from_millis(100);
 
 /// mini HTTP server：收一个完整定长请求（头部终止 + Content-Length 体）→ 回固定字节
 /// → 把捕获的请求原样交还测试断言。返回 (base_url, port, 请求捕获句柄)。
@@ -215,4 +217,48 @@ async fn get_candidates_parses_server_envelope() {
     );
     assert!(sent.contains("Authorization: Bearer tok\r\n"));
     assert!(!sent.contains("Content-Length:"));
+}
+
+/// I-1 半僵 server：accept 后不读不应答。socket 须持住越过预算窗——提前 drop 会以
+/// EOF(Protocol) 而非超时(Io) 终结客户端等待，测试前提即失真；60s 后自行退场
+/// （进程退出亦会收走线程，不阻塞套件）。
+fn spawn_silent_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (_sock, _) = listener.accept().expect("accept");
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// ⑥（I-1 配套）：挂起形态下 exchange 以 100ms 预算快速返回 Io——收尾上报链路
+/// 禁止永久 Pending（conn.rs poll_shutdown 挂死防线：挂起比失败更糟）；
+/// 超时映射 ReportError::Io（审查裁定）。
+#[tokio::test]
+async fn exchange_hang_within_budget_returns_io_quickly() {
+    let base = spawn_silent_server();
+    let client = ReportClient::new(base, "tok");
+    let started = std::time::Instant::now();
+    // 外层 2s 护栏：预算未接线（RED 形态）在此断言失败而非挂死套件
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        client
+            .exchange(
+                "POST",
+                &format!("/api/v1/sessions/{SID}/relay-usage"),
+                Some(r#"{"reporter":"host","bytes":8}"#),
+                BUDGET_100MS,
+                BUDGET_100MS,
+            )
+            .await
+    })
+    .await;
+    let elapsed = started.elapsed();
+    let resp = result
+        .unwrap_or_else(|_| panic!("exchange 不受预算约束（elapsed {elapsed:?}）——I-1 回归"));
+    assert!(
+        matches!(resp, Err(ReportError::Io(_))),
+        "expected Io, got {resp:?}"
+    );
+    assert!(elapsed < Duration::from_secs(2), "须快速返回，实际 {elapsed:?}");
 }

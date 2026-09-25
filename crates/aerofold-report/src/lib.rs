@@ -11,6 +11,9 @@
 //! - 响应解析仅支持 `HTTP/1.1 2xx` + `Content-Length` 定长体；`Transfer-Encoding:
 //!   chunked`、重定向（3xx）、1xx informational、HTTP/1.0 一律 `ReportError::Protocol`
 //!   显式失败——本客户端是单请求短连接（Connection: close），不做能力协商。
+//! - 时间预算（I-1）：connect 与逐次 read 均带上界（默认 CONNECT_BUDGET/READ_BUDGET
+//!   各 5s）——超时归 `ReportError::Io`；无预算的上报链路在半僵隧道下会永久挂起
+//!   conn.rs 收尾（挂起比失败更糟——「失败只记日志不影响收尾」的前提是失败可达）。
 //!
 //! ## 端点（契约 v1.0 §3.6 / plan 矩阵 C-A、C-C）
 //!
@@ -20,10 +23,19 @@
 //!   `{"candidates":[{type,ip,port,priority}]}`（包络经 server/internal/httpapi/candidates.go
 //!   `candidatesResponse` + internal/candidates/store.go JSON tag 实文核正，2026-09-26，非 Ruling）
 
+use std::time::Duration;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use aerofold_transport_relay::{ReportAck, ReportError, UsageReporter};
+
+/// exchange 默认拨号预算（I-1）。通知语义预算：上报是通知面，超时=失败面（归 Io），
+/// conn.rs 收尾点只记日志不影响连接收尾；取值覆盖隧道/内网基址正常 RTT，非调优参数。
+const CONNECT_BUDGET: Duration = Duration::from_secs(5);
+/// exchange 默认响应读取预算（I-1）：逐次 read 的上界——半僵对端的现实形态是单次
+/// read 永久 Pending，须逐次限时而非全程限时；超时归 ReportError::Io。
+const READ_BUDGET: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 mod tests;
@@ -73,7 +85,9 @@ impl ReportClient {
                 .map_err(|e| ReportError::Protocol(format!("serialize bytes: {e}")))?,
         );
         let path = format!("/api/v1/sessions/{session_id}/relay-usage");
-        let resp = self.exchange("POST", &path, Some(&body)).await?;
+        let resp = self
+            .exchange("POST", &path, Some(&body), CONNECT_BUDGET, READ_BUDGET)
+            .await?;
         let v: serde_json::Value = serde_json::from_slice(&resp)
             .map_err(|e| ReportError::Protocol(format!("relay-usage response not json: {e}")))?;
         // C-A 响应两键恒在（幂等重放同形 recorded=false——重放不是失败面）
@@ -91,7 +105,9 @@ impl ReportClient {
     /// GET candidates（契约 §3.6 在载；对端累计列表，全状态可拉）。
     pub async fn get_candidates(&self, session_id: &str) -> Result<Vec<Candidate>, ReportError> {
         let path = format!("/api/v1/sessions/{session_id}/candidates");
-        let resp = self.exchange("GET", &path, None).await?;
+        let resp = self
+            .exchange("GET", &path, None, CONNECT_BUDGET, READ_BUDGET)
+            .await?;
         let v: serde_json::Value = serde_json::from_slice(&resp)
             .map_err(|e| ReportError::Protocol(format!("candidates response not json: {e}")))?;
         let arr = v
@@ -129,11 +145,15 @@ impl ReportClient {
 
     /// 单请求短连接交换：拨号 → 请求线形（见模块头注释）→ 收头收定长体。
     /// 返回响应体字节（2xx 已验、Content-Length 已验）。
+    /// `connect_budget`/`read_budget`：拨号与逐次 read 的时间上界（I-1——半僵
+    /// 隧道下无上界的 exchange 会永久 Pending 并挂死 conn.rs 收尾）。
     async fn exchange(
         &self,
         method: &str,
         path: &str,
         body: Option<&str>,
+        connect_budget: Duration,
+        read_budget: Duration,
     ) -> Result<Vec<u8>, ReportError> {
         // 基址解析：仅 http://（G1/契约明文边界，无 TLS 面）；authority 后余段为路径前缀
         // （隧道基址形态 http://host:port[/prefix]）
@@ -154,7 +174,18 @@ impl ReportClient {
         } else {
             format!("{authority}:80")
         };
-        let mut stream = TcpStream::connect(&dial).await.map_err(ReportError::Io)?;
+        // 拨号限时（I-1）：超时归 ReportError::Io（裁定映射——通知语义失败面，
+        // 与 TCP 失败同型，conn.rs 收尾点只记日志不影响收尾）
+        let mut stream = match tokio::time::timeout(connect_budget, TcpStream::connect(&dial)).await
+        {
+            Ok(inner) => inner.map_err(ReportError::Io)?,
+            Err(_) => {
+                return Err(ReportError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "connect budget exceeded",
+                )))
+            }
+        };
 
         // 请求线形（头序固定 = brief/测试①逐字）：GET 只有三头，POST 追加体两件
         let mut req = format!("{method} {prefix}{path} HTTP/1.1\r\nHost: {authority}\r\n");
@@ -178,7 +209,9 @@ impl ReportClient {
             if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break p + 4;
             }
-            let n = stream.read(&mut tmp).await.map_err(ReportError::Io)?;
+            let n = read_with_budget(&mut stream, &mut tmp, read_budget)
+                .await
+                .map_err(ReportError::Io)?;
             if n == 0 {
                 return Err(ReportError::Protocol(
                     "connection closed before response head".into(),
@@ -241,7 +274,9 @@ impl ReportClient {
         // 定长体：头部终止时可能已带入部分体字节，补读至满即止（不等 EOF）
         let mut resp_body = buf[head_end..].to_vec();
         while resp_body.len() < len {
-            let n = stream.read(&mut tmp).await.map_err(ReportError::Io)?;
+            let n = read_with_budget(&mut stream, &mut tmp, read_budget)
+                .await
+                .map_err(ReportError::Io)?;
             if n == 0 {
                 return Err(ReportError::Protocol("connection closed mid-body".into()));
             }
@@ -271,5 +306,21 @@ impl UsageReporter for ReportClient {
                 "no tokio runtime context for relay-usage report",
             ))),
         }
+    }
+}
+
+/// 定预算单次 read（I-1）：超时折叠为 TimedOut io 错误——超时归 ReportError::Io
+/// 的统一收口（exchange 两处 read 循环共用，避免超时映射面分叉）。
+async fn read_with_budget(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    read_budget: Duration,
+) -> std::io::Result<usize> {
+    match tokio::time::timeout(read_budget, stream.read(buf)).await {
+        Ok(n) => n,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "read budget exceeded",
+        )),
     }
 }

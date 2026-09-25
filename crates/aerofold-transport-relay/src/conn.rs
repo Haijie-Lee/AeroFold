@@ -340,7 +340,9 @@ impl AsyncWrite for RelayConn {
                 let _ = ctrl.send(Ctrl::Close(1000)).await;
                 let _ = tokio::time::timeout(CLOSE_DRAIN, shared.until_closed()).await;
                 // 收尾上报（C-B/C-A）：close 交换终结后 writer 已停发（Ctrl::Close 即退场），
-                // Shared.sent 达终值——「会话字节确定后」时点，与 stats 同源（密文域 §3.4 口径）。
+                // Shared.sent 正常路径已定值（与 drain 完成的两有界交错最多差一个在途
+                // chunk——配额遥测通知语义可接受，M1 口径）——「会话字节确定后」时点，
+                // 与 stats 同源（密文域 §3.4 口径）。
                 // 通知语义：失败只记日志不影响连接收尾（:145 fail-closed 属服务端面；
                 // 客户端重试 = plan 挂起项，触发 = 生产客户端接入批）。crate 零日志依赖
                 // （G1），stderr 直记；G3：sid 只出前 8 hex。0 字节会话不上报——C-A 体域
