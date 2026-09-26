@@ -15,10 +15,12 @@
 | 2026-09-26 | 客户端 relay-usage 上报重试策略未定（通知语义客户端不重试=R8 延期决策；真客户端接入批需定重试/退避）【2026-09-26 关闭】U-C-03 C-5 定案轻退避：run_send 终态后壳内 POST /api/v1/sessions/{id}/relay-usage（reporter=host），非 2xx/网络错退避 1s/4s/16s 共 ≤3 次重试；bytes=Ok→report.bytes_confirmed/Err→壳层累计表当前值，bytes==0 跳过，取消不上报，仍败 emit send-event usage-report-failed 不上抛；证据指针=.campaign/evidence/client/c03-sender-realwiring.md | — | closed |
 | 2026-09-26 | 工具资产登记：tools/relaypair（C-D 拨号件：--rest-session 上报 id 修正面）+tools/quicprobe relay-candidates/--freeze-window-guest-write 两扩展（U-M2-08 T3/T6）——m7-judge 兼容 relaypair 末行 JSON 需 NOTE：close_code 失败行可为 "NONE"（D-21） | 下轮验收复用时顺手 | open |
 | 2026-09-26 | QUIC 多流并行挂起（R-7） | 实测吞吐不达 NFR 或 recv 程序收编时 | open |
-| 2026-09-26 | frame_io 共用提取挂起 | recv 程序收编 | open |
+| 2026-09-26 | frame_io 共用提取挂起【2026-09-26 关闭】U-R-01 T0 收编为新 crate crates/aerofold-frameio（FrameError 型重构+send 32+9 原样绿） | — | closed |
 | 2026-09-26 | blake3/crc/fs2 实测回填版本号若与钉版漂移需复核 | 下一次根表变更 | open |
 | 2026-09-26 | cache_root 生命周期治理挂起（C-13：容量上限/LRU/过期清扫——abandoned 与 SourceLost/CacheLowSpace/StateCorrupt 例外路径镜像残留无引擎内清理路径；归属=壳层）【2026-09-26 U-C-03 报备：接线批已到未做实现，触发改写顺延】 | U-C-03 已接线，实现面归接收端程序/壳层后续批 | open |
 | 2026-09-26 | 全仓 rustfmt style_edition 漂移（T3 实证：aerofold-wire lib.rs 131 行/aerofold-report 169 行 rustfmt --check diff，toolchain 1.98.1 规则变迁所致既往面，GC5 fmt 闸已收窄为新代码面） | toolchain 对齐批/下一次 rust crate 大改——届时整仓重排单批落地 | open |
 | 2026-09-26 | controller_consumed_prefix_reported flake 观察行（U-C-02 收尾全 workspace 首跑红：transport-quic controller.rs Promoted 断言失败于并发负载；隔离 3/3 绿+全量复跑绿+Cargo.lock vs main 纯增量零既有包变动佐证与本单元无关；GC8 分诊=flake 第 1 次，两次独立复现才升级处置） | 下次全 workspace 跑再红时（第二次复现即按 flake 升级：锁单测串行或修时序依赖） | open |
 | 2026-09-26 | 严格模式 FPX 信道信任模型注记：FPX 经 relay 控制信道交换（U-C-04 裁定 D-C2a）与架构页 p2p-direct-path.md 信任模型节一致性已核——信道=Noise-E2E 中继信道，strict 复用控制面不违「禁中继兜底」数据面语义 | p2p-direct-path.md 修订或安全复审时批补注 strict 分支 | open |
 | 2026-09-26 | punch.rs while_let_loop workspace clippy 存量债 1 条（75b9bb1 前已存在，transport-quic 非触碰面——U-C-04 实证） | 下次 crates 批 | open |
+| 2026-09-26 | rusqlite bundled 编译 16.05s 基线（libsqlite3-sys cc） | CI 时长劣化或 toolchain 变更时复核 | open |
+| 2026-09-26 | WAL+synchronous=FULL 的 8MiB 分片级 commit 吞吐实测未做 | U-R-04 e2e 性能档（延期决策档） | open |
