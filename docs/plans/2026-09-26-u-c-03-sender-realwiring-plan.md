@@ -151,9 +151,9 @@ cache_root = `{app_data_dir}/mirror-cache`（AEROFOLD_IDENTITY_DIR 环境 overri
 - C-6 grep 闸（package.json script `check:no-mock`，**grep 路径用 `src`（script cwd=client/）**，彩排 F12）+ rest.ts 标注 + demoRun.ts 头注。
 - commit：`feat(U-C-03): T4 demo/mock 退场闸`。
 
-### T5 fmt 两文件 + .prettierignore + 前端全闸
-- C-8 两文件 prettier --write + 新建 .prettierignore；`pnpm build` + `npx prettier --check .` 全绿（无 test script——记录跳过，彩排 F11）。
-- commit：`fix(U-C-03): T5 fmt 两文件+.prettierignore+前端闸`。
+### T5 fmt 两文件 + .prettierignore + src-tauri 既有债清理 + 前端全闸
+- C-8 两文件 prettier --write + 新建 .prettierignore；**src-tauri 既有 clippy/fmt 债清理**（T1 实证 HEAD 预存：7 clippy 点全在既有测试码 + 4 文件 18 fmt 点，U-C-01 遗留——cargo clippy --fix 与 cargo fmt -p 定点修，机械批；§9-1 登记）；`pnpm build` + `npx prettier --check .` 全绿（无 test script——记录跳过）。
+- commit：`fix(U-C-03): T5 fmt 批+src-tauri 既有 clippy/fmt 债清理`。
 
 ### T6 live_smoke send 扩展
 - C-7 剧本（AEROFOLD_LIVE gated：pair→pending→relay-offer→transport-relay connect 握手）；本机实跑留痕。
@@ -199,3 +199,5 @@ T0（直派+实证纪律）/T1-T3（TDD 红绿：脱敏断言先行）/T4-T5（�
 | # | 位置 | 原文 | 修正 | 来源 |
 |---|---|---|---|---|
 | §9-0 | 全文 14 处 | 彩排（caliber:plan-reviewer）14 发现：F1 触发闸事件 session.status 不存在且 transferring 需先建链（语义死锁）；F2 RelayTransport::connect 返 Box<dyn> 无 Unpin 传不进 run_send（临时 crate 实编译证 E0277）；F3 live_smoke「pair 到 pending」不可能（对端离线 409 不建会话+pending 态拿不到 relay-offer）；F4 prettier --check . 命中 459 文件（无 .prettierignore）；F5 身份双源全迁缺口（Onboarding R-2 注记明写全迁=U-C-03，pair/WS/上报仍 TS 身份+相对基址）；F6 filePaths 无来源（HTML5 File 无绝对路径）；F7 ConnectOpts 未 re-export 四件齐；F8 真链 degraded 触发源悬空（fallback.verdict mock-only）；F9 bytes 公式未给；F10 fake_relay cfg(test) 不可复用+-p 包名错；F11 无 test script+pnpm 叙述失实；F12 grep 闸 cwd 漂移；F13 start_send 缺 AppHandle；F14 Err 终态 bytes 来源+0 字节 400 空转 | 14/14 全部回写：触发闸改 session_offer 事件+F5 身份基址归一入 C-4/T2+F6 onDragDropEvent 入 C-4/T3+F2 connect_with_params+F3 双设备自环剧本+F4 .prettierignore+F8 consent 真链不弹（U-C-04 面）+F9 min 公式+F10 T7 降级组装层+F11-F14 各就位；零发现面（跨 workspace path dep 解析旁证 exit 0/契约面对账/取消语义/capabilities）见审查报告 | caliber:plan-reviewer 彩排（2026-09-26，agent_3718b8b8；verdict FIX-FIRST→本轮修复后放行） |
+| §9-1 | T1/GC5② | src-tauri clippy -D warnings 与 fmt --check 两闸在 HEAD（613b4ce）即不过：预存债 = 7 clippy 点（commands.rs redundant_pattern_matching/identity.rs 同/presence.rs assert_eq! 布尔字面量×4 与 == false）+ 4 文件 18 fmt 点，全为 U-C-01 遗留测试码 | 裁定：并入 T5 机械清理批（client/ 白名单内；与 U-C-02 §9-3 rustfmt 全仓漂移不同案——非 toolchain 规则变迁，是自家新码小债，清后 GC5② 两闸可达零）；T1 交付物自身两闸零命中（stash 实证） | T1 coder 偏差上报（agent_e227dce1，5723376），编排者裁定 2026-09-26 |
+| §9-2 | T2/C-4/C-5 | 两项报备：①WS 鉴权腿未闭合——真服务端 WS 首帧 = {device_id,nonce,signature} ed25519 签名（ws.go wsAuthFrame），无 Bearer 通路；Tauri 壳内无 TS localStorage 身份 → WS 签名不过 → session_offer 永不到达（全链死锁）；②relay-usage 退避读法「首发+3 重试=4 POST 上限」vs「共 3 次」 | ①裁定：并入 T3——新增 Rust 命令 `sign_ws_nonce(deviceId, nonce)`（identity 私钥签名，前缀同 rest 面）；ws.ts Tauri 分支鉴权帧走 invoke 签名（浏览器分支保留 TS crypto.subtle）——C-4「全链同一 token 源」WS 腿就此闭合；②读法一采纳（三档退避全用上自洽，代码注释已锚） | T2 coder 偏差上报（agent_88664ab5，8924e1c），编排者裁定 2026-09-26 |
