@@ -2,6 +2,8 @@ pub mod commands;
 pub mod identity;
 pub mod presence;
 pub mod rest;
+// U-C-03 T1（plan §5-T1）：发送引擎壳层组装模块；命令注册在 T2（plan §5-T2）
+pub mod send_engine;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
