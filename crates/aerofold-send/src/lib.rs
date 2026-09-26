@@ -10,15 +10,17 @@
 //! - [`event`]：SendEvent/EventSink 事件面（C-12 逐字）
 //! - [`manifest`]：FileEntry/build_manifest 源文件清单快照（C-3 发送侧）
 //! - [`state`]：SessionState/state.json 持久化（C-10）
-//! - `cache`（T5）：MirrorCache 镜像缓存（C-9）
+//! - [`cache`]：MirrorCache 镜像缓存（C-9）
 //! - `session`/`frame_io`/`report`（T6/T7）：会话核心
 
+pub mod cache;
 pub mod config;
 pub mod error;
 pub mod event;
 pub mod manifest;
 pub mod state;
 
+pub use cache::MirrorCache;
 pub use config::SendConfig;
 pub use error::SendError;
 pub use event::{EventSink, SendEvent, VecSink};
