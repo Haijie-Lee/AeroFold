@@ -59,17 +59,22 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
     setConnecting(true);
     setAddrErr(null);
     try {
-      // 探测走契约 §3.1 免鉴权 GET /api/v1/health；根路径 /healthz 是容器探针、
-      // 不经 /api 代理也不在契约，禁用（闸口 FINDING 1 实证）
-      const res = await fetch(new URL("/api/v1/health", base.origin).toString());
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       if (isTauri()) {
         // invoke 面（U-C-01 T9）：Rust identity.json 身份（C-1 全链在 Rust 内核）
-        // + presence 心跳循环。身份双源注记（R-2）：下方 ensureDevice 是旧 TS 源
-        // （仅浏览器面走），Tauri 壳内不触发——全迁 = U-C-03。
+        // + presence 心跳循环。
+        // 审查 P1 修：壳内 webview origin（tauri.localhost/5173）对公网入口跨源且
+        // 服务端零 CORS 头，webview fetch 探测必 reject → 永落 catch 阻断 invoke 链
+        // ——壳内跳过探测且先于一切 fetch；可达性由 registerDevice 内核验证
+        //（失败以 CmdError 落下方 catch 展示）。
+        // 身份双源注记（R-2）：下方 ensureDevice 是旧 TS 源（仅浏览器面走），
+        // Tauri 壳内不触发——全迁 = U-C-03。
         await registerDevice(base.origin);
         await presenceStart(base.origin);
       } else {
+        // 探测走契约 §3.1 免鉴权 GET /api/v1/health（浏览器面保留，同源无 CORS 面）；
+        // 根路径 /healthz 是容器探针、不经 /api 代理也不在契约，禁用（闸口 FINDING 1 实证）
+        const res = await fetch(new URL("/api/v1/health", base.origin).toString());
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         await ensureDevice(); // 既有设备注册封装（rest.ts：注册一次档存 localStorage + 401 自愈同源）
       }
       onPick(picked); // 成功进下一步 = 按所选角色关闭引导层进入主界面

@@ -223,7 +223,9 @@ pub async fn register_device(
     register_device_core(&client, &dir, &server).await
 }
 
-fn to_cmd_error(e: RestError) -> CmdError {
+/// RestError → CmdError（协议码映射唯一入口，审查 P3 修：presence.rs 复用本函数，
+/// 禁他处再建 status→code 表）。
+pub(crate) fn to_cmd_error(e: RestError) -> CmdError {
     match e {
         RestError::Status {
             status,

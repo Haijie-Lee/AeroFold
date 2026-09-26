@@ -109,7 +109,8 @@ impl<S: EventSink> PresenceCore<S> {
                         online: false,
                         since_unix: unix_now(),
                     });
-                    to_cmd(e)
+                    // 协议码映射单源 = commands::to_cmd_error（审查 P3：禁他处建 status→code 表）
+                    crate::commands::to_cmd_error(e)
                 })?;
             let signature = rest::sign_nonce(&id.secret_key, &ch.nonce);
             let (ws, _) = match tokio_tungstenite::connect_async(ws_addr).await {
@@ -215,29 +216,6 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn to_cmd(e: rest::RestError) -> CmdError {
-    match e {
-        rest::RestError::Status {
-            status,
-            code,
-            message,
-        } => CmdError {
-            code: code.unwrap_or_else(|| {
-                match status {
-                    400 => "VALIDATION_FAILED",
-                    401 => "DEVICE_AUTH_FAILED",
-                    404 => "SESSION_NOT_FOUND",
-                    429 => "RATE_LIMITED",
-                    _ => "INTERNAL_ERROR",
-                }
-                .to_string()
-            }),
-            message: message.unwrap_or_else(|| format!("http {status}")),
-        },
-        rest::RestError::Transport(m) => CmdError::internal(m),
-    }
 }
 
 #[cfg(test)]
