@@ -1,8 +1,22 @@
+import { useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 
-/* 设置屏：hifi.html 发送端 #sub-settings 满配展示态 1:1 重建（纯静态，无逻辑） */
+/* 设置屏：hifi.html 发送端 #sub-settings 满配展示态 1:1 重建（纯静态，无逻辑）
+   开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
 export function SettingsScreen() {
+  /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
+  const [switches, setSwitches] = useState({
+    strictDirect: false, // 严格直连模式
+    ipv6Path: true, // IPv6 机会性路径
+    udpRotation: true, // UDP 端口轮换
+    ctrlRedundancy: true, // 控制帧冗余双发
+    failback: true, // 回切（Failback）
+  });
+  // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
+  const toggleSwitch = (key: keyof typeof switches) =>
+    setSwitches((s) => ({ ...s, [key]: !s[key] }));
+
   return (
     <section>
       <div className="af-page-title">设置 · 发送端</div>
@@ -144,7 +158,18 @@ export function SettingsScreen() {
                     <td>严格直连模式</td>
                     <td style={{ fontSize: "var(--fs-13)" }}>禁止中继兜底，直连失败明确报错</td>
                     <td>
-                      <span className="af-switch">
+                      <span
+                        className={switches.strictDirect ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.strictDirect ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("strictDirect");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -153,7 +178,18 @@ export function SettingsScreen() {
                     <td>IPv6 机会性路径</td>
                     <td className="af-num">探测超时 200 ms · 不可达即静默跳过</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.ipv6Path ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.ipv6Path ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("ipv6Path");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -162,7 +198,18 @@ export function SettingsScreen() {
                     <td>UDP 端口轮换</td>
                     <td className="af-num">周期 45 s（抗 QoS 限速）</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.udpRotation ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.udpRotation ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("udpRotation");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -173,7 +220,18 @@ export function SettingsScreen() {
                       低流量高关键性信令多路径双发；数据分片永不双发
                     </td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.ctrlRedundancy ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.ctrlRedundancy ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("ctrlRedundancy");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -182,7 +240,18 @@ export function SettingsScreen() {
                     <td>回切（Failback）</td>
                     <td className="af-num">每 120 s 重探 · ≥ 中继 1.2× 才切回</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.failback ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.failback ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("failback");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>

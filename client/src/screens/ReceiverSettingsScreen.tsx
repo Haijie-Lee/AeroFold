@@ -1,8 +1,22 @@
+import { useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 
-/* 设置·接收端屏：hifi.html 接收端 #sub-settings 满配展示态 1:1 重建（纯静态；FR chips 为裁定排除项不渲染） */
+/* 设置·接收端屏：hifi.html 接收端 #sub-settings 满配展示态 1:1 重建（纯静态；FR chips 为裁定排除项不渲染）
+   开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
 export function ReceiverSettingsScreen() {
+  /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
+  const [switches, setSwitches] = useState({
+    autoRefresh: true, // 临时密钥自动刷新
+    autoResume: true, // 对端上线后自动续传
+    freeConfirm: true, // 固定密钥免确认
+    sysNotify: true, // 接收完成系统通知
+    silentPrecheck: true, // 后台静默预检
+  });
+  // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
+  const toggleSwitch = (key: keyof typeof switches) =>
+    setSwitches((s) => ({ ...s, [key]: !s[key] }));
+
   return (
     <section>
       <div className="af-page-title">设置 · 接收端</div>
@@ -74,7 +88,19 @@ export function ReceiverSettingsScreen() {
               </dd>
               <dt>自动刷新</dt>
               <dd>
-                <span className="af-switch af-switch-on" style={{ marginRight: "10px" }}>
+                <span
+                  className={switches.autoRefresh ? "af-switch af-switch-on" : "af-switch"}
+                  style={{ marginRight: "10px" }}
+                  role="switch"
+                  aria-checked={switches.autoRefresh ? "true" : "false"}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleSwitch("autoRefresh");
+                    }
+                  }}
+                >
                   <i></i>
                 </span>
                 开启 · 剩余 ≤ 120 s 自动轮换
@@ -114,7 +140,18 @@ export function ReceiverSettingsScreen() {
                     <td>对端上线后自动续传</td>
                     <td className="af-num">自动（可改手动确认）</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.autoResume ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.autoResume ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("autoResume");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -123,7 +160,18 @@ export function ReceiverSettingsScreen() {
                     <td>固定密钥免确认</td>
                     <td style={{ fontSize: "var(--fs-13)" }}>须叠加白名单（强制项，不可关闭）</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.freeConfirm ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.freeConfirm ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("freeConfirm");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -132,7 +180,18 @@ export function ReceiverSettingsScreen() {
                     <td>接收完成系统通知</td>
                     <td style={{ fontSize: "var(--fs-13)" }}>含「打开所在目录」动作</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.sysNotify ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.sysNotify ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("sysNotify");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -141,7 +200,18 @@ export function ReceiverSettingsScreen() {
                     <td>后台静默预检</td>
                     <td style={{ fontSize: "var(--fs-13)" }}>仅 Layer A+B，不产生大流量</td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.silentPrecheck ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.silentPrecheck ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("silentPrecheck");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>

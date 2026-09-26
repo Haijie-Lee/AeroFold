@@ -1,10 +1,21 @@
+import { useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 
 /* 云端管理端：hifi.html #end-cloud 满配展示态 1:1 重建（纯静态；无侧栏壳，App 直接渲染本屏）。
    勘误：KPI「判定延迟」原文 ≤ 15 s 与 SRS v0.9 NFR-3.4 冲突，按 docs/designs/web-ui/README.md
-   勘误指针（2026-09-22）统一为 ≤ 45 s。FR chips 为裁定排除项不渲染。 */
+   勘误指针（2026-09-22）统一为 ≤ 45 s。FR chips 为裁定排除项不渲染。
+   开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
 export function CloudScreen() {
+  /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
+  const [switches, setSwitches] = useState({
+    relayFallback: true, // 中继兜底
+    policyPush: true, // 策略下发
+  });
+  // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
+  const toggleSwitch = (key: keyof typeof switches) =>
+    setSwitches((s) => ({ ...s, [key]: !s[key] }));
+
   return (
     <section>
       <div
@@ -357,7 +368,19 @@ export function CloudScreen() {
             <dl className="af-kv" style={{ gridTemplateColumns: "140px 1fr" }}>
               <dt>中继兜底</dt>
               <dd>
-                <span className="af-switch af-switch-on" style={{ marginRight: "10px" }}>
+                <span
+                  className={switches.relayFallback ? "af-switch af-switch-on" : "af-switch"}
+                  style={{ marginRight: "10px" }}
+                  role="switch"
+                  aria-checked={switches.relayFallback ? "true" : "false"}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleSwitch("relayFallback");
+                    }
+                  }}
+                >
                   <i></i>
                 </span>
                 启用（关闭后全体客户端仅可直连）
@@ -388,7 +411,19 @@ export function CloudScreen() {
             <dl className="af-kv" style={{ gridTemplateColumns: "140px 1fr" }}>
               <dt>策略下发</dt>
               <dd>
-                <span className="af-switch af-switch-on" style={{ marginRight: "10px" }}>
+                <span
+                  className={switches.policyPush ? "af-switch af-switch-on" : "af-switch"}
+                  style={{ marginRight: "10px" }}
+                  role="switch"
+                  aria-checked={switches.policyPush ? "true" : "false"}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleSwitch("policyPush");
+                    }
+                  }}
+                >
                   <i></i>
                 </span>
                 启用

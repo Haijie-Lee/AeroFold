@@ -1,8 +1,24 @@
+import { useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 
-/* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建（纯静态；槽位表为字面 5 行 JSX，禁 .map） */
+/* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建（纯静态；槽位表为字面 5 行 JSX，禁 .map）
+   开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
 export function ReceiveScreen() {
+  /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
+  const [switches, setSwitches] = useState({
+    autoRefresh: true, // 自动刷新密钥
+    slot1: true, // 槽位 S1
+    slot2: true, // 槽位 S2
+    slot3: false, // 槽位 S3
+    slot4: false, // 槽位 S4（空槽位）
+    slot5: false, // 槽位 S5（空槽位）
+    paused: false, // 暂停接收
+  });
+  // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
+  const toggleSwitch = (key: keyof typeof switches) =>
+    setSwitches((s) => ({ ...s, [key]: !s[key] }));
+
   return (
     <section>
       <div className="af-page-title">待命 · 密钥与授权</div>
@@ -125,7 +141,18 @@ export function ReceiveScreen() {
                   开启时剩余 ≤ 120 s 自动轮换 · 旧密钥宽限 120 s
                 </div>
               </div>
-              <span className="af-switch af-switch-on">
+              <span
+                className={switches.autoRefresh ? "af-switch af-switch-on" : "af-switch"}
+                role="switch"
+                aria-checked={switches.autoRefresh ? "true" : "false"}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleSwitch("autoRefresh");
+                  }
+                }}
+              >
                 <i></i>
               </span>
             </div>
@@ -181,7 +208,18 @@ export function ReceiveScreen() {
                       </Button>
                     </td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.slot1 ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.slot1 ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("slot1");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -204,7 +242,18 @@ export function ReceiveScreen() {
                       </Button>
                     </td>
                     <td>
-                      <span className="af-switch af-switch-on">
+                      <span
+                        className={switches.slot2 ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.slot2 ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("slot2");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -230,7 +279,18 @@ export function ReceiveScreen() {
                       </Button>
                     </td>
                     <td>
-                      <span className="af-switch">
+                      <span
+                        className={switches.slot3 ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.slot3 ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("slot3");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -251,7 +311,18 @@ export function ReceiveScreen() {
                       </Button>
                     </td>
                     <td>
-                      <span className="af-switch">
+                      <span
+                        className={switches.slot4 ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.slot4 ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("slot4");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -272,7 +343,18 @@ export function ReceiveScreen() {
                       </Button>
                     </td>
                     <td>
-                      <span className="af-switch">
+                      <span
+                        className={switches.slot5 ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.slot5 ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("slot5");
+                          }
+                        }}
+                      >
                         <i></i>
                       </span>
                     </td>
@@ -357,7 +439,18 @@ export function ReceiveScreen() {
             暂停期间所有密钥（含全部固定密钥槽位与临时密钥）失效，对端无法发起投递
           </div>
         </div>
-        <span className="af-switch">
+        <span
+          className={switches.paused ? "af-switch af-switch-on" : "af-switch"}
+          role="switch"
+          aria-checked={switches.paused ? "true" : "false"}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggleSwitch("paused");
+            }
+          }}
+        >
           <i></i>
         </span>
         <span className="af-tag">未暂停 · 正常待命中</span>
