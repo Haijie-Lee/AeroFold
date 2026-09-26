@@ -179,10 +179,11 @@ fn report_payload(r: Result<SendReport, SendError>) -> SafePayload {
 /// `EventSink::on_event(&mut self)` 直调安全性见模块 doc 裁定 2。
 pub struct BridgeSink {
     app: AppHandle,
-    /// 字节累计表：(file_id, chunk_index) → 该分片字节数。引擎 inflight 门保证每键恰发
-    /// 一次 ChunkConfirmed（session.rs apply_acks），直累安全无重复；末帧以
-    /// send-report.bytes_confirmed 校正（C-2）。Arc<Mutex> 是 T2 C-5 的结构前提：
-    /// run_send 按值收走 sink 且终局即 drop，Err 终态臂只能经共享句柄读累计值。
+    /// 字节累计表：(file_id, chunk_index) → 该分片字节数。同键可重复确认（VERIFY 位图
+    /// 刷新会重发 ChunkConfirmed），按并集去重（accumulate_chunk insert-if-absent）——
+    /// sum = 已确认分片并集字节而非事件次数累加；末帧以 send-report.bytes_confirmed
+    /// 校正（C-2）。Arc<Mutex> 是 T2 C-5 的结构前提：run_send 按值收走 sink 且终局即
+    /// drop，Err 终态臂只能经共享句柄读累计值。
     progress: Arc<Mutex<HashMap<(u8, u32), u64>>>,
     /// manifest 尺寸快照：file_id → file_size（字节公式的第二输入；start_send 组装期灌入）。
     sizes: HashMap<u8, u64>,
@@ -195,12 +196,6 @@ impl BridgeSink {
             progress: Arc::new(Mutex::new(HashMap::new())),
             sizes: manifest.iter().map(|e| (e.file_id, e.size)).collect(),
         }
-    }
-
-    /// 壳层口径已确认字节合计（C-5 Err 终态 bytes 来源，彩排 F14；Ok 分支以
-    /// send-report.bytes_confirmed 为准——引擎权威口径）。
-    pub fn confirmed_bytes(&self) -> u64 {
-        self.progress.lock().unwrap().values().sum()
     }
 }
 
@@ -236,9 +231,20 @@ fn accumulate_chunk(
     chunk_index: u32,
 ) {
     if let Some(size) = sizes.get(&file_id) {
-        *progress.entry((file_id, chunk_index)).or_insert(0) +=
-            chunk_byte_len(*size, chunk_index, CHUNK_SIZE);
+        // insert-if-absent（P2）：同键重确认（VERIFY 位图刷新）不重复累加——
+        // 表值恒 = 分片真实字节，sum = 已确认分片并集字节
+        progress
+            .entry((file_id, chunk_index))
+            .or_insert_with(|| chunk_byte_len(*size, chunk_index, CHUNK_SIZE));
     }
+}
+
+/// 壳层口径已确认字节合计（C-5 Err 终态 bytes 来源，彩排 F14；Ok 分支以
+/// send-report.bytes_confirmed 为准——引擎权威口径）。形态 = P3 终审统一口径：模块级
+/// 自由函数而非 BridgeSink 方法（sink 被 run_send 按值收走，Err 臂手里只有共享句柄，
+/// 方法无从调用）——sum 表达式单点，Err 臂与单测同走此函数，杜绝两处 sum 漂移。
+fn confirmed_bytes(progress: &Mutex<HashMap<(u8, u32), u64>>) -> u64 {
+    progress.lock().unwrap().values().sum()
 }
 
 // ---- C-2 取消表 + 状态面 ----
@@ -367,7 +373,7 @@ pub async fn start_send(
                         (report_payload(Ok(rep)), bytes)
                     }
                     Err(e) => {
-                        let bytes = progress.lock().unwrap().values().sum();
+                        let bytes = confirmed_bytes(&progress);
                         (report_payload(Err(e)), bytes)
                     }
                 };
@@ -770,19 +776,30 @@ mod tests {
         assert_eq!(chunk_byte_len(16 * MIB, 1, CHUNK_SIZE), 8 * MIB);
     }
 
-    /// 累计表（C-2）：逐 ChunkConfirmed 累加，合计 = 文件全量；快照缺键静默跳过。
+    /// 累计表（C-2）：逐 ChunkConfirmed 入表，合计 = 文件全量；快照缺键静默跳过；
+    /// P2 去重：同键重确认（VERIFY 位图刷新）不累加——sum 恒 = 已确认分片并集字节。
+    /// sum 读数走 confirmed_bytes 单点（与 Err 终态臂同口径）。
     #[test]
     fn accumulate_reconstructs_file_bytes() {
         let mut sizes = HashMap::new();
         sizes.insert(0u8, 8 * MIB + 100);
-        let mut progress = HashMap::new();
-        accumulate_chunk(&mut progress, &sizes, 0, 0);
-        accumulate_chunk(&mut progress, &sizes, 0, 1);
-        let total: u64 = progress.values().sum();
-        assert_eq!(total, 8 * MIB + 100);
+        let progress = Mutex::new(HashMap::new());
+        {
+            let mut map = progress.lock().unwrap();
+            accumulate_chunk(&mut map, &sizes, 0, 0);
+            accumulate_chunk(&mut map, &sizes, 0, 1);
+        }
+        assert_eq!(confirmed_bytes(&progress), 8 * MIB + 100);
         // 未知 file_id（快照缺失，防御面）不 panic 不入表
-        accumulate_chunk(&mut progress, &sizes, 9, 0);
-        assert_eq!(progress.len(), 2);
+        accumulate_chunk(&mut progress.lock().unwrap(), &sizes, 9, 0);
+        assert_eq!(progress.lock().unwrap().len(), 2);
+        // 同键重确认：首片位图刷新重发 ChunkConfirmed → sum 不变（insert-if-absent）
+        accumulate_chunk(&mut progress.lock().unwrap(), &sizes, 0, 0);
+        assert_eq!(
+            confirmed_bytes(&progress),
+            8 * MIB + 100,
+            "重确认不得重复累加（P2 并集语义）"
+        );
     }
 
     /// 取消+状态组装层（C-2/C-4）：running → cancel 信号送达 → done；幂等取消 false；

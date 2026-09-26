@@ -76,12 +76,13 @@ export function disconnectWS(): void {
 }
 
 /* WS 基址双态（U-C-03 T2，plan C-4① 归一）：Tauri 形态 = invoke get_server_base 单源
-   取 host 拼绝对 wss；浏览器形态保留现状（同源相对 host）。鉴权帧双态见头注（T3
-   §9-2 裁定①：Tauri 扁平三键走 Rust 签名，浏览器 mock 信封走 TS 身份）。 */
+   取 host 按协议镜像 ws/wss（P3：http:// 覆盖态——自建/内网 http base——走 ws，恒 wss
+   会让该形态的 WS 腿死在 TLS 握手）；浏览器形态保留现状（同源相对 host）。鉴权帧双态
+   见头注（T3 §9-2 裁定①：Tauri 扁平三键走 Rust 签名，浏览器 mock 信封走 TS 身份）。 */
 async function wsEndpoint(): Promise<string> {
   if (isTauri()) {
-    const base = await getServerBase();
-    return `wss://${new URL(base).host}/api/v1/ws`;
+    const u = new URL(await getServerBase());
+    return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}/api/v1/ws`;
   }
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/ws`;
 }

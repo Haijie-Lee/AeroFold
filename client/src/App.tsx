@@ -208,11 +208,14 @@ function SendBridge(): null {
     };
   }, []);
 
-  // 触发闸（C-4/F1 版）：connect.session_offer 到位（store.relayOffer）+ 清单全量含
-  // abs_path（Tauri 形态判据——浏览器/demo 清单恒无 abs_path，闸恒关）+ send_status
-  // 幂等闸（done/running 不再触发，C-4「幂等闸」逐字）
+  // 触发闸（C-4/F1 版 + P1 角色卫）：connect.session_offer 到位（store.relayOffer）且
+  // role=host + 清单全量含 abs_path（Tauri 形态判据——浏览器/demo 清单恒无 abs_path，
+  // 闸恒关）+ send_status 幂等闸（done/running 不再触发，C-4「幂等闸」逐字）。
+  // 角色表（P1 终审，钉点 2/2，另一处在 AwaitingConsentDialog realOpen）：
+  // host = 发送端自动跑（此处起跑发送）/ guest = 弹窗（接收端 UI）——guest 票到达时
+  // 发送端不动，接收端确认链属接收端程序
   useEffect(() => {
-    if (!isTauri() || relayOffer === null) return;
+    if (!isTauri() || relayOffer === null || relayOffer.role !== "host") return;
     const paths: string[] = [];
     for (const f of files) {
       if (f.abs_path === undefined) return; // 混入无路径项（如壳内 file input 拾取）→ 整批不触发
