@@ -149,7 +149,7 @@ func TestIdempotencyInvalidHeader(t *testing.T) {
 }
 
 // TestIdempotencyReplaySameBody 用例③：首请求真实执行 + 同 key 同体重放
-//（status/body 一致 + Idempotency-Replayed: true），handler 恰执行一次。
+// （status/body 一致 + Idempotency-Replayed: true），handler 恰执行一次。
 func TestIdempotencyReplaySameBody(t *testing.T) {
 	store := newFakeIdemStore()
 	calls := 0
@@ -216,7 +216,7 @@ func TestIdempotencyInFlightConflict(t *testing.T) {
 }
 
 // TestIdempotencyServerErrorAllowsRetry 用例⑥：首响应 5xx → 占位 DEL，重试可过
-//（handler 第二次真实执行）。
+// （handler 第二次真实执行）。
 func TestIdempotencyServerErrorAllowsRetry(t *testing.T) {
 	store := newFakeIdemStore()
 	calls := 0
@@ -271,7 +271,7 @@ func TestIdempotencyPathScope(t *testing.T) {
 }
 
 // TestIdempotencyPathInKey 用例③-④的键域补充：{path} 取 r.URL.Path 实际路径
-//（C-7 机制①）——同 key 异路径互不串门（重放域 = 同资源路径）。
+// （C-7 机制①）——同 key 异路径互不串门（重放域 = 同资源路径）。
 func TestIdempotencyPathInKey(t *testing.T) {
 	store := newFakeIdemStore()
 	calls := 0

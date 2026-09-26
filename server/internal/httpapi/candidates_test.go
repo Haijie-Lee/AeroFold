@@ -82,7 +82,7 @@ func TestMaxResumeBitmapRangesSentinel(t *testing.T) {
 }
 
 // TestMaxMeasuredMbpsSentinel 数值哨兵（KI-015 关闭，U-C-01 T4）：恰 100000.0
-//（NUMERIC(8,2) 撞列值 ≥10^6 的 1/10 安全边，远超真实链路量级）。
+// （NUMERIC(8,2) 撞列值 ≥10^6 的 1/10 安全边，远超真实链路量级）。
 func TestMaxMeasuredMbpsSentinel(t *testing.T) {
 	if maxMeasuredMbps != 100000.0 {
 		t.Errorf("maxMeasuredMbps = %v, want 100000.0", maxMeasuredMbps)
