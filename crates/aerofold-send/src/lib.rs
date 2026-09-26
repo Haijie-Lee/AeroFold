@@ -1,1 +1,26 @@
 //! AeroFold 发送传输引擎（U-C-02；契约真源 = docs/architecture/wire-contract-transfer.md）。
+//!
+//! 全环 = HELLO→位图对账→窗口化分片推送→写穿透 ACK→指数退避重试→FR-6.17 镜像缓存。
+//! 引擎不建路（C-13：transport 为既有 crate 职责，run_send 吃泛型 AsyncRead+AsyncWrite）；
+//! 零日志依赖（GC4：可观测性全走 [`event::SendEvent`] 事件面）。
+//!
+//! 模块地图：
+//! - [`config`]：SendConfig 参数（窗口/退避/超时/分片大小）
+//! - [`error`]：SendError 会话错误集（C-11 逐字）
+//! - [`event`]：SendEvent/EventSink 事件面（C-12 逐字）
+//! - [`manifest`]：FileEntry/build_manifest 源文件清单快照（C-3 发送侧）
+//! - [`state`]：SessionState/state.json 持久化（C-10）
+//! - `cache`（T5）：MirrorCache 镜像缓存（C-9）
+//! - `session`/`frame_io`/`report`（T6/T7）：会话核心
+
+pub mod config;
+pub mod error;
+pub mod event;
+pub mod manifest;
+pub mod state;
+
+pub use config::SendConfig;
+pub use error::SendError;
+pub use event::{EventSink, SendEvent, VecSink};
+pub use manifest::{build_manifest, FileEntry};
+pub use state::{FileState, SessionState};
