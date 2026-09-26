@@ -1,7 +1,7 @@
 [
   {"name":"chunk-one-byte-payload","hex":"0000000b0300000000000000002a41","expect":"accept","note":"len=11=type+9B头+1B payload：file0/idx0/crc 0x0000002a/数据 0x41('A')（全帧 15B=4+11）"},
   {"name":"chunk-header-fields-roundtrip","hex":"0000000a03010000000200ffffff","expect":"accept","note":"len=10=type+9B头+0B payload：file1/idx2/crc 0x00ffffff（0 字节分片编解码层允许，引擎层不出现；全帧 14B=4+10）"},
-  {"name":"chunk-last-short-fragment","hex":"0000000b03020000000000beef7b","expect":"accept","note":"file2/idx0/crc 0x0000beef+1B 数据 0x7b：末分片短包形态"},
+  {"name":"chunk-last-short-fragment","hex":"0000000b0302000000000000beef7b","expect":"accept","note":"file2/idx0/crc 0x0000beef+1B 数据 0x7b：末分片短包形态"},
   {"name":"chunk-truncated-header-8b","hex":"000000090300000000012a0000","expect":"reject","note":"len=9 → payload 8B < 9B 头 = BadChunkHeader"},
   {"name":"chunk-len-zero","hex":"0000000003","expect":"reject","note":"len=0 < 1 协议下界 = LenZero（头 5 字节即判，body 不读）"},
   {"name":"chunk-len-over-max","hex":"0201000103","expect":"reject","note":"len=0x02010001=MAX_FRAME_LEN+1 → FrameTooLarge（头 5 字节即判）"}
