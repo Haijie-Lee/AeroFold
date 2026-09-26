@@ -300,6 +300,38 @@ pub fn get_device_token(app: tauri::AppHandle) -> Result<String, CmdError> {
     device_token(&app)
 }
 
+// ---- U-C-03 T3（§9-2 裁定①）：WS 鉴权腿闭合 ----
+
+/// WS 鉴权签名内核（§9-2 裁定①）：identity 私钥 ed25519 签名，前缀/编码**逐字复用
+/// rest::sign_nonce 单源**——server httpapi/ws.go:186 验签串 = `CanonicalNoncePrefix+nonce`
+/// 与 REST token 面同串、:137 base64.StdEncoding 与 B64 带填充同码（实文对照零漂移，
+/// rest.rs/presence.rs 零改动；presence.rs challenge 签名本就同源）。
+/// device_id 归属核对对齐 ws.go:183（nonceOwner != deviceID 即 4401）：前端误传他端
+/// id 时在此显式拒绝，禁出「错主签名」让失败延迟到服务端 4401 才显形。
+pub fn sign_ws_nonce_core(dir: &Path, device_id: &str, nonce: &str) -> Result<String, CmdError> {
+    let id = identity_or_missing(dir)?;
+    if device_id != id.device_id {
+        return Err(CmdError {
+            // 本地态码（非契约码）：与 IDENTITY_MISSING/IDENTITY_CORRUPT 同族
+            code: "IDENTITY_MISMATCH".to_string(),
+            message: "device_id does not match local identity".to_string(),
+        });
+    }
+    Ok(rest::sign_nonce(&id.secret_key, nonce))
+}
+
+/// sign_ws_nonce 壳（§9-2 裁定①）：ws.ts Tauri 分支鉴权帧签名唯一入口；浏览器分支
+/// 保留 TS crypto.subtle 现状（client-mock 专形，demo 线零改动）。
+#[tauri::command]
+pub fn sign_ws_nonce(
+    device_id: String,
+    nonce: String,
+    app: tauri::AppHandle,
+) -> Result<String, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    sign_ws_nonce_core(&dir, &device_id, &nonce)
+}
+
 /// send_start 薄壳（C-4 逐字段；参数经 Tauri 桥 camelCase↔snake_case）：cache_root
 /// 用 C-9 default_cache_root（与身份目录同 base 派生）；组装逻辑全在 send_engine
 /// （壳/核切分同 U-C-01 判例，本壳零逻辑）。
@@ -682,6 +714,38 @@ mod tests {
             identity_or_missing(&temp_dir("devtoken-missing")),
             Err(CmdError { .. })
         ));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑥ WS 鉴权腿（§9-2 裁定①）：签名对 rest.rs CANONICAL_NONCE_PREFIX+nonce 可验
+    /// （= server ws.go:186 验签串实文对照），base64std 88 字符（ws.go:137 StdEncoding
+    /// 口径）；device_id 不匹配显式 IDENTITY_MISMATCH（归属核对）；身份缺失 →
+    /// IDENTITY_MISSING。AppHandle 壳不入单测（同 ⑤ 判例）。
+    #[test]
+    fn sign_ws_nonce_verifiable_and_owner_checked() {
+        let dir = temp_dir("wssign");
+        let mut id = identity::generate();
+        id.device_id = "dev_wssign0123456789ab".to_string();
+        id.save(&dir).unwrap();
+
+        let sig = sign_ws_nonce_core(&dir, "dev_wssign0123456789ab", "ws-nonce-1").unwrap();
+        assert_eq!(sig.len(), 88, "签名 base64std 88 字符");
+        let loaded = identity::load_or_none(&dir).unwrap().unwrap();
+        let sig64: [u8; 64] = B64.decode(sig.as_bytes()).unwrap().try_into().unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&loaded.secret_key);
+        let msg = format!("{}ws-nonce-1", crate::rest::CANONICAL_NONCE_PREFIX);
+        signing
+            .verifying_key()
+            .verify_strict(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&sig64),
+            )
+            .expect("WS 签名必须对 prefix+nonce 可验");
+
+        let err = sign_ws_nonce_core(&dir, "dev_other0000000000000", "ws-nonce-1").unwrap_err();
+        assert_eq!(err.code, "IDENTITY_MISMATCH");
+        let missing = sign_ws_nonce_core(&temp_dir("wssign-none"), "dev_x", "n").unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
         fs::remove_dir_all(&dir).ok();
     }
 }

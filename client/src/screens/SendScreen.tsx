@@ -6,6 +6,8 @@ import AwaitingConsentDialog from "../components/session/AwaitingConsentDialog";
 import { useSenderStore, useSessionStore } from "../state/store";
 import { ensureDevice, getPresence, pair, pairPrepare } from "../lib/api/rest";
 import { connectWS } from "../lib/api/ws";
+import { isTauri } from "../lib/api/invoke";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 /* 发送屏：hifi.html #sub-send 骨架保真 + U-UI-03 真数据接线
    （拖拽负路径/在线门控/发起配对；链路体检按钮保持置灰 = 挂起②） */
@@ -54,11 +56,14 @@ export function SendScreen() {
   const [remind, setRemind] = useState(false); // 上线提醒 checkbox 纯组件态（挂起①，无通知实现）
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  /* 在线态双通道（FR-4.6b）：WS device.presence 推送 + 5s REST presence 轮询兜底 */
+  /* 在线态双通道（FR-4.6b）：WS device.presence 推送 + 5s REST presence 轮询兜底。
+     连接预置双态（T3 §9-2 裁定①伴生）：Tauri 形态身份在 Rust 侧（connectWS 内
+     tauriAuthFrame 自理），跳过 TS ensureDevice——其相对 fetch 在壳内 origin 必失败，
+     会把 connectWS 短路掉（WS 腿死锁面）；浏览器形态保留原序。 */
   useEffect(() => {
     let alive = true;
     void (async () => {
-      await ensureDevice();
+      if (!isTauri()) await ensureDevice();
       void connectWS();
     })();
     const tick = () => {
@@ -83,6 +88,50 @@ export function SendScreen() {
     addFiles(list.map((f) => ({ rel_path: f.name, size: f.size })));
     setRejectMsg(null);
   };
+
+  /* 文件路径采集（C-4/F6，T3）：Tauri 形态拖拽被 webview 拦截（HTML5 drop 不触发），
+     走 getCurrentWebview().onDragDropEvent 收集绝对路径；浏览器形态保留下方 HTML5
+     onDrop（demo 线）。条数闸同款整批拒绝；目录不可辨（载荷无 isDirectory 面），
+     目录混入延后由 Rust build_manifest 显错（send-event error 终态呈现）。 */
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void getCurrentWebview()
+      .onDragDropEvent((ev) => {
+        // 2.11.1 载荷联合：enter/over=悬停、drop=落放（含 paths）、leave=拖离（无 cancelled 变体）
+        if (ev.payload.type === "enter" || ev.payload.type === "over") {
+          setDragOver(true);
+        } else if (ev.payload.type === "leave") {
+          setDragOver(false);
+        } else if (ev.payload.type === "drop") {
+          setDragOver(false);
+          const paths = ev.payload.paths;
+          if (paths.length === 0) return;
+          if (paths.length > MAX_FILES) {
+            setRejectMsg(MSG_TOO_MANY); // 整批拒绝：一项都不入清单（与 HTML5 闸同语义）
+            return;
+          }
+          addFiles(
+            paths.map((p) => ({
+              // 文件名派生自路径尾段（载荷无独立 name 面；分隔符双兼容 Win/Unix 形）
+              rel_path: p.split(/[\\/]/).pop() ?? p,
+              size: 0, // 占位：真实字节由 Rust build_manifest 实测（store.ts 注记）
+              abs_path: p,
+            })),
+          );
+          setRejectMsg(null);
+        }
+      })
+      .then((u) => {
+        if (alive) unlisten = u;
+        else u(); // 卸载竞态：resolve 晚于 cleanup 时即刻自弃，防监听泄漏
+      });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [addFiles]);
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();

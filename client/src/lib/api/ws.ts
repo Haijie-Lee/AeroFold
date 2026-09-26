@@ -4,9 +4,14 @@
    鉴权通过后每 15s 发应用层心跳文本帧（浏览器 WebSocket 无法发协议层 ping；服务端
    45s 判死只看入站数据帧，未知 type 容忍不关连——文本帧即续命）。
    断线重连 2s 间隔上限 5 次；耗尽 → receiverOnline=false + console.error + REST 轮询兜底
-   （SendScreen 的 5s presence 轮询通道承担）。 */
-import { isTauri, getServerBase } from "./invoke";
-import { ensureDevice, forgetDevice } from "./rest";
+   （SendScreen 的 5s presence 轮询通道承担）。
+   U-C-03 T3（§9-2 裁定①）鉴权腿双态：Tauri = 真服务端扁平三键 {device_id,nonce,signature}
+   （server httpapi/ws.go wsAuthFrame 实形；nonce 取自 challenge 新鲜下发，签名走 invoke
+   sign_ws_nonce——Rust identity 私钥，前缀/编码 rest.rs 单源），鉴权成功=服务端静默，
+   心跳即起；浏览器 = mock 专形 device.auth 信封（TS localStorage 身份 + crypto.subtle
+   签名现状，demo 线零改动）。 */
+import { isTauri, getServerBase, registerDevice, signWsNonce } from "./invoke";
+import { ensureDevice, forgetDevice, apiFetch } from "./rest";
 import { useSessionStore, type NarrativeStep, type PrevPoint, type RelayOffer } from "../../state/store";
 
 export interface WSEvent {
@@ -66,14 +71,37 @@ export function disconnectWS(): void {
 }
 
 /* WS 基址双态（U-C-03 T2，plan C-4① 归一）：Tauri 形态 = invoke get_server_base 单源
-   取 host 拼绝对 wss；浏览器形态保留现状（同源相对 host）。注意：鉴权首帧仍走 TS
-   ensureDevice 身份（ed25519 签名面——Rust 侧无私钥签名命令，本单元不迁，见 rest.ts 头注）。 */
+   取 host 拼绝对 wss；浏览器形态保留现状（同源相对 host）。鉴权帧双态见头注（T3
+   §9-2 裁定①：Tauri 扁平三键走 Rust 签名，浏览器 mock 信封走 TS 身份）。 */
 async function wsEndpoint(): Promise<string> {
   if (isTauri()) {
     const base = await getServerBase();
     return `wss://${new URL(base).host}/api/v1/ws`;
   }
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/ws`;
+}
+
+/* Tauri 鉴权帧（§9-2 裁定①）：registerDevice 短路保身份在档（已注册零出站）→
+   challenge 取新鲜 nonce（服务端 nonce 单次消费，注册期 server_nonce 不可复用——
+   presence.rs 同判例）→ invoke sign_ws_nonce 签名 → 扁平三键（ws.go wsAuthFrame
+   实形：无 type/payload 信封；last_seq 缺省 0 不补发，前端无 seq 消费点）。 */
+async function tauriAuthFrame(): Promise<{
+  device_id: string;
+  nonce: string;
+  signature: string;
+}> {
+  const base = await getServerBase();
+  const dev = await registerDevice(base);
+  const res = await apiFetch("/api/v1/devices/auth/challenge", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ device_id: dev.device_id }),
+  });
+  if (!res.ok) throw new Error(`challenge failed: HTTP ${res.status}`);
+  const nonce = ((await res.json()) as { nonce?: string }).nonce ?? "";
+  if (!nonce) throw new Error("challenge returned empty nonce");
+  const signature = await signWsNonce(dev.device_id, nonce);
+  return { device_id: dev.device_id, nonce, signature };
 }
 
 export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> {
@@ -85,7 +113,9 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     return;
   }
   disposed = false;
-  const dev = await ensureDevice();
+  // 身份预置双态：Tauri 走 Rust 身份（tauriAuthFrame 内 registerDevice 短路），浏览器
+  // 保留 ensureDevice 预建 TS 身份（现状语义——连接前身份必须已落 localStorage）
+  if (!isTauri()) await ensureDevice();
   // 基址双态（C-4①）：Tauri = get_server_base 绝对 wss；浏览器 = 同源相对（原现状）
   const ws = new WebSocket(await wsEndpoint());
   socket = ws;
@@ -93,13 +123,28 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   const authTimer = window.setTimeout(() => {
     if (ws.readyState !== WebSocket.OPEN) ws.close();
   }, AUTH_DEADLINE_MS);
-  // 心跳定时器随连接生灭（闭包局部，onclose 清除；connectWS 幂等闸保证不叠加）
+  // 心跳定时器随连接生灭（闭包局部，onclose 清除；connectWS 幂等闸保证不叠加）；
+  // armHeartbeat 幂等（device.authed 分支与 Tauri onopen 分支双入口不叠加）
   let heartbeatTimer: number | null = null;
+  const armHeartbeat = () => {
+    if (heartbeatTimer !== null) return;
+    heartbeatTimer = window.setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"heartbeat"}');
+    }, HEARTBEAT_INTERVAL_MS);
+  };
 
   ws.onopen = () => {
     void (async () => {
-      const sig = await signNonce(dev.privkey_b64, dev.server_nonce);
-      ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: dev.device_id, sig } }));
+      if (isTauri()) {
+        // 真服务端（§9-2 裁定①）：扁平三键帧 + 成功=静默无确认帧——心跳即起
+        // （presence.rs 同语义；服务端 45s 判死窗自首帧起计，15s 间隔恒有 3x 余量）
+        ws.send(JSON.stringify(await tauriAuthFrame()));
+        armHeartbeat();
+        return;
+      }
+      const d = await ensureDevice();
+      const sig = await signNonce(d.privkey_b64, d.server_nonce);
+      ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: d.device_id, sig } }));
     })().catch(() => ws.close());
   };
 
@@ -113,12 +158,8 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     if (ev.type === "device.authed") {
       retries = 0;
       window.clearTimeout(authTimer);
-      // 鉴权通过才起跳：服务端 45s 判死窗自 auth 帧起计，15s 间隔恒有 3x 余量
-      if (heartbeatTimer === null) {
-        heartbeatTimer = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"heartbeat"}');
-        }, HEARTBEAT_INTERVAL_MS);
-      }
+      // 鉴权通过才起跳（mock 线：服务端回 device.authed；Tauri 真线已在 onopen 起跳）
+      armHeartbeat();
     } else {
       dispatchToStore(ev);
     }
@@ -131,6 +172,14 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     if (disposed || socket !== ws) return;
     socket = null;
     if (e.code === 4401) {
+      if (isTauri()) {
+        // Tauri 形态 4401 = 壳内身份无效/被吊销（presence.rs 同判 fatal：吊销身份重试
+        // 无意义）；TS localStorage 自愈链（forgetDevice/ensureDevice）不适用 Rust
+        // identity——降级 REST 轮询兜底，不自动重注册
+        useSessionStore.getState().set({ receiverOnline: false });
+        console.error("[aerofold-ws] Tauri 4401（设备鉴权失败），不自动重试");
+        return;
+      }
       // 鉴权失效自愈（mock 内存态重启 → 旧 nonce/token 全废；生产 token 过期换新同路径，
       // 对齐挂起①）：清档重注册后重连，自愈重置重连预算（与 2s×5 协同）
       retries = 0;

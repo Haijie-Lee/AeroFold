@@ -85,6 +85,13 @@ export function getDeviceToken(): Promise<string> {
   return invoke<string>("get_device_token");
 }
 
+/** WS 鉴权帧签名（U-C-03 T3，§9-2 裁定①）：Rust identity 私钥 ed25519 签
+    "aerofold:device-auth:"+nonce（rest.rs 前缀单源，server ws.go:186 验签同串）；
+    device_id 与壳内身份不符 reject IDENTITY_MISMATCH。ws.ts Tauri 分支消费。 */
+export function signWsNonce(deviceId: string, nonce: string): Promise<string> {
+  return invoke<string>("sign_ws_nonce", { deviceId, nonce });
+}
+
 /** send_start 入参（C-4 逐字段；file_paths = 绝对路径，T3 onDragDropEvent 载荷供给；
     rate_hint 为 relay offer 的 rate_hint，null = 引擎默认）。 */
 export interface SendStartArgs {

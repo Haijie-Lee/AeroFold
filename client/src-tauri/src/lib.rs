@@ -10,6 +10,7 @@ pub fn run() {
     tauri::Builder::default()
         // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
         // 四命令全列（C-3/T8 步骤 3b）+ U-C-03 T2 五命令（C-4：发送三薄壳+身份/基址两只读）
+        // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -19,7 +20,8 @@ pub fn run() {
             commands::send_cancel,
             commands::send_status,
             commands::get_server_base,
-            commands::get_device_token
+            commands::get_device_token,
+            commands::sign_ws_nonce
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -133,13 +133,19 @@ export interface SenderFile {
   rel_path: string;
   size: number;
   id: string;
+  // 绝对路径（U-C-03 T3，C-4/F6）：Tauri onDragDropEvent 载荷供给，send_start 的
+  // file_paths 唯一来源；浏览器 HTML5 drop 无绝对路径（demo 线恒 undefined）。
+  // size=0 占位（Tauri drop 载荷无字节面）：真实字节由 Rust build_manifest 实测，
+  // UI 清单大小列在 Tauri 形态显示 0 B——清单可用性优先，实测值经 send-event
+  // session-started 的 total_bytes 入进度（§9 报备面）。
+  abs_path?: string;
 }
 
 interface SenderStore {
   files: SenderFile[];
   keyInput: string;
   needConfirm: boolean;
-  addFiles: (fs: Array<{ rel_path: string; size: number }>) => void;
+  addFiles: (fs: Array<{ rel_path: string; size: number; abs_path?: string }>) => void;
   removeFile: (id: string) => void;
   clearFiles: () => void;
   setKeyInput: (k: string) => void;

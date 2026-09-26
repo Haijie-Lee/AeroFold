@@ -1,5 +1,18 @@
 import { useEffect, useState, type ReactNode, type JSX } from "react";
-import { useAppStore, type EndId, type ViewId } from "./state/store";
+import {
+  useAppStore,
+  useSenderStore,
+  useSessionStore,
+  type EndId,
+  type ViewId,
+} from "./state/store";
+import {
+  isTauri,
+  sendStart,
+  sendStatus,
+  onSendEvent,
+  type SendEventPayload,
+} from "./lib/api/invoke";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -95,6 +108,149 @@ const SCREENS: Record<ViewId, () => JSX.Element> = {
   "cloud-dashboard": CloudScreen,
 };
 
+/* ---- U-C-03 T3（C-4 触发闸 + C-3 send-event→store 映射）----
+   SendBridge 挂 App 顶层常驻：触发闸跨视图切换存活；demo/浏览器形态零进（isTauri 闸
+   + 清单含 abs_path 闸，GC11 demo 依赖面不回归）。 */
+
+// chunk-confirmed 近似累计表（file_id → {acked, total}）：C-3 载荷无 bytes 字段（壳层
+// 字节累计表只供 relay-usage 上报，8924e1c 实形），UI 以 Σacked/Σtotal × total_bytes
+// 折算进度，send-report ok 以 bytes_confirmed 终值校正；session 起止即清防跨会话串扰。
+const ackedChunks = new Map<number, { acked: number; total: number }>();
+
+function onSendEventPayload(p: SendEventPayload): void {
+  const st = useSessionStore.getState();
+  switch (p.type) {
+    case "session-started":
+      ackedChunks.clear();
+      st.set({
+        state: "transferring",
+        progress: { bytes_sent: 0, total_bytes: p.total_bytes },
+        prev: null,
+        lastReason: null,
+        resumeHint: null,
+      });
+      break;
+    case "chunk-confirmed": {
+      ackedChunks.set(p.file_id, { acked: p.acked_in_file, total: p.total_in_file });
+      let ackedSum = 0;
+      let totalSum = 0;
+      for (const v of ackedChunks.values()) {
+        ackedSum += v.acked;
+        totalSum += v.total;
+      }
+      const cur = st.progress;
+      // 近似字节（载荷无 bytes 面，按分片占比折算；终值由 send-report 校正——store.ts 注记）
+      const approx =
+        cur.total_bytes > 0 && totalSum > 0
+          ? Math.round((ackedSum / totalSum) * cur.total_bytes)
+          : cur.bytes_sent;
+      // prev 差分基点沿用 ws.ts transfer.progress 机制（SessionCard Δbytes/Δt 出 mbps）
+      st.set({
+        progress: { ...cur, bytes_sent: approx },
+        prev: { bytes_sent: cur.bytes_sent, ts: Date.now() },
+      });
+      break;
+    }
+    case "retrying":
+      st.set({ lastReason: `重试中(#${p.attempt})` }); // C-3 表：lastReason="重试中(#attempt)"
+      break;
+    case "resumed":
+      st.set({ resumeHint: `已从镜像恢复：跳过 ${p.skipped_chunks} 个已确认分片` });
+      break;
+    case "protocol-note":
+      st.set({ lastEvent: { note: p.note } }); // C-3 表：lastEvent 调试位
+      break;
+    case "send-report":
+      ackedChunks.clear();
+      if (p.result === "ok") {
+        const cur = st.progress;
+        // 终值校正（C-3）：bytes_confirmed 为引擎权威口径
+        st.set({
+          state: "completed",
+          lastReason: null,
+          progress: {
+            bytes_sent: p.bytes_confirmed,
+            total_bytes: Math.max(cur.total_bytes, p.bytes_confirmed),
+          },
+        });
+      } else {
+        st.set({ state: "failed", lastReason: p.error_code }); // G4：变体名级错误码
+      }
+      break;
+    case "usage-report-failed":
+      st.set({ lastEvent: { note: `relay-usage 上报失败（${p.session_short}）` } });
+      break;
+    default:
+      break; // file-done / served-from-cache / terminal-cleaned：C-3 表「—」，无 store 动作
+  }
+}
+
+// 触发闸进行中集合（R-3 竞态面）：effect 重入（files/relayOffer 变更）在 await
+// sendStatus 窗口内的并发 start 去重；Rust start_send 再入防护为最后防线。
+const startingSends = new Set<string>();
+
+function SendBridge(): null {
+  const relayOffer = useSessionStore((s) => s.relayOffer);
+  const files = useSenderStore((s) => s.files);
+
+  // send-event 订阅（C-3 状态机映射）：挂载一次，卸载即 unlisten（含 resolve 竞态自弃）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void onSendEvent(onSendEventPayload).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // 触发闸（C-4/F1 版）：connect.session_offer 到位（store.relayOffer）+ 清单全量含
+  // abs_path（Tauri 形态判据——浏览器/demo 清单恒无 abs_path，闸恒关）+ send_status
+  // 幂等闸（done/running 不再触发，C-4「幂等闸」逐字）
+  useEffect(() => {
+    if (!isTauri() || relayOffer === null) return;
+    const paths: string[] = [];
+    for (const f of files) {
+      if (f.abs_path === undefined) return; // 混入无路径项（如壳内 file input 拾取）→ 整批不触发
+      paths.push(f.abs_path);
+    }
+    if (paths.length === 0) return;
+    const sessionId = relayOffer.session_id;
+    if (startingSends.has(sessionId)) return;
+    startingSends.add(sessionId);
+    void (async () => {
+      try {
+        const status = await sendStatus(sessionId);
+        if (status !== "idle") return;
+        await sendStart({
+          session_id: sessionId,
+          ticket: relayOffer.ticket,
+          relay_urls: relayOffer.relay_urls,
+          sid: relayOffer.sid,
+          // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
+          rate_hint: relayOffer.rate_hint > 0 ? relayOffer.rate_hint : null,
+          file_paths: paths,
+        });
+      } catch (err) {
+        // 只取 CmdError.code 入 store（message 可能含路径——G4 面不入 UI 态）
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR";
+        useSessionStore.getState().set({ state: "failed", lastReason: code });
+      } finally {
+        startingSends.delete(sessionId);
+      }
+    })();
+  }, [relayOffer, files]);
+
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -129,6 +285,8 @@ export default function App() {
 
   return (
     <div>
+      {/* T3 触发闸 + send-event 桥（顶层常驻，无渲染输出） */}
+      <SendBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">

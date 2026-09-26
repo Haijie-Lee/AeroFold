@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { useSessionStore, type PrevPoint, type Progress } from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
+import Button from "../ui/Button";
+import { isTauri, sendCancel } from "../../lib/api/invoke";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -44,6 +47,31 @@ const barWrap: React.CSSProperties = {
 
 export default function SessionCard() {
   const { sessionId, state, progress, prev, pathType, lastReason, resumeHint } = useSessionStore();
+  const [cancelling, setCancelling] = useState(false);
+
+  /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
+     确有会话被取消）；成功即整卡复位（idle 可重发）并清 relayOffer——防触发闸凭残票
+     重跑（Rust 侧 done 幂等闸本可拦，清位是 UI 语义收口）。取消后引擎不发终态事件
+     （send_engine 取消臂静默 mark_done），复位必须 UI 侧自理。 */
+  const onCancel = () => {
+    if (!sessionId || cancelling) return;
+    setCancelling(true);
+    void sendCancel(sessionId)
+      .then((ok) => {
+        if (ok) {
+          useSessionStore.getState().set({
+            state: "idle",
+            sessionId: null,
+            relayOffer: null,
+            prev: null,
+            lastReason: null,
+            resumeHint: null,
+          });
+        }
+      })
+      .finally(() => setCancelling(false));
+  };
+
   if (!sessionId || state === "idle") return null;
 
   const pct = progress.total_bytes > 0 ? (progress.bytes_sent / progress.total_bytes) * 100 : 0;
@@ -55,6 +83,13 @@ export default function SessionCard() {
       <div className="af-card-h">
         <span className="af-card-t">传输会话</span>
         <span className="af-tag af-mono">{sessionId}</span>
+        {isTauri() && state === "transferring" && (
+          <div className="af-card-h-right">
+            <Button variant="ghost" size="sm" disabled={cancelling} onClick={onCancel}>
+              {cancelling ? "取消中…" : "取消发送"}
+            </Button>
+          </div>
+        )}
       </div>
       <div className="af-card-b">
         {phaseText && (
