@@ -789,3 +789,67 @@ func TestCandidatesClearedAfterDrop(t *testing.T) {
 	expectCandidates(t, keep.Candidates,
 		candidates.Candidate{Type: candidates.TypeLAN, IP: "192.168.40.1", Port: 1, Priority: 1})
 }
+
+// TestMeasuredMbpsUpperBound KI-015 关闭断言（U-C-01 T4）：measured_mbps ∈
+// [0, maxMeasuredMbps] 上界执法三用例——100000（恰上界）非 400 且完整走通
+// connecting→transferring；100000.01 → 400 VALIDATION_FAILED 且
+// details.fields[0]="measured_mbps"（字符串数组形）；999999（KI-015 原事故值，
+// ≥10^6 撞 NUMERIC(8,2) 的起点）→ 400。校验位于 ReportPath 之前，三腿均以
+// connecting 会话为起点防状态语义干扰。
+func TestMeasuredMbpsUpperBound(t *testing.T) {
+	fx := newSessFixture(t)
+	sender := fx.register("ki015-sender")
+	receiver := fx.register("ki015-receiver")
+	_ = fx.sessConnect(receiver)
+
+	// 每腿独立会话（temp 密钥 accept 即消耗——同 TestPathAndCandidatesNegativeMatrix 判语）
+	mkConnecting := func() string {
+		plain, _ := fx.sessCreateKey(receiver)
+		sid := sessAcceptPair(t, fx, sender, receiver, plain)
+		sessTransition(t, fx, sid, session.StateAccepted, session.StateConnecting)
+		return sid
+	}
+
+	// 恰上界 100000：非 400，进入后续语义（迁移 transferring + 落库）
+	sid := mkConnecting()
+	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/path", sender.token,
+		map[string]any{"path_type": "ipv6", "measured_mbps": 100000.0})
+	if code != http.StatusOK {
+		t.Fatalf("post path(mbps=100000) = %d (%s), want 200", code, raw)
+	}
+	if m := sessDecode(t, raw); m["state"] != "transferring" {
+		t.Fatalf("state = %v, want transferring（上界值完整走通迁移）", m["state"])
+	}
+	if _, _, mbps, _ := sessPathRow(t, fx, sid); mbps == nil || *mbps != "100000.00" {
+		t.Fatalf("path mbps = %v, want 100000.00（NUMERIC(8,2) 落库）", mbps)
+	}
+
+	// 超界 0.01：400 + fields[0]="measured_mbps"
+	fx.sessResetIPBucket()
+	sid = mkConnecting()
+	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/path", sender.token,
+		map[string]any{"path_type": "ipv6", "measured_mbps": 100000.01})
+	if code != http.StatusBadRequest {
+		t.Fatalf("post path(mbps=100000.01) = %d (%s), want 400", code, raw)
+	}
+	m := sessDecode(t, raw)
+	if m["error"] != "VALIDATION_FAILED" {
+		t.Fatalf("error = %v, want VALIDATION_FAILED", m["error"])
+	}
+	fields, _ := m["details"].(map[string]any)["fields"].([]any)
+	if len(fields) != 1 || fields[0] != "measured_mbps" {
+		t.Fatalf("fields = %v, want [measured_mbps]", m["details"])
+	}
+
+	// KI-015 原事故值 999999 → 400 钉住（原行为：入库 500）
+	fx.sessResetIPBucket()
+	sid = mkConnecting()
+	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/path", sender.token,
+		map[string]any{"path_type": "lan", "measured_mbps": 999999})
+	if code != http.StatusBadRequest {
+		t.Fatalf("post path(mbps=999999) = %d (%s), want 400", code, raw)
+	}
+	if got := sessDecode(t, raw)["error"]; got != "VALIDATION_FAILED" {
+		t.Fatalf("error = %v, want VALIDATION_FAILED", got)
+	}
+}
