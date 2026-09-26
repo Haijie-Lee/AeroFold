@@ -112,13 +112,13 @@ struct FileXfer {
     verify_fails: u32,
 }
 
-/// 在途分片计时体（C-8）。
+/// 在途分片计时体（C-8）。**不含重试计数**——计数挂 [`SendSession::retries`]（按
+/// (file_id, chunk_index) 独立），本表可被 VERIFY 刷新周期整表清空而不伤计数（C-8：
+/// VERIFY 周期不改变分片级计数）。
 #[derive(Debug, Clone, Copy)]
 struct Inflight {
     /// 最近一次发出时刻（虚拟时钟面；超时与退避全以此推算）。
     sent_at: Instant,
-    /// 已重发次数（ACK 到达即随条目消失=清零；重试序号 n = retries+1）。
-    retries: u32,
     /// 退避等待到期点（Some = 超时已判、等退避到点重发）。
     backoff_until: Option<Instant>,
 }
@@ -149,6 +149,10 @@ pub struct SendSession {
     /// 当前推进文件下标（串行按 file_id，见模块 doc）。
     current: usize,
     phase: Phase,
+    /// 分片级重试计数（C-8）：(file_id, chunk_index) → 已重发次数。独立于 in-flight 表
+    /// 存活——inflight 会被刷新位图周期整表清空，计数只在分片确认（ACK 或位图并入确认集）
+    /// 时清零（终审 Fix-1：计数迁出 inflight，防 push_chunk 覆盖归零 / apply_bitmap 整表清空）。
+    retries: HashMap<(u8, u32), u32>,
     /// 进程内已镜像分片（C-9 首读镜像判重——重传期同一分片不反复重写镜像）。
     mirrored: HashSet<(u8, u32)>,
     report: SendReport,
@@ -192,6 +196,7 @@ impl SendSession {
             xfer: Vec::new(),
             current: 0,
             phase: Phase::Pushing,
+            retries: HashMap::new(),
             mirrored: HashSet::new(),
             report,
         }
@@ -496,14 +501,22 @@ impl SendSession {
             &bytes,
         );
         write_frame(w, FrameType::Chunk, &frame).await?;
-        let inf = Inflight {
-            sent_at: Instant::now(),
-            retries: 0,
-            backoff_until: None,
-        };
-        self.xfer[file_id as usize]
-            .inflight
-            .insert(chunk_index, inf);
+        // entry() 而非无条件 insert（终审 Fix-1①）：重发路径（Occupied）仅刷新计时面，
+        // 不重建条目——重试计数已迁 self.retries，此处任何整条覆盖都无从伤及计数
+        let now = Instant::now();
+        match self.xfer[file_id as usize].inflight.entry(chunk_index) {
+            Entry::Occupied(mut slot) => {
+                let inf = slot.get_mut();
+                inf.sent_at = now;
+                inf.backoff_until = None;
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(Inflight {
+                    sent_at: now,
+                    backoff_until: None,
+                });
+            }
+        }
         Ok(())
     }
 
@@ -515,16 +528,19 @@ impl SendSession {
         chunk_index: u32,
     ) -> Result<(), SendError> {
         let file_id = self.manifest[self.current].file_id;
-        let (attempt, delay_ms) = {
+        // C-8 分片级计数推进（终审 Fix-1②）：计数挂独立表，attempt = 原计数+1；
+        // push_chunk 重建 in-flight 计时条目时不再覆盖此值
+        let retries = self.retries.entry((file_id, chunk_index)).or_insert(0);
+        *retries += 1;
+        let (attempt, delay_ms) = (*retries, backoff_delay(*retries).as_millis() as u64);
+        {
             let inf = self.xfer[self.current]
                 .inflight
                 .get_mut(&chunk_index)
                 .expect("due retransmit must be in-flight");
-            inf.retries += 1;
             inf.sent_at = Instant::now();
             inf.backoff_until = None;
-            (inf.retries, backoff_delay(inf.retries).as_millis() as u64)
-        };
+        }
         self.report.retransmits += 1;
         self.sink.on_event(SendEvent::Retrying {
             file_id,
@@ -537,8 +553,8 @@ impl SendSession {
 
     /// 250ms tick：扫当前文件 in-flight——超 ack_timeout 未确认即进退避等待（C-8
     /// delay_n = min(2^(n-1), 30) 秒，n = 已重试次数+1）；下一次重试序号 > retry_max =
-    /// RetriesExhausted 会话错。重试计数按 (file_id, chunk_index) 独立，ACK 到达即清零
-    /// （条目自 inflight 移除）。
+    /// RetriesExhausted 会话错。重试计数按 (file_id, chunk_index) 挂 [`SendSession::retries`]
+    /// 独立表（终审 Fix-1），分片确认（ACK 或位图并入确认集）时才清零。
     fn timeout_scan(&mut self) -> Result<(), SendError> {
         if self.phase != Phase::Pushing || self.current >= self.xfer.len() {
             return Ok(());
@@ -557,13 +573,15 @@ impl SendSession {
             .collect();
         for idx in expired {
             let inf = x.inflight.get_mut(&idx).expect("expired entry must exist");
-            if inf.retries + 1 > retry_max {
+            // 计数读独立表：缺项 = 尚未重发过（首发），n = retries+1
+            let retries = self.retries.get(&(file_id, idx)).copied().unwrap_or(0);
+            if retries + 1 > retry_max {
                 return Err(SendError::RetriesExhausted {
                     file_id,
                     chunk_index: idx,
                 });
             }
-            inf.backoff_until = Some(now + backoff_delay(inf.retries + 1));
+            inf.backoff_until = Some(now + backoff_delay(retries + 1));
         }
         Ok(())
     }
@@ -620,6 +638,8 @@ impl SendSession {
                 continue;
             }
             x.acked.insert(chunk_index);
+            // C-8 计数清零点（终审 Fix-1②）：仅分片确认清；VERIFY 刷新周期不清
+            self.retries.remove(&(file_id, chunk_index));
             // state.acked 保持升序（C-10 恢复比对与调试可读面）
             let st = &mut self.state.files[file_id as usize];
             let pos = st.acked.partition_point(|&v| v < chunk_index);
@@ -693,9 +713,15 @@ impl SendSession {
             .map(|i| i as u32)
             .collect();
         x.acked = have;
-        // 防御性清空（等待相内 in-flight 本应为空）
+        // 防御性清空（等待相内 in-flight 本应为空）——只清计时面，不伤重试计数
+        //（计数挂独立表，见 FileXfer::inflight doc）
         x.inflight.clear();
         x.done_sent = false;
+        // C-8 计数清零点（终审 Fix-1②）：位图并入确认集的分片 = 本轮已确认，计数清零；
+        // 回队重传的分片计数保留——VERIFY 周期不改变分片级计数，退避序列跨周期连续升级
+        for idx in self.xfer[self.current].acked.iter() {
+            self.retries.remove(&(bm.file_id, *idx));
+        }
         let mut st_acked: Vec<u32> = self.xfer[self.current].acked.iter().copied().collect();
         st_acked.sort_unstable();
         let st = &mut self.state.files[bm.file_id as usize];
@@ -800,18 +826,25 @@ impl SendSession {
         }
         self.finish_terminal()
     }
-}
 
-/// C-9 错误路径清理纪律：错误返回前尽力清理镜像，不掩盖原错；例外三变体
-/// （SourceLost / CacheLowSpace / StateCorrupt）与 abandoned 全留（镜像与 state 供恢复）。
-fn fail_cleanup(session: &SendSession, err: &SendError) {
-    if matches!(
-        err,
-        SendError::SourceLost { .. } | SendError::CacheLowSpace { .. } | SendError::StateCorrupt(_)
-    ) {
-        return;
+    /// C-9 错误路径清理纪律：错误返回前尽力清理镜像，不掩盖原错；清理成功补发
+    /// [`SendEvent::TerminalCleaned`]`{kept_state:true}`（GC4 零日志下事件面是错误路径的
+    /// 唯一可观测性，终审 Fix-4）；例外三变体（SourceLost / CacheLowSpace / StateCorrupt）
+    /// 与 abandoned 全留（镜像与 state 供恢复），不清理亦不发本事件。
+    fn fail_cleanup(&mut self, err: &SendError) {
+        if matches!(
+            err,
+            SendError::SourceLost { .. }
+                | SendError::CacheLowSpace { .. }
+                | SendError::StateCorrupt(_)
+        ) {
+            return;
+        }
+        if self.cache.cleanup_terminal().is_ok() {
+            self.sink
+                .on_event(SendEvent::TerminalCleaned { kept_state: true });
+        }
     }
-    let _ = session.cache.cleanup_terminal();
 }
 
 /// 发送会话入口（U-C-03 按名接线；契约页 C-10/C-11 以此符号指称）。
@@ -819,7 +852,7 @@ fn fail_cleanup(session: &SendSession, err: &SendError) {
 /// 全环流程：①C-9 核减守门 → ②C-10 恢复一致性 → ③HELLO → SessionStarted → ④收齐位图 →
 /// ResumedFromState（恢复会话）→ ⑤⑥diff 入队 → ⑦单任务 select! 推送环（窗口化推送 +
 /// 写穿透 ACK + 指数退避重传 + DONE/VERIFY 终局环）→ cleanup_terminal + TerminalCleaned →
-/// Ok(report)。错误路径见 [`fail_cleanup`]（C-9 例外三变体不清理）。
+/// Ok(report)。错误路径见 `SendSession::fail_cleanup`（C-9 例外三变体不清理）。
 pub async fn run_send<S>(
     stream: S,
     session_id: &str,
@@ -837,7 +870,7 @@ where
     match session.execute(stream).await {
         Ok(report) => Ok(report),
         Err(e) => {
-            fail_cleanup(&session, &e);
+            session.fail_cleanup(&e);
             Err(e)
         }
     }

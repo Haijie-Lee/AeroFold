@@ -92,9 +92,12 @@ impl SessionState {
         Ok(Some(st))
     }
 
-    /// 原子写（C-10）：`<name>.tmp` 写闭（句柄 drop）后 rename 覆盖；rename 在同目录保证
+    /// 原子写（C-10）：先刷新 `updated_at`（C-10 生命周期字段——`created_at` 钉首建时刻，
+    /// `updated_at` 随每次落盘推进；终审 Fix-5 以 `&mut self` 落地，防死字段恒等
+    /// `created_at`），后 `<name>.tmp` 写闭（句柄 drop）再 rename 覆盖；rename 在同目录保证
     /// 原子性（Windows/NTFS 与 POSIX 同语义面——std::fs::rename 走 MOVEFILE_REPLACE_EXISTING）。
-    pub fn store_atomic(&self, path: &Path) -> Result<(), SendError> {
+    pub fn store_atomic(&mut self, path: &Path) -> Result<(), SendError> {
+        self.updated_at = rfc3339_utc(unix_now_secs());
         let json = serde_json::to_string(self)
             .map_err(|e| SendError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
         let tmp = tmp_sibling(path)?;
@@ -233,7 +236,9 @@ mod tests {
     }
 
     /// round-trip：store 前不存在 = Ok(None)（C-10 全新会话语义）；store → load 逐字段相等；
-    /// tmp 落地后被 rename 清场；JSON 文本含 "v":1 且时间戳为 Z 结尾 RFC 3339 形态。
+    /// tmp 落地后被 rename 清场；JSON 文本含 "v":1 且时间戳为 Z 结尾 RFC 3339 形态；
+    /// updated_at ≥ created_at（终审 Fix-5：store_atomic 刷新 updated_at——同秒内相等亦
+    /// 满足 ≥；定宽 RFC 3339 形态下字典序 = 时间序，字符串比较即时间比较）。
     #[test]
     fn state_round_trip_store_load() {
         let dir = temp_dir("round-trip");
@@ -259,8 +264,38 @@ mod tests {
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"v\":1"), "raw = {raw}");
         assert!(loaded.created_at.ends_with('Z') && loaded.created_at.len() == 20);
-        assert_eq!(loaded.created_at, loaded.updated_at);
+        assert!(
+            loaded.updated_at >= loaded.created_at,
+            "updated_at must advance with store (got created={}, updated={})",
+            loaded.created_at,
+            loaded.updated_at
+        );
         assert!(loaded.files[0].blake3.len() == 64);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// updated_at 随每次 store_atomic 推进（终审 Fix-5）：把 created_at 人为拨回过去
+    /// （模拟首建在前的恢复会话），再 store → 落盘态 updated_at ≥ created_at 严格成立。
+    #[test]
+    fn store_atomic_refreshes_updated_at() {
+        let dir = temp_dir("refresh");
+        let path = dir.join("state.json");
+        let files = vec![FileState::from_entry(&entry(0, "a.bin", 1, 1))];
+        let mut st = SessionState::new("sess-refresh", 8_388_608, files);
+        // 人为把两戳拨回过去（合法 RFC 3339 形态），store 后 updated_at 必须跳回当下
+        st.created_at = "2020-01-01T00:00:00Z".to_string();
+        st.updated_at = st.created_at.clone();
+        st.files[0].acked.push(0);
+        st.store_atomic(&path).unwrap();
+        let loaded = SessionState::load(&path).unwrap().unwrap();
+        assert_eq!(loaded.created_at, "2020-01-01T00:00:00Z");
+        assert!(
+            loaded.updated_at > loaded.created_at,
+            "store must refresh updated_at (got {})",
+            loaded.updated_at
+        );
+        // 现墙钟锚点：刷新值不得早于 plan 锚定日
+        assert!(loaded.updated_at.as_str() >= "2026-09-26T00:00:00Z");
         let _ = fs::remove_dir_all(&dir);
     }
 

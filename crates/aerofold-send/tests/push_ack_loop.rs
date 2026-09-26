@@ -102,6 +102,9 @@ struct RxScript {
     discard: Vec<(u8, u32)>,
     /// 首到不回 ack（触发 C-8 退避重传），重到正常回。
     drop_first_ack: Vec<(u8, u32)>,
+    /// 永不回 ack（黑洞分片——写盘照常、ack 永缺；C-8 退避耗尽 → RetriesExhausted 终局面，
+    /// 终审 Fix-1 回归面：流保持开直至发送端自判终局）。
+    never_ack: Vec<(u8, u32)>,
     /// DONE 应答脚本（按 file_id 队列消费；缺省 = Ok）。
     verify: HashMap<u8, VecDeque<VerifyStep>>,
     /// 每次写穿透 ack 前的虚拟睡眠（写穿透延迟模拟，paused 时钟驱动）。
@@ -189,6 +192,9 @@ async fn fake_receiver(
                 if script.drop_first_ack.contains(&key) && !ack_dropped.contains(&key) {
                     ack_dropped.push(key);
                     continue; // 首到丢 ack → 触发 C-8 退避重传
+                }
+                if script.never_ack.contains(&key) {
+                    continue; // 黑洞分片：已写盘但永不回 ack（重发同样不回）
                 }
                 if let Some(ms) = script.ack_delay_ms {
                     tokio::time::sleep(Duration::from_millis(ms)).await; // 写穿透延迟
@@ -844,5 +850,160 @@ async fn scenario7_cache_low_space_fails_before_first_frame() {
         .unwrap()
         .iter()
         .all(|e| !matches!(e, SendEvent::TerminalCleaned { .. })));
+    let _ = std::fs::remove_dir_all(&cache_root);
+}
+
+/// 场景 8 重试耗尽终局（终审 Fix-1 回归）：对端对 chunk 3 永不回 ack（分片已写盘、流保持
+/// 开），retry_max=2 → 恰 2 轮退避重发后 RetriesExhausted{file_id:0, chunk_index:3} 会话
+/// 终局——修复前 push_chunk 无条件重建 Inflight 把已 +=1 的计数覆盖归零，永挂不终局；
+/// 错误路径清理后补发 TerminalCleaned{kept_state:true}（终审 Fix-4 事件面）。
+#[tokio::test(start_paused = true)]
+async fn scenario8_never_acked_chunk_ends_in_retries_exhausted() {
+    let src_dir = temp_dir("s8-src");
+    let cache_root = temp_dir("s8-cache");
+    let total = 10 * MIB + 13;
+    let src = make_source(&src_dir, "a.bin", total);
+    let manifest = build_manifest(&[src], CHUNK_SZ).unwrap();
+    let cache = MirrorCache::new(&cache_root, "sess-exhaust").unwrap();
+    let sink = SharedSink::default();
+    let shared = Arc::new(Mutex::new(RxShared::default()));
+    let (a, b) = duplex(64 * 1024);
+    let script = RxScript {
+        never_ack: vec![(0, 3)],
+        ..RxScript::default()
+    };
+    let sender = tokio::spawn(run_send(
+        a,
+        "sess-exhaust",
+        manifest,
+        cache,
+        None,
+        SendConfig {
+            retry_max: 2,
+            ..test_cfg()
+        },
+        sink.clone(),
+    ));
+    let rx = tokio::spawn(fake_receiver(
+        b,
+        script,
+        shared.clone(),
+        Arc::new(AtomicBool::new(false)),
+    ));
+    drive(&sender, &rx, None, 600).await;
+    // 终局面：流保持开（receiver 在 sender 半管 drop 后才见 EOF 收场），会话自判耗尽
+    let err = sender.await.unwrap().unwrap_err();
+    assert!(matches!(
+        err,
+        SendError::RetriesExhausted {
+            file_id: 0,
+            chunk_index: 3
+        }
+    ));
+    rx.await.unwrap();
+
+    // 恰 retry_max=2 次退避重传（attempt=1,2；delay 1000/2000——序列升级断言在场景 9 全排）
+    let ev = sink.0.lock().unwrap();
+    let retrying: Vec<(u32, u64)> = ev
+        .iter()
+        .filter_map(|e| match e {
+            SendEvent::Retrying {
+                attempt, delay_ms, ..
+            } => Some((*attempt, *delay_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retrying, vec![(1, 1000), (2, 2000)]);
+    // Fix-4：错误路径清理成功后 TerminalCleaned{kept_state:true} 可观测
+    assert!(ev.contains(&SendEvent::TerminalCleaned { kept_state: true }));
+    drop(ev);
+    // 其余 10 分片全部正常到账；chunk 3 已写盘（首发入账）且重发不重写盘（FR-6.8）
+    let sh = shared.lock().unwrap();
+    assert_eq!(sh.chunks.len(), 11);
+    let (data, writes) = &sh.chunks[&(0, 3)];
+    assert_eq!(*writes, 1);
+    assert_eq!(*data, expected_chunk(total, u64::from(CHUNK_SZ), 3));
+    let seen = sh.log.iter().filter(|l| l.as_str() == "chunk 0:3").count();
+    assert_eq!(seen, 3, "首发 + retry_max=2 次重发 = 恰 3 帧");
+    drop(sh);
+    // C-9 错误路径清理：RetriesExhausted 非例外变体 → 镜像删、state.json 保
+    assert!(!cache_root.join("sess-exhaust/f0").exists());
+    assert!(cache_root.join("sess-exhaust/state.json").exists());
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&cache_root);
+}
+
+/// 场景 9 C-8 退避序列跨重发连续升级（终审 Fix-1 计数保留面）：黑洞 chunk 3，retry_max=3 →
+/// Retrying 事件恰 attempt=1,2,3 且 delay_ms=1000,2000,4000（min(2^(n-1),30) 升级）；
+/// 耗尽后 RetriesExhausted 终局（延迟由 retransmit 发出时刚等完的退避回填）。
+#[tokio::test(start_paused = true)]
+async fn scenario9_retry_backoff_sequence_upgrades_per_c8() {
+    let src_dir = temp_dir("s9-src");
+    let cache_root = temp_dir("s9-cache");
+    let total = 10 * MIB + 13;
+    let src = make_source(&src_dir, "a.bin", total);
+    let manifest = build_manifest(&[src], CHUNK_SZ).unwrap();
+    let cache = MirrorCache::new(&cache_root, "sess-backoff").unwrap();
+    let sink = SharedSink::default();
+    let shared = Arc::new(Mutex::new(RxShared::default()));
+    let (a, b) = duplex(64 * 1024);
+    let script = RxScript {
+        never_ack: vec![(0, 3)],
+        ..RxScript::default()
+    };
+    let sender = tokio::spawn(run_send(
+        a,
+        "sess-backoff",
+        manifest,
+        cache,
+        None,
+        SendConfig {
+            retry_max: 3,
+            ..test_cfg()
+        },
+        sink.clone(),
+    ));
+    let rx = tokio::spawn(fake_receiver(
+        b,
+        script,
+        shared.clone(),
+        Arc::new(AtomicBool::new(false)),
+    ));
+    drive(&sender, &rx, None, 600).await;
+    let err = sender.await.unwrap().unwrap_err();
+    assert!(matches!(
+        err,
+        SendError::RetriesExhausted {
+            file_id: 0,
+            chunk_index: 3
+        }
+    ));
+    rx.await.unwrap();
+
+    let ev = sink.0.lock().unwrap();
+    let retrying: Vec<(u8, u32, u32, u64)> = ev
+        .iter()
+        .filter_map(|e| match e {
+            SendEvent::Retrying {
+                file_id,
+                chunk_index,
+                attempt,
+                delay_ms,
+            } => Some((*file_id, *chunk_index, *attempt, *delay_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retrying,
+        vec![(0, 3, 1, 1000), (0, 3, 2, 2000), (0, 3, 3, 4000)],
+        "C-8 退避序列必须跨重发连续升级（计数不得被覆盖归零）"
+    );
+    drop(ev);
+    // ack 永缺：4 帧上线（首发 + 3 重发），写盘恰 1 次
+    let sh = shared.lock().unwrap();
+    let seen = sh.log.iter().filter(|l| l.as_str() == "chunk 0:3").count();
+    assert_eq!(seen, 4);
+    assert_eq!(sh.chunks[&(0, 3)].1, 1);
+    let _ = std::fs::remove_dir_all(&src_dir);
     let _ = std::fs::remove_dir_all(&cache_root);
 }

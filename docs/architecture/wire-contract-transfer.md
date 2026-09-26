@@ -1,4 +1,4 @@
-  # Wire 契约：客户端↔客户端文件传输协议（chunk/bitmap/ack，U-C-02）
+# Wire 契约：客户端↔客户端文件传输协议（chunk/bitmap/ack，U-C-02）
 
   > 唯一真源。发送端实现 = crates/aerofold-send；接收端实现 = aerofold-recv 程序。
   > 编解码共享 = crates/aerofold-wire `transfer` module；向量 = wire/vectors/transfer-*.json（双 crate 同吃）。

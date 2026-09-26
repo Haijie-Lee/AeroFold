@@ -32,7 +32,8 @@ pub struct FileEntry {
 ///
 /// 校验/快照集：文件数 1..=9（C-3）；chunk_size ∈ [1MiB, 32MiB]（C-3 闭区间——`chunk_size`
 /// 由签名钉定，在此消费使参数非哑参且 fail-fast 于构建期）；name 取 `file_name`（拒 None/
-/// 非 UTF-8；PathBuf::file_name 天然无本平台分隔符，仍按 C-3 显式拒 `/` `\` NUL 兜跨平台）；
+/// 非 UTF-8/超 255 UTF-8 字节；PathBuf::file_name 天然无本平台分隔符，仍按 C-3 显式拒
+/// `/` `\` NUL 兜跨平台）；size ≥ 1（零字节文件不承载，与 wire decode_hello 同判）；
 /// size/mtime 为构建时快照（mtime_ms = SystemTime 到 UNIX_EPOCH 的毫秒数）。
 pub fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Vec<FileEntry>, SendError> {
     if paths.is_empty() {
@@ -70,6 +71,12 @@ pub fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Vec<FileEntr
             Some(s) => s,
             None => return Err(SendError::Protocol("BadManifest: file name is not UTF-8")),
         };
+        // C-3 镜像判定（wire validate_name 同判同源）：≤ 255 UTF-8 字节，按字节非字符计
+        if name.len() > 255 {
+            return Err(SendError::Protocol(
+                "BadManifest: file name exceeds 255 UTF-8 bytes",
+            ));
+        }
         // C-3 显式分隔符/NUL 兜底（Windows 上 `\` 已被 file_name 剥掉；Unix 上不会，需显式拒）
         if name.contains('/') || name.contains('\\') || name.contains('\0') {
             return Err(SendError::Protocol(
@@ -80,6 +87,13 @@ pub fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Vec<FileEntr
         // size/mtime 快照：建清单时刻的源状态（C-9 重传源变判定的基准键）
         let meta = fs::metadata(path)?;
         let size = meta.len();
+        // C-3 镜像判定（wire decode_hello 同判）：零字节文件不承载，建清单期 fail-fast
+        //（会话层 chunk_count/chunk_len 均以 size ≥ 1 为前提，见 session.rs）
+        if size == 0 {
+            return Err(SendError::Protocol(
+                "BadManifest: file size must be >= 1 (zero-byte file not carried, C-3)",
+            ));
+        }
         let mtime = meta.modified()?;
         // 毫秒快照；mtime 早于纪元属时钟异常环境，显式拒而非回绕成巨值
         let source_mtime_ms = mtime
@@ -139,24 +153,63 @@ mod tests {
         p
     }
 
-    /// 哈希正确性：流式 64KiB 结果对照库内已知向量（空串/"abc"/跨缓冲 150KB 模式流）——
+    /// 哈希正确性：流式 64KiB 结果对照库内已知向量（"abc"/跨缓冲 150KB 模式流）——
     /// blake3 one-shot 与 streaming 必须同值；GC12 禁外部进程/禁 hex crate，全程数组比对。
+    /// 零字节文件在此改向为断言拒绝（终审 Fix-2：C-3 镜像判定 size≥1，见下方用例）。
     #[test]
     fn build_manifest_hashes_match_known_vectors() {
         let dir = temp_dir("hash-vectors");
-        let empty = write_file(&dir, "empty.bin", b"");
         let abc = write_file(&dir, "abc.bin", b"abc");
         // 150_000 > 64KiB：逼出读循环 ≥ 3 圈（64Ki + 64Ki + 21_808B 尾包）
         let big: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
         let big_path = write_file(&dir, "big.bin", &big);
 
-        let manifest = build_manifest(&[empty.clone(), abc.clone(), big_path.clone()], 1_048_576)
-            .expect("3 files within bounds");
-        let cases: Vec<(&PathBuf, &[u8])> = vec![(&empty, b""), (&abc, b"abc"), (&big_path, &big)];
+        let manifest = build_manifest(&[abc.clone(), big_path.clone()], 1_048_576)
+            .expect("2 files within bounds");
+        let cases: Vec<(&PathBuf, &[u8])> = vec![(&abc, b"abc"), (&big_path, &big)];
         for (entry, (_, content)) in manifest.iter().zip(cases) {
             assert_eq!(entry.blake3, *blake3::hash(content).as_bytes());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 零字节文件拒（终审 Fix-2：C-3 镜像判定，与 wire decode_hello「zero-byte file not
+    /// carried」同判同源）——既有空文件建清单用例改向：断言 BadManifest 拒绝。
+    #[test]
+    fn build_manifest_rejects_zero_byte_file() {
+        let dir = temp_dir("zero-byte");
+        let empty = write_file(&dir, "empty.bin", b"");
+        assert!(matches!(
+            build_manifest(&[empty], 1_048_576),
+            Err(SendError::Protocol(
+                "BadManifest: file size must be >= 1 (zero-byte file not carried, C-3)"
+            ))
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// name 长度 C-3 镜像判定（与 wire validate_name 同判同源：≤ 255 UTF-8 字节，按字节
+    /// 非字符计）。恰 255B 过名字门——后续 fs NotFound 证明越过（Err(Io) 而非 Protocol，
+    /// 手法同 count 用例：名字检查零 fs 依赖、路径无需真实存在；255B 真名建文件在 Windows
+    /// 长路径限制下不可移植）；256B 与「128 字符 × 2 字节 = 256B」字节计反例均拒。
+    #[test]
+    fn build_manifest_name_length_boundary_255_bytes() {
+        assert!(matches!(
+            build_manifest(&[PathBuf::from("a".repeat(255))], 8_388_608),
+            Err(SendError::Io(_))
+        ));
+        assert!(matches!(
+            build_manifest(&[PathBuf::from("a".repeat(256))], 8_388_608),
+            Err(SendError::Protocol(
+                "BadManifest: file name exceeds 255 UTF-8 bytes"
+            ))
+        ));
+        assert!(matches!(
+            build_manifest(&[PathBuf::from("é".repeat(128))], 8_388_608),
+            Err(SendError::Protocol(
+                "BadManifest: file name exceeds 255 UTF-8 bytes"
+            ))
+        ));
     }
 
     /// 快照字段：file_id = 下标、name = file_name、size = 字节数、mtime_ms = 元数据毫秒。
