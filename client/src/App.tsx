@@ -13,6 +13,7 @@ import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { CloudScreen } from "./screens/CloudScreen";
 import StatusDot from "./components/ui/StatusDot";
 import Onboarding from "./components/ui/Onboarding";
+import PresenceIndicator from "./components/ui/PresenceIndicator";
 
 /* 三端壳（frontend-handoff §1 / hifi #end-* 结构）：
    header 端切换 tab 裁剪侧栏导航与信息盒；cloud 端无侧栏壳（整页看板）。 */
@@ -156,6 +157,9 @@ export default function App() {
             云端管理端
           </button>
         </nav>
+        {/* presence 指示（U-C-01 T9/C-11 最小视觉）：消费 presence://status；
+            非 Tauri 环境（浏览器 dev/demo）恒离线渲染，demo 路径零改动 */}
+        <PresenceIndicator />
         <div className="af-wfnote">
           <button
             className="af-btn af-btn-sm af-btn-ghost"
