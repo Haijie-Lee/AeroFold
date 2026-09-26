@@ -29,3 +29,9 @@ ed25519-dalek = { version = "2.2", features = ["rand_core"] }
 rand = "0.8"
 base64 = "0.23.1"
 sha2 = "0.10"
+# U-C-03 C-1：跨 workspace path 依赖接入发送链四件；path 依赖禁写版本/特性字段（禁版本双源），
+# crates 侧 workspace=true 继承由根 workspace 解析（T0 cargo check 实证）
+aerofold-transport = { path = "../../crates/aerofold-transport" }
+aerofold-transport-relay = { path = "../../crates/aerofold-transport-relay" }
+aerofold-send = { path = "../../crates/aerofold-send" }
+aerofold-wire = { path = "../../crates/aerofold-wire" }
