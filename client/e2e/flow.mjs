@@ -1,10 +1,14 @@
 /* e2e API 全链路自证（node 侧；页面级演示走 src/demo/demoRun.ts，T5）。
-   覆盖：register → WS 首帧验签先验（R1）→ receiver online → prepare/pair（临时密钥）
-   → happy 场景 → 轮询至 completed → FLOW-OK。
+   mock 模式（默认）：register → WS 首帧验签先验（R1）→ receiver online → prepare/pair（临时密钥）
+   → happy 场景 → 轮询至 completed → FLOW-OK；/__mock 控制面仅此模式使用。
+   真模式（FLOW_MOCK=0，FLOW_BASE 参数化默认 127.0.0.1:8091）：双设备内存隔离身份 →
+   receiver WS 接入+15s 心跳 → receiver 建临时密钥 → sender prepare/pair →
+   receiver 内联 fetch accept/reject → 轮询状态断言 → 50s 纯心跳存活窗。
    mock 生命周期由调用方自带（plan 通则⑤）：run_in_background 起 go run . → 测 → taskkill。 */
 import crypto from "node:crypto";
 
-const BASE = "http://127.0.0.1:8091";
+const BASE = process.env.FLOW_BASE || "http://127.0.0.1:8091";
+const WS_URL = BASE.replace(/^http/, "ws") + "/api/v1/ws";
 const KEY = "AF7K-2M9Q";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,7 +46,7 @@ async function registerDevice() {
    对齐 client-mock/internal/api/ws.go wsAuth：ed25519.Verify(pub, []byte(dev.Nonce), sig)。 */
 function wsAuth(reg, privateKey) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:8091/api/v1/ws`);
+    const ws = new WebSocket(WS_URL);
     let settled = false;
     const settle = (fn, v) => {
       if (settled) return;
@@ -69,11 +73,11 @@ function wsAuth(reg, privateKey) {
   });
 }
 
-async function pairSession(token, files) {
+async function pairSession(token, files, key = KEY) {
   return jfetch("/api/v1/pair", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Idempotency-Key": crypto.randomUUID() },
-    body: { key: KEY, files, ipv6_enabled: true },
+    body: { key, files, ipv6_enabled: true },
   });
 }
 
@@ -87,12 +91,13 @@ async function pollSession(token, sessionId, wantStates, timeoutMs = 30000) {
     if (wantStates.includes(last.state)) return last;
     await sleep(1000);
   }
-  throw new Error(`轮询超时: 30s 内未到 [${wantStates.join("|")}]，末态=${last?.state}`);
+  throw new Error(`轮询超时: ${timeoutMs}ms 内未到 [${wantStates.join("|")}]，末态=${last?.state}`);
 }
 
-/* 建连 + 首帧验签 + 帧收集（strict 剧本抓 connect.failed 用）。resolve 于 device.authed。 */
+/* 建连 + 首帧验签 + 帧收集（strict 剧本抓 connect.failed 用；真模式 receiver 接入同链）。
+   resolve 于 device.authed。返回 ws 本体供真模式心跳注入。 */
 async function openWS(reg, privateKey) {
-  const ws = new WebSocket(`ws://127.0.0.1:8091/api/v1/ws`);
+  const ws = new WebSocket(WS_URL);
   const frames = [];
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("ws auth 超时(5s)")), 5000);
@@ -119,7 +124,7 @@ async function openWS(reg, privateKey) {
       }
     };
   });
-  return { frames, close: () => { try { ws.close(); } catch { /* 已关 */ } } };
+  return { frames, ws, close: () => { try { ws.close(); } catch { /* 已关 */ } } };
 }
 
 /* 降级三选剧本（T4-A2，API 侧）：degraded → 轮询至 awaiting_consent → consent → 轮询终态。
@@ -147,18 +152,147 @@ async function consentScript(decision) {
   return terminal.state;
 }
 
-async function main() {
-  await (async function waitHealth() {
-    for (let i = 0; i < 40; i++) {
-      try {
-        await jfetch("/api/v1/health");
-        return;
-      } catch {
-        await sleep(500);
-      }
+/* ---- 真模式（FLOW_MOCK=0；真服务端，无 /__mock 控制面） ----
+   四件工作项（T8a brief 步骤 3）：①双设备内存隔离身份（registerDevice 复用两次，
+   各自持 Ed25519 密钥对与 token，不落盘不共用）②receiver WS 接入复用既有
+   wsAuth/openWS 验签链 ③receiver accept/reject=内联 fetch 直调（.mjs 不能 import
+   rest.ts；accept body=空、reject body={"reason"}，与 C-J 同款）④receiver WS
+   在线维持=应用层 {"type":"heartbeat"} 15s（C-I 同形态，node 侧独立实现）。 */
+
+const HEARTBEAT_INTERVAL_MS = 15000; // C-I 同值：15s 应用层文本帧（服务端 45s 判死窗 3x 余量）
+const HB_HOLD_MS = 50000; // >45s 判死窗：期间仅心跳入站仍存活 = 心跳域判据（G6 带领域态断言）
+
+async function waitFrame(frames, pred, what, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const hit = frames.find(pred);
+    if (hit) return hit;
+    if (Date.now() > deadline) throw new Error(`等待 ${what} 超时(${timeoutMs}ms)`);
+    await sleep(200);
+  }
+}
+
+/* 真服务端密钥面：receiver 建 temp key（plaintext 仅此一次下发；pair 按 plaintext
+   Argon2 解析——keys.go resolvePairTarget 实文），每会话一 fresh key。 */
+async function realCreateKey(token) {
+  return jfetch("/api/v1/receive/keys", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: { type: "temp" },
+  });
+}
+
+async function realSession(sender, receiver, rws, decision) {
+  const key = await realCreateKey(receiver.reg.token);
+  const prep = await jfetch("/api/v1/pair/prepare", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${sender.reg.token}` },
+    body: { key: key.plaintext },
+  });
+  if (!prep.need_confirm) throw new Error("真模式 prepare 应 need_confirm=true（temp key）");
+  if (!prep.online) throw new Error("真模式 prepare 应报接收端在线（receiver WS presence）");
+
+  const files = [
+    {
+      rel_path: `demo-${decision}.txt`,
+      size: 2048,
+      // 真 pairFile 契约含 hash 键（pair.go pairFile 实文）；内容合成，sha256 现算
+      hash: crypto.createHash("sha256").update(`aerofold-flow-${decision}`).digest("hex"),
+    },
+  ];
+  const pair = await pairSession(sender.reg.token, files, key.plaintext);
+  const sid = pair.session_id;
+  if (!sid || pair.state !== "pending") throw new Error(`真模式 pair 响应异常: ${JSON.stringify(pair)}`);
+
+  // receiver 从 WS 推送拿会话（pair.request 即投递通知；真服务端无 /__mock 面可借道）
+  await waitFrame(
+    rws.frames,
+    (f) => f.type === "pair.request" && f.payload?.session_id === sid,
+    `pair.request(sid=${sid.slice(0, 8)})`,
+  );
+
+  if (decision === "accept") {
+    // ③ accept：内联 fetch 直调（body=空——acceptSessionHandler 不解码请求体）
+    await jfetch(`/api/v1/sessions/${sid}/accept`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${receiver.reg.token}` },
+    });
+    const done = await pollSession(sender.reg.token, sid, ["accepted"], 15000);
+    // connect.session_offer 双推至 receiver（guest 票裁剪载荷，C.12 八字段）：票 key
+    // 未配时服务端设计性跳过推送（pushSessionOffers nil 容忍）——帧在则验形状，
+    // 不在则记 SKIP 不判失败（环境差异非链路缺陷）
+    const offer = rws.frames.find(
+      (f) => f.type === "connect.session_offer" && f.payload?.session_id === sid,
+    );
+    if (offer) {
+      const want = ["session_id", "sid", "role", "ticket", "relay_urls", "stun_servers", "expires_at", "rate_hint"];
+      const missing = want.filter((k) => !(k in offer.payload));
+      if (missing.length) throw new Error(`connect.session_offer 缺字段: ${missing.join(",")}`);
+      if (offer.payload.role !== "guest") throw new Error(`session_offer role 应=guest，实=${offer.payload.role}`);
+      console.log("SESSION-OFFER-OK role=guest（八字段齐）");
+    } else {
+      console.log("SESSION-OFFER-SKIP 服务端票 key 未配置，accept 推送按设计跳过");
     }
-    throw new Error("mock health 等待超时");
-  })();
+    return done.state;
+  }
+
+  // ③ reject：内联 fetch 直调（body={"reason"}；reason 非空 ≤256）
+  await jfetch(`/api/v1/sessions/${sid}/reject`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${receiver.reg.token}` },
+    body: { reason: "flow-e2e reject" },
+  });
+  const done = await pollSession(sender.reg.token, sid, ["rejected"], 15000);
+  return done.state;
+}
+
+async function realMode() {
+  // ① 双设备身份：两次独立 register，对象各自持密钥对与 token（内存隔离）
+  const sender = await registerDevice();
+  const receiver = await registerDevice();
+
+  // ② receiver WS 接入（既有 openWS 验签链）+ ④ 15s 心跳在线维持
+  const rws = await openWS(receiver.reg, receiver.privateKey);
+  const hb = setInterval(() => {
+    if (rws.ws.readyState === WebSocket.OPEN) {
+      rws.ws.send(JSON.stringify({ type: "heartbeat" }));
+    }
+  }, HEARTBEAT_INTERVAL_MS);
+
+  try {
+    const accepted = await realSession(sender, receiver, rws, "accept");
+    const rejected = await realSession(sender, receiver, rws, "reject");
+    console.log(`REAL-FLOW-OK accept=${accepted} reject=${rejected}`);
+
+    // ④ 心跳域判据：此后纯心跳窗（无任何其他入站流量）跨过 45s 判死线仍在线
+    await sleep(HB_HOLD_MS);
+    if (rws.ws.readyState !== WebSocket.OPEN) {
+      throw new Error("receiver WS 在纯心跳窗内被服务端判死（心跳未续命）");
+    }
+    console.log(`HB-ALIVE receiver ws 存活 ${HB_HOLD_MS}ms 纯心跳窗`);
+  } finally {
+    clearInterval(hb);
+    rws.close();
+  }
+}
+
+/* 健康等待两模式共用（真服务端同端点：GET /api/v1/health 免鉴权，router.go :115） */
+async function waitHealth() {
+  for (let i = 0; i < 40; i++) {
+    try {
+      await jfetch("/api/v1/health");
+      return;
+    } catch {
+      await sleep(500);
+    }
+  }
+  throw new Error("health 等待超时");
+}
+
+async function main() {
+  await waitHealth();
+  // 真模式分流（FLOW_MOCK=0）：/__mock 控制面与 consent 剧本仅 mock 模式保留
+  if (process.env.FLOW_MOCK === "0") return realMode();
 
   const { reg, privateKey } = await registerDevice();
   await wsAuth(reg, privateKey); // R1 先验：签名字节形态不过即在此断

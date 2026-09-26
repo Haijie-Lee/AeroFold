@@ -1,6 +1,7 @@
 /* REST 接线层 — 只消费 mock 既有 IMPL 面（全 /api/v1 前缀 + /__mock 控制面）。
    设备身份：首访 WebCrypto Ed25519 → register 一次性下发 {device_id, server_nonce, token}
    → 长期存档 localStorage；WS 每次连接用存档私钥重签 nonce（见 ws.ts）。 */
+import type { RelayOffer } from "../../state/store";
 
 const LS_KEY = "aerofold.device.v1";
 
@@ -149,6 +150,30 @@ export async function getSession(sessionId: string): Promise<SessionResp> {
   const res = await apiFetch(`/api/v1/sessions/${sessionId}`);
   if (!res.ok) throw new Error(`session get failed: HTTP ${res.status}`);
   return (await res.json()) as SessionResp;
+}
+
+/* ---- C-J 两封装（relay-offer/relay-usage；accept/reject 封装属 T8b 不在此批） ----
+   复用 apiFetch 既有 401 自愈路径；响应字段以服务端实文为准：
+   relay-offer = relayoffer/service.go OfferPayload json tag（与 connect.session_offer
+   载荷同形，类型复用 store.ts 单源防漂移）；relay-usage = relayusage.go relayUsageResponse。 */
+
+export async function getRelayOffer(sessionId: string): Promise<RelayOffer> {
+  const res = await apiFetch(`/api/v1/sessions/${sessionId}/relay-offer`);
+  if (!res.ok) throw new Error(`relay-offer failed: HTTP ${res.status}`);
+  return (await res.json()) as RelayOffer;
+}
+
+export interface RelayUsageResp {
+  quota_bytes: number;
+  used: number;
+  left: number;
+  unlimited: boolean;
+}
+
+export async function getRelayUsage(sessionId: string): Promise<RelayUsageResp> {
+  const res = await apiFetch(`/api/v1/sessions/${sessionId}/relay-usage`);
+  if (!res.ok) throw new Error(`relay-usage failed: HTTP ${res.status}`);
+  return (await res.json()) as RelayUsageResp;
 }
 
 /* /__mock 控制面（MOCK-ONLY，免鉴权） */

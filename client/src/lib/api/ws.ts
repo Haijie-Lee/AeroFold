@@ -1,9 +1,12 @@
 /* WS 接线层 — mock 单连接语义（契约 §4）：升级后 5s 内发 device.auth 首帧，
-   收 device.authed 后进入事件流；事件按「WS 事件→store 映射」全 16 条分发进 sessionStore。
+   收 device.authed 后进入事件流；事件按「WS 事件→store 映射」全 16 条 mock 分发进
+   sessionStore，另消费真服务端 connect.session_offer（真/mock 按 type 名自然分流）。
+   鉴权通过后每 15s 发应用层心跳文本帧（浏览器 WebSocket 无法发协议层 ping；服务端
+   45s 判死只看入站数据帧，未知 type 容忍不关连——文本帧即续命）。
    断线重连 2s 间隔上限 5 次；耗尽 → receiverOnline=false + console.error + REST 轮询兜底
    （SendScreen 的 5s presence 轮询通道承担）。 */
 import { ensureDevice, forgetDevice } from "./rest";
-import { useSessionStore, type NarrativeStep, type PrevPoint } from "../../state/store";
+import { useSessionStore, type NarrativeStep, type PrevPoint, type RelayOffer } from "../../state/store";
 
 export interface WSEvent {
   type: string;
@@ -15,6 +18,7 @@ export interface WSEvent {
 const RETRY_INTERVAL_MS = 2000;
 const MAX_RETRIES = 5;
 const AUTH_DEADLINE_MS = 5000; // 对端 wsAuthTimeout 同值：超时未过验签即 4401
+const HEARTBEAT_INTERVAL_MS = 15000; // C-I 定案：15s 双向心跳（值锚契约 :181）
 
 let socket: WebSocket | null = null;
 let retries = 0;
@@ -27,6 +31,10 @@ function payloadStr(p: Record<string, unknown>, key: string): string {
 
 function payloadNum(p: Record<string, unknown>, key: string): number {
   return typeof p[key] === "number" ? (p[key] as number) : 0;
+}
+
+function payloadStrArr(p: Record<string, unknown>, key: string): string[] {
+  return Array.isArray(p[key]) ? (p[key] as unknown as string[]) : [];
 }
 
 function b64Of(bytes: Uint8Array): string {
@@ -74,6 +82,8 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   const authTimer = window.setTimeout(() => {
     if (ws.readyState !== WebSocket.OPEN) ws.close();
   }, AUTH_DEADLINE_MS);
+  // 心跳定时器随连接生灭（闭包局部，onclose 清除；connectWS 幂等闸保证不叠加）
+  let heartbeatTimer: number | null = null;
 
   ws.onopen = () => {
     void (async () => {
@@ -92,6 +102,12 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     if (ev.type === "device.authed") {
       retries = 0;
       window.clearTimeout(authTimer);
+      // 鉴权通过才起跳：服务端 45s 判死窗自 auth 帧起计，15s 间隔恒有 3x 余量
+      if (heartbeatTimer === null) {
+        heartbeatTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"heartbeat"}');
+        }, HEARTBEAT_INTERVAL_MS);
+      }
     } else {
       dispatchToStore(ev);
     }
@@ -100,6 +116,7 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
 
   ws.onclose = (e) => {
     window.clearTimeout(authTimer);
+    if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer); // 清点在守卫前：disposed 早退也不能漏
     if (disposed || socket !== ws) return;
     socket = null;
     if (e.code === 4401) {
@@ -127,7 +144,7 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   };
 }
 
-/* WS 事件→store 映射（全 16 接；device.authed 不入 store） */
+/* WS 事件→store 映射（mock 全 16 接 + 真事件 connect.session_offer；device.authed 不入 store） */
 function dispatchToStore(ev: WSEvent): void {
   const st = useSessionStore.getState();
   const p = ev.payload ?? {};
@@ -153,6 +170,22 @@ function dispatchToStore(ev: WSEvent): void {
     case "connect.failed":
       st.set({ state: "failed", lastReason: payloadStr(p, "reason") });
       break;
+    case "connect.session_offer": {
+      // 真服务端 accept 推送（host/guest 角色裁剪单票）；宽容解析沿既有 case 惯例
+      // （缺键落零值不炸），载荷入 relayOffer 位供 T8b 消费——空 handler 不算交付
+      const offer: RelayOffer = {
+        session_id: payloadStr(p, "session_id"),
+        sid: payloadStr(p, "sid"),
+        role: payloadStr(p, "role"),
+        ticket: payloadStr(p, "ticket"),
+        relay_urls: payloadStrArr(p, "relay_urls"),
+        stun_servers: payloadStrArr(p, "stun_servers"),
+        expires_at: payloadStr(p, "expires_at"),
+        rate_hint: payloadNum(p, "rate_hint"),
+      };
+      st.set({ relayOffer: offer });
+      break;
+    }
     case "path.changed":
       st.set({ pathType: payloadStr(p, "to") });
       break;

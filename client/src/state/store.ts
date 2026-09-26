@@ -78,6 +78,20 @@ export interface Narrative {
   eta_seconds: number;
 }
 
+/* relay-offer 载荷（真服务端 connect.session_offer 事件与 GET relay-offer 响应同形）：
+   八字段 json tag 逐字 = server/internal/relayoffer/service.go OfferPayload 实文
+   （C.12 口径），ws.ts 解析后写入 relayOffer 位，供 T8b consent 弹窗/降级确认 UI 消费。 */
+export interface RelayOffer {
+  session_id: string;
+  sid: string;
+  role: string;
+  ticket: string;
+  relay_urls: string[];
+  stun_servers: string[];
+  expires_at: string; // RFC3339
+  rate_hint: number;
+}
+
 interface SessionStore {
   sessionId: string | null;
   state: SessionPhase;
@@ -86,6 +100,8 @@ interface SessionStore {
   prev: PrevPoint | null;
   pathType: string | null;
   awaiting: AwaitingConsent | null;
+  // 真服务端 connect.session_offer 消费位（mock 线不发该事件，恒 null 零回归）
+  relayOffer: RelayOffer | null;
   narrative: Narrative | null;
   resumeHint: string | null;
   receiverOnline: boolean;
@@ -102,6 +118,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   prev: null,
   pathType: null,
   awaiting: null,
+  relayOffer: null,
   narrative: null,
   resumeHint: null,
   receiverOnline: false,
