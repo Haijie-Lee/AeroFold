@@ -168,3 +168,20 @@ export type SendEventPayload =
 export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<UnlistenFn> {
   return listen<SendEventPayload>("send-event", (e) => handler(e.payload));
 }
+
+/* ---- U-C-04 T1（C-1）：设置读写面（严格直连开关持久化单一源） ---- */
+
+/** Settings（C-1 逐字：Rust serde snake_case 镜像，禁本地改名）。 */
+export interface Settings {
+  strict_direct: boolean;
+}
+
+/** 读设置（恒成功：壳内缺失/损坏静默回退 Default，容错语义见 Rust settings.rs）。 */
+export function getSettings(): Promise<Settings> {
+  return invoke<Settings>("get_settings");
+}
+
+/** 写设置（全量覆写 settings.json，tmp+rename 原子）；写失败 reject（禁假成功）。 */
+export function setSettings(strictDirect: boolean): Promise<Settings> {
+  return invoke<Settings>("set_settings", { strictDirect });
+}

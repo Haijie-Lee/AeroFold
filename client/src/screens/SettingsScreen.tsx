@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import { getSettings, isTauri, setSettings } from "../lib/api/invoke";
 
-/* 设置屏：hifi.html 发送端 #sub-settings 满配展示态 1:1 重建（纯静态，无逻辑）
-   开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
+/* 设置屏：hifi.html 发送端 #sub-settings 满配展示态 1: 1 重建
+   开关态：U-C-04 T1（C-1）起 strictDirect 在 Tauri 形态接 settings.json 持久化；
+   其余开关与浏览器形态保留纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转。 */
 export function SettingsScreen() {
-  /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
+  /* 开关布尔态：初值 false 对齐原硬编码类名，初渲染字节级不变（C-1 初值仅 Tauri 异步覆写） */
   const [switches, setSwitches] = useState({
     strictDirect: false, // 严格直连模式
     ipv6Path: true, // IPv6 机会性路径
@@ -13,9 +15,25 @@ export function SettingsScreen() {
     ctrlRedundancy: true, // 控制帧冗余双发
     failback: true, // 回切（Failback）
   });
+  // C-1 初值归一：Tauri 形态 strictDirect 以壳内持久化值覆写（重进设置屏即回读）；
+  // 浏览器形态不进（invoke 桥不存在，D-24 纯组件态零改动）。
+  useEffect(() => {
+    if (!isTauri()) return;
+    void getSettings().then((s) =>
+      setSwitches((prev) => ({ ...prev, strictDirect: s.strict_direct })),
+    );
+  }, []);
   // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
-  const toggleSwitch = (key: keyof typeof switches) =>
+  // strictDirect 翻转即持久化（C-1：开关接 set_settings）；写失败不回滚 UI（开关即时反馈，
+  // 下次进屏以壳内值重新归一），错误呈现统一面属 T5。
+  const toggleSwitch = (key: keyof typeof switches) => {
     setSwitches((s) => ({ ...s, [key]: !s[key] }));
+    if (key === "strictDirect" && isTauri()) {
+      void setSettings(!switches.strictDirect).catch(() => {
+        // 静默面：持久化失败不阻断本地翻转（重进屏会以壳内值归一）；T5 统一错误呈现
+      });
+    }
+  };
 
   return (
     <section>

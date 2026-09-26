@@ -4,13 +4,15 @@ pub mod presence;
 pub mod rest;
 // U-C-03 T1（plan §5-T1）：发送引擎壳层组装模块；命令注册在 T2（plan §5-T2）
 pub mod send_engine;
+// U-C-04 T1（C-1）：设置持久化（严格直连开关单一源）；命令注册见 generate_handler
+pub mod settings;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
         // 四命令全列（C-3/T8 步骤 3b）+ U-C-03 T2 五命令（C-4：发送三薄壳+身份/基址两只读）
-        // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）
+        // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）+ U-C-04 T1 两命令（C-1 设置面）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -21,7 +23,9 @@ pub fn run() {
             commands::send_status,
             commands::get_server_base,
             commands::get_device_token,
-            commands::sign_ws_nonce
+            commands::sign_ws_nonce,
+            commands::get_settings,
+            commands::set_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

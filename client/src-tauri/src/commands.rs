@@ -447,6 +447,27 @@ pub async fn presence_status() -> Result<crate::presence::PresenceInfo, CmdError
     })
 }
 
+// ---- U-C-04 T1（C-1）：设置读写两命令 ----
+
+/// get_settings 壳（C-1）：恒成功——settings 缺失/损坏静默回退 Default（容错语义
+/// 与 identity 显式报错分域，理由注记在 settings.rs 模块头，禁互串）。
+#[tauri::command]
+pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
+    crate::settings::load(&app)
+}
+
+/// set_settings 壳（C-1）：全量覆写 settings.json（tmp+rename 原子写在 settings.rs
+/// 收口）；写失败 internal 上抛——开关没存上必须让前端可感知，禁假成功。
+#[tauri::command]
+pub fn set_settings(
+    app: tauri::AppHandle,
+    strict_direct: bool,
+) -> Result<crate::settings::Settings, CmdError> {
+    let s = crate::settings::Settings { strict_direct };
+    crate::settings::save(&app, &s).map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(s)
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
