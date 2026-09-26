@@ -429,7 +429,8 @@ pub async fn start_send(
             true,
             relay_conn,
             opts,
-            strict_direct::take_rx(),
+            // 候选帧按 session 键控取腿（U-R-02 C-1 ③ 多路化：host 只消费本会话腿）
+            strict_direct::take_rx(&session_id),
             // punch 预算 = 生产 PUNCH_WINDOW 3s（controller.rs pub 常量，plan F3；
             // FPX 5s/HANDSHAKE 5s 由 strict_direct 内部常量承担）
             PUNCH_WINDOW,

@@ -4,19 +4,21 @@
 //! `punch_peer_candidates` 转发入本模块的候选缓冲双结构；T3 填充 `decide_connect`
 //! 策略流（candidates 生成/STUN 最小探测/punch race/FPX/QUIC 确立/三分类码）。
 //!
-//! 候选缓冲**双结构**语义（R-4：WS 候选帧先于 decide_connect 入场的竞态免疫）：
+//! 候选缓冲**双结构 × 按 session 多路**语义（R-4 竞态免疫 + U-R-02 C-1 ③ 路由单例
+//! 解除——host/guest 各持各腿通道，互不窃帧）：
 //!
-//! - 模块级 pending 表（`Mutex<Vec<CandEntry>>`）：通道无存活接收端时到达的帧落此表；
-//! - mpsc 通道（`Mutex<UnboundedSender>` + `Mutex<Option<UnboundedReceiver>>` 槽位）：
-//!   消费者经 [`take_rx`] 取走 rx 后，帧直投通道由其缓冲。
+//! - 模块级 pending 多路表（`Mutex<HashMap<String, Vec<CandEntry>>>`，按 session_id
+//!   键控）：该会话通道无存活接收端时到达的帧落此表（各会话各桶，互不可见）；
+//! - mpsc 通道多路表（`Mutex<HashMap<String, Gate>>`）：消费者经 [`take_rx`]（按
+//!   session_id 取腿）拿走本会话 rx 后，帧直投该会话通道由其缓冲。
 //!
-//! 两路必居其一、零丢失：[`push_peer_candidates`] 先试 `tx.send`（rx 在场即成功，
-//! 帧缓冲在通道等消费），send 失败（rx 已被弃）把退回的条目落 pending 表；
-//! `decide_connect`（T3）入场**先 drain pending 表再等通道增量**（plan C-2 逐字）。
-//! drain 按 session_id 匹配取用，**异 session 条目拒收**（随 drain 一并丢弃，不入
-//! 消费面）——Tauri 壳同时至多一个活跃 strict 会话的活性假设下防跨会话串扰，
-//! 陈旧帧不滞留。
+//! 两路必居其一、零丢失：[`push_peer_candidates`] 先试该会话 `tx.send`（rx 在场即
+//! 成功，帧缓冲在通道等消费），send 失败（rx 已被弃）把退回的条目落该会话 pending
+//! 桶；`decide_connect` 入场**先 drain 本会话 pending 桶再等通道增量**（plan C-2
+//! 逐字）。drain/take 均按 session_id 键控——跨会话帧结构性隔离（多路表各桶互不可
+//! 达，串扰不可能发生）；桶生命周期随会话 drain 收口，规模以活跃 strict 会话数为上界。
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -50,36 +52,42 @@ pub struct CandEntry {
     pub cands: Vec<Cand>,
 }
 
-/// pending 表（模块级单例）：通道无存活接收端期间的帧缓冲，decide_connect 入场 drain。
-fn pending() -> &'static Mutex<Vec<CandEntry>> {
-    static PENDING: OnceLock<Mutex<Vec<CandEntry>>> = OnceLock::new();
-    PENDING.get_or_init(|| Mutex::new(Vec::new()))
+/// pending 多路表（按 session_id 键控，模块级单例）：该会话通道无存活接收端期间的
+/// 帧缓冲，decide_connect 入场 drain（U-R-02 C-1 ③：单例 → 多路表，host/guest 各
+/// 持各桶）。
+fn pendings() -> &'static Mutex<HashMap<String, Vec<CandEntry>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, Vec<CandEntry>>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// mpsc 门（模块级单例）：tx 恒在（push 路由面），rx 槽位 = 尚未被消费者取走的接收端。
-/// rx 被弃后 `tx.send` 退回条目即路由回 pending 表；再次 [`take_rx`] 换新通道重接
-/// 路由（死信已在退回时落 pending，零丢失）。
+/// 单会话 mpsc 门：tx 恒在（push 路由面），rx 槽位 = 尚未被消费者取走的接收端。
+/// 槽位结构挂在会话门下而非全局单例——各会话通道独立，互不窃帧（C-1 ③）。
 struct Gate {
-    tx: Mutex<UnboundedSender<CandEntry>>,
-    // rx 槽位 = 尚未被消费者取走的接收端；T4 起生产调用点 = send_engine 组装
-    // decide_connect 入参时 take_rx，弃后 push 面 send-err 兜底回 pending 表
-    rx: Mutex<Option<UnboundedReceiver<CandEntry>>>,
+    tx: UnboundedSender<CandEntry>,
+    // rx 槽位 = 尚未被消费者取走的接收端；生产调用点 = send_engine/answer 组装
+    // decide_connect 入参时 take_rx，弃后 push 面 send-err 兜底回该会话 pending 桶
+    rx: Option<UnboundedReceiver<CandEntry>>,
 }
 
-fn gate() -> &'static Gate {
-    static GATE: OnceLock<Gate> = OnceLock::new();
-    GATE.get_or_init(|| {
+impl Gate {
+    fn new() -> Gate {
         let (tx, rx) = mpsc::unbounded_channel();
-        Gate {
-            tx: Mutex::new(tx),
-            rx: Mutex::new(Some(rx)),
-        }
-    })
+        Gate { tx, rx: Some(rx) }
+    }
+}
+
+/// 门多路表（按 session_id 键控，模块级单例）：取锁即短临界区（send/槽位换道均无
+/// await），std Mutex 足矣；push（gates→pendings 嵌套）是唯一双表同持点，drain/
+/// take 各只持一表，无锁序环。
+fn gates() -> &'static Mutex<HashMap<String, Gate>> {
+    static GATES: OnceLock<Mutex<HashMap<String, Gate>>> = OnceLock::new();
+    GATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// WS candidates 帧落点（invoke 命令 `punch_peer_candidates` 的壳内核）：session_id
 /// 非空校验 + 批形状解析（server kept 原文四键；任一条目形状非法整批拒——服务端
-/// shape 闸同口径）→ 按模块头双结构路由。错误以 String 上抛（命令壳折 CmdError）。
+/// shape 闸同口径）→ 按模块头「双结构 × 按 session 多路」路由。错误以 String 上抛
+///（命令壳折 CmdError）。
 pub fn push_peer_candidates(session_id: &str, cands: JsonValue) -> Result<(), String> {
     if session_id.is_empty() {
         return Err("empty session_id".to_string());
@@ -90,40 +98,56 @@ pub fn push_peer_candidates(session_id: &str, cands: JsonValue) -> Result<(), St
         session_id: session_id.to_string(),
         cands,
     };
-    let g = gate();
-    // 先试通道（rx 在场即成功）；rx 已弃时 SendError 退回条目原样落 pending 表——
-    // UnboundedSender::send 的 Err(T) 携带原消息，零拷贝退回
-    if let Err(SendError(back)) = g.tx.lock().expect("gate tx poisoned").send(entry) {
-        pending().lock().expect("pending poisoned").push(back);
+    // 只取本会话门（无则懒建——通道+未取 rx 槽位，帧先行缓冲在通道）；rx 已弃时
+    // SendError 退回条目原样落本会话 pending 桶——UnboundedSender::send 的 Err(T)
+    // 携带原消息，零拷贝退回
+    let gate_tx = {
+        let mut gates = gates().lock().expect("gates poisoned");
+        gates
+            .entry(session_id.to_string())
+            .or_insert_with(Gate::new)
+            .tx
+            .clone()
+    };
+    if let Err(SendError(back)) = gate_tx.send(entry) {
+        pendings()
+            .lock()
+            .expect("pendings poisoned")
+            .entry(session_id.to_string())
+            .or_default()
+            .push(back);
     }
     Ok(())
 }
 
-/// 取走通道接收端（T4 send_engine 组装 decide_connect 入参的消费面）：首次取槽位值
-/// （含缓冲帧）；槽位空（先前消费者已取且弃）换新通道重接路由——调用方持新 rx 期间
-/// 的帧直投通道。pub = T4 回环集成测试（src-tauri/tests）与 send_engine 同为消费面。
-pub fn take_rx() -> UnboundedReceiver<CandEntry> {
-    let g = gate();
-    let mut slot = g.rx.lock().expect("gate rx poisoned");
-    if let Some(rx) = slot.take() {
+/// 取走本会话通道接收端（send_engine/answer 组装 decide_connect 入参的消费面）：
+/// 首次取槽位值（含缓冲帧）；槽位空（先前消费者已取且弃）换新通道重接路由——调用方
+/// 持新 rx 期间的帧直投通道。pub = 回环集成测试（src-tauri/tests）同为消费面。
+pub fn take_rx(session_id: &str) -> UnboundedReceiver<CandEntry> {
+    let mut gates = gates().lock().expect("gates poisoned");
+    let gate = gates
+        .entry(session_id.to_string())
+        .or_insert_with(Gate::new);
+    if let Some(rx) = gate.rx.take() {
         return rx;
     }
-    let (tx, rx) = mpsc::unbounded_channel();
-    *g.tx.lock().expect("gate tx poisoned") = tx;
+    // 换新通道重接路由（旧 tx 已死：死信已在退回时落 pending，零丢失）
+    let mut fresh = Gate::new();
+    let rx = fresh.rx.take().expect("fresh gate rx slot");
+    *gate = fresh;
     rx
 }
 
-/// drain pending 表（decide_connect 入场「先 drain 已存帧」步，plan C-2 逐字）：
-/// session_id 匹配条目的候选并集；**异 session 条目拒收**（随表清空一并丢弃——
-/// 模块头活性假设），防陈旧/串扰帧进入 punch peers。
+/// drain 本会话 pending 桶（decide_connect 入场「先 drain 已存帧」步，plan C-2 逐字）：
+/// 取走并清空**本会话**桶的候选并集。多路表各桶按 session_id 键控结构性隔离——
+/// 异会话帧不在本桶、不可达（跨会话串扰不可能；陈旧帧随本会话 drain 或进程终收口）。
 pub(crate) fn drain_pending(session_id: &str) -> Vec<Cand> {
-    let mut table = pending().lock().expect("pending poisoned");
-    let entries = std::mem::take(&mut *table);
-    entries
-        .into_iter()
-        .filter(|e| e.session_id == session_id)
-        .flat_map(|e| e.cands)
-        .collect()
+    pendings()
+        .lock()
+        .expect("pendings poisoned")
+        .remove(session_id)
+        .map(|entries| entries.into_iter().flat_map(|e| e.cands).collect())
+        .unwrap_or_default()
 }
 
 // ---------- T3（C-2/C-3）：严格策略层全量 ----------
@@ -217,6 +241,9 @@ impl std::error::Error for StrictDirectError {}
 ///   `udp_blocked`；后续失败按 C-3 判据映射表分类（失败路径 relay 已随栈 drop 关闭）。
 /// - 控制信道形态：C-2「RelayConn 或其拆分句柄」落码为泛型 `C`（AsyncRead+Write+
 ///   Unpin+Send——RelayConn 满足；测试以 testutil DuplexConn 注入内存对端）。
+///
+/// 生产入口（punch socket 生产恒自绑）：等价于 [`decide_connect_with_sock`] 传
+/// `sock_override: None`；签名恒定（U-C-04 回环测试/真网路径编译面闸）。
 pub async fn decide_connect<C>(
     strict: bool,
     relay: C,
@@ -228,12 +255,36 @@ pub async fn decide_connect<C>(
 where
     C: AsyncRead + AsyncWrite + Unpin + Send,
 {
+    decide_connect_with_sock(strict, relay, opts, peer_cands_rx, punch_window, http, None).await
+}
+
+/// seam 版决策入口（U-R-02 C-1 ②）：`sock_override: Some` 跳过自绑直接用该 socket
+/// （测试注入 prebound punch socket——T4 引擎层互证 host/guest 双腿各自锚定已知
+/// 端口；生产传 None，自绑路径与 [`decide_connect`] 逐字同一条代码）。pub = 注入
+/// 消费面在 src-tauri/tests 集成测试（pub(crate) 对 tests/ 不可见）。
+#[allow(clippy::too_many_arguments)] // 决策入口七参 = decide_connect 六参 + seam 一参，禁为 lint 凑结构体改签名
+pub async fn decide_connect_with_sock<C>(
+    strict: bool,
+    relay: C,
+    opts: StrictOpts,
+    peer_cands_rx: UnboundedReceiver<CandEntry>,
+    punch_window: Duration,
+    http: &reqwest::Client,
+    sock_override: Option<std::net::UdpSocket>,
+) -> Result<Decision<C>, StrictDirectError>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send,
+{
     if !strict {
         return Ok(Decision::Relay(relay));
     }
-    // 步②前臵：UDP socket bind 0.0.0.0:0（C-2 逐字）；失败 = udp_blocked 判据
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0")
-        .map_err(|e| err(CODE_UDP_BLOCKED, format!("punch socket bind: {e}")))?;
+    // 步②前臵：UDP socket bind 0.0.0.0:0（C-2 逐字）；失败 = udp_blocked 判据。
+    // seam：Some 时跳过自绑（注入 socket 已绑——候选/进程/QUIC 全链用它）
+    let sock = match sock_override {
+        Some(s) => s,
+        None => std::net::UdpSocket::bind("0.0.0.0:0")
+            .map_err(|e| err(CODE_UDP_BLOCKED, format!("punch socket bind: {e}")))?,
+    };
     match run_strict(sock, relay, opts, peer_cands_rx, punch_window, http).await {
         Ok(qconn) => Ok(Decision::Direct(qconn)),
         // run_strict 所有 Err 路径 relay 已随栈 drop（=关闭控制信道，C-2 ⑦）
@@ -243,8 +294,9 @@ where
 
 /// 七步策略流（C-2 ②③④⑤⑥⑦ 编排；步① = relay 控制信道参数本身）。控制信道句柄
 /// 按值持有：任一 Err 返回点即 drop = 关闭 relay（C-2 ⑦），Ok(Direct) 前显式 drop
-/// （C-2 ⑥「数据面已直连」）。
-async fn run_strict<C>(
+/// （C-2 ⑥「数据面已直连」）。pub(crate) = U-R-02 C-1 ①（recv_answer guest 应答流
+/// 复用面——同一条七步代码承载 host/guest 双角色，壳内零协议复刻）。
+pub(crate) async fn run_strict<C>(
     sock: std::net::UdpSocket,
     relay: C,
     opts: StrictOpts,
@@ -401,8 +453,9 @@ fn lan_ip_via_connect(dst: SocketAddr) -> Option<IpAddr> {
 /// 项（priority=110 钉值）。STUN 探测内嵌 nat 判据（C-3）：两 server 反射地址不一致
 /// → 对称 NAT（本端双观测点判据——对端不可观测，架构「双侧」以本端 symmetric 观测
 /// 近似）→ fail fast 于 race 前（对称 NAT 打洞无望，不耗窗口）；样本 <2 不判据，
-/// 照常 race 由窗口耗尽兜底。
-async fn generate_candidates(
+/// 照常 race 由窗口耗尽兜底。pub(crate) = U-R-02 C-1 ① 复用面（recv_answer/T4 互证
+/// 经 run_strict 同链消费，另立实现即协议复刻违规）。
+pub(crate) async fn generate_candidates(
     sock: &tokio::net::UdpSocket,
     stun: &[SocketAddr],
 ) -> Result<Vec<Cand>, StrictDirectError> {
@@ -519,8 +572,9 @@ fn stun_parse_xor_mapped(resp: &[u8], txn: &[u8; 12]) -> Option<SocketAddr> {
 /// candidates REST 上报（C-2 ②尾）：POST /api/v1/sessions/{id}/candidates，
 /// Bearer + **Idempotency-Key**（契约 §3.5 强制头，缺头 400——rest.ts pair 判例）。
 /// 失败归并 punch_timeout：三码闭集内上报失败 = 对端永无本端候选，直连必败，
-/// 超时口径同归并（detail 载源错；禁发明第四码）。
-async fn report_candidates(
+/// 超时口径同归并（detail 载源错；禁发明第四码）。pub(crate) = U-R-02 C-1 ① 复用面
+/// （同 generate_candidates——recv_answer/T4 经 run_strict 同链消费）。
+pub(crate) async fn report_candidates(
     http: &reqwest::Client,
     opts: &StrictOpts,
     cands: &[Cand],
@@ -600,10 +654,11 @@ mod tests {
     /// await_holding_lock 且阻塞调度；同步用例经 blocking_lock 复用同一把。
     static ROUTE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
-    /// 钉路由起点：清 pending 表 + 弃现 rx（tx 随之死亡，下一 take_rx 换新通道）。
+    /// 钉路由起点：清 pending 多路表 + 清门多路表（全 tx/rx 随之死亡，下一 take_rx
+    /// 换新通道）。
     fn reset_routing() {
-        pending().lock().expect("pending poisoned").clear();
-        drop(take_rx());
+        pendings().lock().expect("pendings poisoned").clear();
+        gates().lock().expect("gates poisoned").clear();
     }
 
     fn cand(kind: &str, ip: &str, port: u16) -> Cand {
@@ -679,13 +734,13 @@ mod tests {
 
     // ---------- T2：候选缓冲双结构 ----------
 
-    /// ① 路由面：rx 在场 → 帧进通道缓冲（pending 空）；rx 弃后 → 帧退回 pending
-    /// 表（drain 可取）。
+    /// ① 路由面（按 session 多路）：rx 在场 → 帧进本会话通道缓冲（pending 空）；
+    /// rx 弃后 → 帧退回本会话 pending 桶（drain 可取）。
     #[test]
     fn push_routes_channel_then_pending() {
         let _guard = ROUTE_LOCK.blocking_lock();
         reset_routing();
-        let mut rx = take_rx(); // 持有 rx：路由走通道
+        let mut rx = take_rx("sess-a"); // 持有 rx：路由走 sess-a 通道
 
         push_peer_candidates("sess-a", cands_json(vec![cand("lan", "192.168.1.5", 5000)]))
             .expect("push must succeed");
@@ -698,7 +753,7 @@ mod tests {
         assert_eq!(got.session_id, "sess-a");
         assert_eq!(got.cands, vec![cand("lan", "192.168.1.5", 5000)]);
 
-        // rx 弃：tx 死 → push 退回 pending 表
+        // rx 弃：tx 死 → push 退回 sess-a pending 桶
         drop(rx);
         push_peer_candidates(
             "sess-a",
@@ -709,16 +764,20 @@ mod tests {
         assert_eq!(
             drained,
             vec![cand("ipv4_srflx", "203.0.113.9", 6000)],
-            "rx 弃后帧必须落 pending 表且 drain 可取"
+            "rx 弃后帧必须落 pending 桶且 drain 可取"
         );
     }
 
-    /// ② drain/异 session 拒：同表两会话条目，drain 只取匹配方的候选，异 session
-    /// 条目随 drain 一并拒收（丢弃，二次 drain 得空——陈旧帧不滞留）。
+    /// ② drain 按会话隔离（C-1 ③ 多路化后的防串扰形态）：两会话各落各桶，drain 只取
+    /// 本会话桶——异会话桶不受扰动（结构性隔离：键控后串扰不可达），各自二次 drain
+    /// 得空（桶随 drain 收口，陈旧帧不滞留）。
     #[test]
-    fn drain_takes_matching_and_rejects_foreign() {
+    fn drain_per_session_isolation() {
         let _guard = ROUTE_LOCK.blocking_lock();
-        reset_routing(); // tx 已死：两帧均落 pending 表（本用例考 drain 面）
+        reset_routing();
+        // 双腿各弃 rx：两帧均落各自 pending 桶（本用例考 drain 面）
+        drop(take_rx("sess-keep"));
+        drop(take_rx("sess-other"));
 
         push_peer_candidates("sess-keep", cands_json(vec![cand("lan", "10.0.0.2", 7000)]))
             .expect("push keep");
@@ -728,17 +787,20 @@ mod tests {
         )
         .expect("push other");
 
-        let drained = drain_pending("sess-keep");
+        let drained_keep = drain_pending("sess-keep");
         assert_eq!(
-            drained,
+            drained_keep,
             vec![cand("lan", "10.0.0.2", 7000)],
-            "只取匹配会话候选"
+            "sess-keep 只取本会话候选，绝无异会话帧混入"
         );
-        assert!(
-            drain_pending("sess-other").is_empty(),
-            "异 session 条目必须被拒收（丢弃），不滞留不给后续会话"
+        let drained_other = drain_pending("sess-other");
+        assert_eq!(
+            drained_other,
+            vec![cand("lan", "10.0.0.3", 7001)],
+            "sess-other 桶不被他腿 drain 扰动（多路隔离）"
         );
-        assert!(drain_pending("sess-keep").is_empty(), "drain 后表净");
+        assert!(drain_pending("sess-keep").is_empty(), "drain 后桶净");
+        assert!(drain_pending("sess-other").is_empty(), "drain 后桶净");
     }
 
     /// ③ push 校验（命令壳入参防线）：空 session_id / 非数组 / 条目缺字段 → Err
@@ -767,15 +829,15 @@ mod tests {
         assert!(drain_pending("sess-x").is_empty(), "被拒批零副作用：不落表");
     }
 
-    /// ④ take_rx 换道重接：rx 弃后再 take_rx 得新通道，push 直投新 rx（决策流
-    /// 在场期间的增量路径）。
+    /// ④ take_rx 换道重接（按会话）：rx 弃后再 take_rx 得同会话新通道，push 直投
+    /// 新 rx（决策流在场期间的增量路径）。
     #[test]
     fn take_rx_rearms_fresh_channel() {
         let _guard = ROUTE_LOCK.blocking_lock();
         reset_routing();
 
-        drop(take_rx()); // 槽位空 + 旧 tx 死
-        let mut rx2 = take_rx(); // 换新通道
+        drop(take_rx("sess-b")); // 槽位空 + 旧 tx 死
+        let mut rx2 = take_rx("sess-b"); // 换新通道
         push_peer_candidates("sess-b", cands_json(vec![cand("lan", "172.16.0.9", 8000)]))
             .expect("push must route to fresh channel");
         let got = rx2
@@ -906,7 +968,7 @@ mod tests {
         let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
         let silent_addr = silent.local_addr().expect("silent addr");
         // rx 路由：持 rx 后 push → 帧缓冲在通道，run_strict 入场 try_recv 并入
-        let rx = take_rx();
+        let rx = take_rx("sess-to");
         push_peer_candidates(
             "sess-to",
             cands_json(vec![cand(
@@ -962,7 +1024,7 @@ mod tests {
         reset_routing();
         let (base, _log) =
             crate::commands::test_http::spawn_server(vec![(200, "{}".to_string())]).await;
-        let rx = take_rx();
+        let rx = take_rx("sess-cand");
         push_peer_candidates("sess-cand", cands_json(vec![cand("lan", "0.0.0.0", 1)]))
             .expect("push must succeed");
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
@@ -1020,7 +1082,7 @@ mod tests {
         // dyn TransportConn 非 Unpin——双半均 Pin<Box> 化（controller.rs 同判例）
         let ra = Box::into_pin(ra);
         let mut rb = Box::into_pin(rb);
-        let rx = take_rx();
+        let rx = take_rx("sess-relay");
         let out = decide_connect(
             false,
             ra,

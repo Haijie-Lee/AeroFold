@@ -702,7 +702,7 @@ async fn strict_direct_live() {
 
     // ⑥-b host 侧学 guest 候选：轮询 GET → push_peer_candidates 入壳内 pending/
     //    通道双结构路由面（rx 先取——帧走通道缓冲，decide_connect 入场即消费）
-    let rx = take_rx();
+    let rx = take_rx(&session_id);
     let guest_cands = poll_peer_cands(&rest, &h_token, &session_id, "host").await;
     push_peer_candidates(
         &session_id,
