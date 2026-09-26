@@ -9,6 +9,7 @@
 //!    429→RATE_LIMITED / 其余（含 5xx 与非标码）→INTERNAL_ERROR。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +154,48 @@ pub async fn register_device_core(
     })
 }
 
+/// C-4 逐字：SessionInfo 字段镜像 server `sessionResponse` json tag
+/// （server/internal/httpapi/sessions.go `type sessionResponse struct`，契约锚 C-4）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SessionInfo {
+    pub session_id: String,
+    pub state: String,
+    pub key_type: String,
+    pub total_bytes: i64,
+    pub transferred_bytes: i64,
+    pub pause_reason: Option<String>,
+    pub reject_reason: Option<String>,
+    pub created_at: String,
+    pub accepted_at: Option<String>,
+    pub ended_at: Option<String>,
+}
+
+/// session_get 内核（T8 步骤 3b）：加载身份取 device_token → REST GET（Bearer）。
+pub async fn session_get_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+) -> Result<SessionInfo, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    rest.get_json(&format!("/api/v1/sessions/{session_id}"), &id.token)
+        .await
+        .map_err(to_cmd_error)
+}
+
+/// session_get 壳（C-3 签名逐字）：需 app 解 dir 得 device_token。
+#[tauri::command]
+pub async fn session_get(
+    server: String,
+    session_id: String,
+    app: tauri::AppHandle,
+) -> Result<SessionInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    session_get_core(&client, &dir, &server, &session_id).await
+}
+
 /// C-10 dir 解析序（壳层专用）：`AEROFOLD_IDENTITY_DIR` env 优先（单测/T10 live
 /// smoke 注入通道）→ `{app_data_dir}/aerofold`。
 fn resolve_identity_dir(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
@@ -202,6 +245,99 @@ fn fallback_code(status: u16) -> &'static str {
         429 => "RATE_LIMITED",
         _ => "INTERNAL_ERROR",
     }
+}
+
+pub(crate) fn identity_or_missing(dir: &Path) -> Result<crate::identity::Identity, CmdError> {
+    match identity::load_or_none(dir)? {
+        Some(id) => Ok(id),
+        None => Err(CmdError {
+            // 本地态码（非契约码）：未注册即调 presence/session 的可辨识错误面
+            code: "IDENTITY_MISSING".to_string(),
+            message: "device not registered; call register_device first".to_string(),
+        }),
+    }
+}
+
+// ---- presence 命令（T8）：状态镜像 + presence://status 事件广播 ----
+
+/// T8 壳：AppHandle 适配 EventSink（C-3 切分的壳侧半）——镜像状态供
+/// presence_status 读取 + 广播 `presence://status`（payload = PresenceInfo，
+/// 前端 listen 同名；事件名字面量唯一出处在此适配壳）。
+struct StatusSink {
+    status: Arc<std::sync::Mutex<crate::presence::PresenceInfo>>,
+    app: tauri::AppHandle,
+}
+
+impl crate::presence::EventSink for StatusSink {
+    fn emit_status(&self, p: crate::presence::PresenceInfo) {
+        *self.status.lock().unwrap() = p.clone();
+        use tauri::Emitter;
+        let _ = self.app.emit("presence://status", &p);
+    }
+}
+
+struct PresenceHandle {
+    server: String,
+    abort: tokio::task::AbortHandle,
+    status: Arc<std::sync::Mutex<crate::presence::PresenceInfo>>,
+}
+
+fn presence_state() -> &'static tokio::sync::Mutex<Option<PresenceHandle>> {
+    static STATE: std::sync::OnceLock<tokio::sync::Mutex<Option<PresenceHandle>>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+/// presence_start 壳（C-3 签名逐字）：幂等——同 server 重入 Ok；异 server 换连接
+/// （abort 旧循环再启新）。循环体错误只记录不上抛（伴生循环口径，sweeper 同判例）。
+#[tauri::command]
+pub async fn presence_start(server: String, app: tauri::AppHandle) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    let state = presence_state();
+    let mut guard = state.lock().await;
+    if let Some(h) = guard.as_ref() {
+        if h.server == server {
+            return Ok(());
+        }
+        h.abort.abort();
+    }
+    let status = Arc::new(std::sync::Mutex::new(crate::presence::PresenceInfo {
+        online: false,
+        since_unix: 0,
+    }));
+    let sink = Arc::new(StatusSink {
+        status: status.clone(),
+        app,
+    });
+    let core = crate::presence::PresenceCore::new(sink, crate::presence::HEARTBEAT_PROD);
+    let server_for_task = server.clone();
+    let task = tokio::spawn(async move {
+        if let Err(e) = core.run(&client, &dir, &server_for_task).await {
+            eprintln!("presence loop ended: {e:?}");
+        }
+    });
+    *guard = Some(PresenceHandle {
+        server,
+        abort: task.abort_handle(),
+        status,
+    });
+    Ok(())
+}
+
+/// presence_status 壳（C-3 签名逐字）：纯内存态，无需 app；未启动 = 恒离线
+/// （since_unix 0 标记从未在线，区别于「曾在线后离线」）。
+#[tauri::command]
+pub async fn presence_status() -> Result<crate::presence::PresenceInfo, CmdError> {
+    let state = presence_state();
+    let guard = state.lock().await;
+    Ok(match guard.as_ref() {
+        Some(h) => h.status.lock().unwrap().clone(),
+        None => crate::presence::PresenceInfo {
+            online: false,
+            since_unix: 0,
+        },
+    })
 }
 
 #[cfg(test)]

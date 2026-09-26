@@ -1,12 +1,19 @@
 pub mod commands;
 pub mod identity;
+pub mod presence;
 pub mod rest;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）
-        .invoke_handler(tauri::generate_handler![commands::register_device])
+        // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
+        // 四命令全列（C-3/T8 步骤 3b）
+        .invoke_handler(tauri::generate_handler![
+            commands::register_device,
+            commands::presence_start,
+            commands::presence_status,
+            commands::session_get
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
