@@ -218,12 +218,20 @@ async function realSession(sender, receiver, rws, decision) {
       headers: { Authorization: `Bearer ${receiver.reg.token}` },
     });
     const done = await pollSession(sender.reg.token, sid, ["accepted"], 15000);
-    // connect.session_offer 双推至 receiver（guest 票裁剪载荷，C.12 八字段）：票 key
-    // 未配时服务端设计性跳过推送（pushSessionOffers nil 容忍）——帧在则验形状，
-    // 不在则记 SKIP 不判失败（环境差异非链路缺陷）
-    const offer = rws.frames.find(
-      (f) => f.type === "connect.session_offer" && f.payload?.session_id === sid,
-    );
+    // connect.session_offer 双推至 receiver（guest 票裁剪载荷，C.12 八字段）：推送
+    // 异步可能晚于 pollSession 完成——先 3s 短窗等待（审查 M1），超时才按「票 key 未
+    // 配置推送跳过」（pushSessionOffers nil 容忍）记 SKIP，不判失败（环境差异非链路缺陷）
+    let offer = null;
+    try {
+      offer = await waitFrame(
+        rws.frames,
+        (f) => f.type === "connect.session_offer" && f.payload?.session_id === sid,
+        `connect.session_offer(sid=${sid.slice(0, 8)})`,
+        3000,
+      );
+    } catch {
+      // 短窗超时 = SKIP 路径，非错误
+    }
     if (offer) {
       const want = ["session_id", "sid", "role", "ticket", "relay_urls", "stun_servers", "expires_at", "rate_hint"];
       const missing = want.filter((k) => !(k in offer.payload));
