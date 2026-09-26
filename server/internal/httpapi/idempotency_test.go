@@ -310,7 +310,7 @@ func TestIdempotencyRecorderCapture(t *testing.T) {
 	base := httptest.NewRecorder()
 	rec := &idemResponseRecorder{ResponseWriter: base, status: http.StatusOK}
 	rec.WriteHeader(http.StatusTeapot)
-	rec.Write([]byte("hello"))
+	_, _ = rec.Write([]byte("hello")) // errcheck：内存缓冲 Write 不失败，显式弃 error（CI 36233281738 lint 尾巴）
 	if rec.status != http.StatusTeapot {
 		t.Fatalf("captured status = %d, want 418", rec.status)
 	}
