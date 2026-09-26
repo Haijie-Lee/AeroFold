@@ -143,17 +143,31 @@ async function openWS(reg, privateKey) {
             body: { device_id: reg.device_id },
           });
           const sig = crypto.sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey).toString("base64");
-          ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, nonce: ch.nonce, signature: sig } }));
+          // 真服务端首帧=扁平 JSON 直解（ws.go:129 json.Unmarshal 整帧入 wsAuthFrame，
+          // 无 type/payload 信封——wsprobe main.go:102 同形态实证）；mock 才是信封形态
+          ws.send(JSON.stringify({ device_id: reg.device_id, nonce: ch.nonce, signature: sig }));
         } else {
           const sig = crypto.sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey).toString("base64");
           ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }));
         }
       };
-      sendAuth().catch((e) => {
-        // challenge 失败（401/429/网络）等同鉴权失败：清窗即拒，不留 5s 空转
-        clearTimeout(timer);
-        reject(e);
-      });
+      sendAuth()
+        .then(() => {
+          if (REAL_MODE) {
+            // 真服务端鉴权成功=静默（wsServe 直接进入读循环，无 authed 回执——
+            // wsAuthenticate 只在失败时 4401）；就绪判定=发帧后安静窗内存活
+            setTimeout(() => {
+              clearTimeout(timer);
+              resolve();
+            }, 1200);
+          }
+          // mock 模式由 onmessage 的 device.authed resolve
+        })
+        .catch((e) => {
+          // challenge 失败（401/429/网络）等同鉴权失败：清窗即拒，不留 5s 空转
+          clearTimeout(timer);
+          reject(e);
+        });
     };
     ws.onmessage = (m) => {
       const ev = JSON.parse(String(m.data));
