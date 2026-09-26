@@ -12,7 +12,7 @@
 //!    &mut self，单线程直调成立，无需加锁。
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use aerofold_send::{
     SendReport, SessionState,
 };
 use aerofold_transport::ConnectOpts;
-use aerofold_transport_relay::{connect_with_params, Params};
+use aerofold_transport_relay::{connect_with_params, Params, RelayConn};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
@@ -330,41 +330,13 @@ pub async fn start_send(
     let _ = sid;
 
     let paths: Vec<PathBuf> = file_paths.iter().map(PathBuf::from).collect();
-    let manifest = build_manifest(&paths, CHUNK_SIZE)
-        .map_err(|e| CmdError::internal(format!("build manifest: {e}")))?;
-    // C-9：MirrorCache::new 即 mkdir -p 会话目录；state.json 存在则恢复——一致性校验在
-    // 引擎侧（run_send check_prior，不符 = StateCorrupt 终局），壳层不预判
-    let cache = MirrorCache::new(&cache_root, &session_id)
-        .map_err(|e| CmdError::internal(format!("mirror cache: {e}")))?;
-    let prior = SessionState::load(&cache.state_path())
-        .map_err(|e| CmdError::internal(format!("load state: {e}")))?;
+    let (manifest, cache, prior) = assemble_transfer(&session_id, &paths, &cache_root)?;
 
-    // 建连（裁定 D-C2/彩排 F2）：具体类型 API connect_with_params——RelayConn 具体
-    // 类型有 Unpin 可传 run_send，`Transport::connect` 的 Box<dyn TransportConn> 没有；
-    // relay_urls 逐个尝试，全败返错（尾错为准，供排障）
-    let mut conn = None;
-    let mut last_err = String::new();
-    for url in &relay_urls {
-        let opts = ConnectOpts {
-            url: url.clone(),
-            ticket: ticket.clone(),
-            hint_mbps: rate_hint,
-            resolve: None,
-        };
-        match connect_with_params(opts, Params::default()).await {
-            Ok(c) => {
-                conn = Some(c);
-                break;
-            }
-            Err(e) => last_err = e.to_string(),
-        }
-    }
-    let conn = conn.ok_or_else(|| {
-        CmdError::internal(format!(
-            "relay connect failed on all {} endpoints: {last_err}",
-            relay_urls.len()
-        ))
-    })?;
+    // 建连（裁定 D-C2/彩排 F2）：connect_with_params 具体类型面 + relay_urls 逐试，
+    // 组装逻辑在 connect_first_available（T7 参数构造层测试入口）
+    let conn = connect_first_available(&relay_urls, &ticket, rate_hint)
+        .await
+        .map_err(CmdError::internal)?;
 
     // 先在册后 spawn：start_send 返回即 running（T3 触发闸时序判据 R-3）
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
@@ -411,21 +383,78 @@ pub async fn start_send(
     Ok(())
 }
 
+/// 组装前三步（C-2 顺序逐字）：manifest → 镜像缓存（mkdir -p）→ prior 恢复。独立成
+/// 同步纯函数的缘由 = T7 组装层测试直接驱动：这三步在 connect 之前且零 AppHandle 依赖
+///（AppHandle 只在事件桥/上报面消费），start_send 本体因 connect/run_send 需真连接
+/// 不入单测（plan C-7/彩排 F10 口径：连接级由 T6 live_smoke 背书）。
+fn assemble_transfer(
+    session_id: &str,
+    paths: &[PathBuf],
+    cache_root: &Path,
+) -> Result<(Vec<FileEntry>, MirrorCache, Option<SessionState>), CmdError> {
+    let manifest = build_manifest(paths, CHUNK_SIZE)
+        .map_err(|e| CmdError::internal(format!("build manifest: {e}")))?;
+    // C-9：MirrorCache::new 即 mkdir -p 会话目录；state.json 存在则恢复——一致性校验在
+    // 引擎侧（run_send check_prior，不符 = StateCorrupt 终局），壳层不预判
+    let cache = MirrorCache::new(cache_root, session_id)
+        .map_err(|e| CmdError::internal(format!("mirror cache: {e}")))?;
+    let prior = SessionState::load(&cache.state_path())
+        .map_err(|e| CmdError::internal(format!("load state: {e}")))?;
+    Ok((manifest, cache, prior))
+}
+
+/// relay 建连（C-2/裁定 D-C2）：具体类型 API connect_with_params——RelayConn 具体
+/// 类型有 Unpin 可传 run_send，`Transport::connect` 的 Box<dyn TransportConn> 没有；
+/// relay_urls 逐个尝试，全败返错（尾错为准，供排障）。独立成函数的缘由同
+/// assemble_transfer：参数构造层 T7 可测，真连接面由 T6 live_smoke（AEROFOLD_LIVE）
+/// 与 U-C-02 九集成场景背书。Err 用 String 而非 TransportError：终错已并入计数控文案，
+/// 调用方（start_send）只透传无分支消费点。
+async fn connect_first_available(
+    relay_urls: &[String],
+    ticket: &str,
+    rate_hint: Option<u16>,
+) -> Result<RelayConn, String> {
+    let mut last_err = String::new();
+    for url in relay_urls {
+        let opts = ConnectOpts {
+            url: url.clone(),
+            ticket: ticket.to_string(),
+            hint_mbps: rate_hint,
+            resolve: None,
+        };
+        match connect_with_params(opts, Params::default()).await {
+            Ok(c) => return Ok(c),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!(
+        "relay connect failed on all {} endpoints: {last_err}",
+        relay_urls.len()
+    ))
+}
+
 /// cache_root 派生（C-9）：与 commands.rs::resolve_identity_dir 同源三分支形态——
 /// `AEROFOLD_IDENTITY_DIR` env 非空优先（单测/注入通道），否则 `{app_data_dir}`；
 /// 身份目录 = base/aerofold，本缓存根 = base/mirror-cache（同 base 异子目录；FR-6.17
 /// 缓存不与接收路径共用——本端无接收路径，天然满足）。app_data_dir 解析失败（沙盒/
 /// 配置异常）降级 temp 目录：助手返回 PathBuf 不上抛，禁 panic 拖垮命令壳。
 pub fn default_cache_root(app: &AppHandle) -> PathBuf {
-    if let Ok(dir) = std::env::var("AEROFOLD_IDENTITY_DIR") {
+    cache_root_from(
+        std::env::var("AEROFOLD_IDENTITY_DIR").ok(),
+        app.path().app_data_dir().ok(),
+    )
+}
+
+/// env/输入分离纯函数（commands.rs server_base_from 同判例：std::env 全进程态，
+/// 并行测试下 set_var 互踩——只测纯函数，薄壳不测）。三分支 = C-9 resolve 序：
+/// env 非空 > app_data_dir > temp 兜底。
+fn cache_root_from(env_value: Option<String>, app_data_dir: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = env_value {
         if !dir.is_empty() {
             return PathBuf::from(dir).join("mirror-cache");
         }
     }
-    let base = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("aerofold-mirror-base"));
+    let base = app_data_dir.unwrap_or_else(|| std::env::temp_dir().join("aerofold-mirror-base"));
     base.join("mirror-cache")
 }
 
@@ -869,6 +898,130 @@ mod tests {
         assert_eq!(
             j,
             r#"{"type":"usage-report-failed","session_short":"abcd1234"}"#
+        );
+    }
+
+    // ---- T7 组装层补测（plan C-2/C-3 盘点缺口；下列三测经组装函数直接驱动，
+    // ---- 不经 start_send——那需真建连，连接级由 T6 live_smoke 背书） ----
+
+    /// 隔离临时根（模式同 commands.rs temp_dir：纳秒后缀防并行互踩 + best-effort 清理）。
+    fn temp_root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "aerofold-engine-test-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// C-9 cache_root 派生三分支：env 非空优先（AEROFOLD_IDENTITY_DIR 注入通道，与
+    /// 身份目录同 base）/ env 空串与缺失同型回落 app_data_dir / 解析失败 temp 兜底
+    /// （禁 panic 语义）。default_cache_root 壳不入单测（需 AppHandle，薄壳不测）。
+    #[test]
+    fn cache_root_derivation_branches() {
+        assert_eq!(
+            cache_root_from(
+                Some("C:\\af-base".to_string()),
+                Some(PathBuf::from("/elsewhere"))
+            ),
+            PathBuf::from("C:\\af-base").join("mirror-cache"),
+            "env 非空必压过 app_data_dir（C-9 resolve 序首位）"
+        );
+        assert_eq!(
+            cache_root_from(Some(String::new()), Some(PathBuf::from("/data"))),
+            PathBuf::from("/data").join("mirror-cache"),
+            "env 空串 = 未注入同型"
+        );
+        assert_eq!(
+            cache_root_from(None, Some(PathBuf::from("/data"))),
+            PathBuf::from("/data").join("mirror-cache")
+        );
+        assert_eq!(
+            cache_root_from(None, None),
+            std::env::temp_dir()
+                .join("aerofold-mirror-base")
+                .join("mirror-cache"),
+            "app_data_dir 解析失败 → temp 兜底"
+        );
+    }
+
+    /// C-2 组装前三步（manifest/缓存 mkdir -p/prior 载入路径）：
+    /// ① 源文件缺席 → 首个错误出口 build manifest（connect 之前，零网络依赖）；
+    /// ② 真文件 → manifest 单条 + 缓存会话目录已落位（mkdir -p 证据）+ prior None；
+    /// ③ 预置 state.json（引擎侧 store_atomic 同款写面）→ 再组装 prior Some 且
+    ///    session_id/size 回读——载入源 = cache.state_path() 的直接证据。
+    #[test]
+    fn assemble_transfer_manifest_cache_prior() {
+        let root = temp_root("assemble");
+        let src = root.join("src.bin");
+        std::fs::write(&src, b"loopback-bytes").unwrap();
+
+        let err = assemble_transfer(
+            "sess-assemble-a",
+            &[PathBuf::from("Z:\\no\\such\\file.bin")],
+            &root,
+        )
+        .unwrap_err();
+        assert!(err.message.starts_with("build manifest"), "{err:?}");
+
+        let (manifest, cache, prior) =
+            assemble_transfer("sess-assemble-b", std::slice::from_ref(&src), &root).unwrap();
+        assert_eq!(manifest.len(), 1);
+        assert!(
+            cache.state_path().parent().unwrap().exists(),
+            "MirrorCache::new 即 mkdir -p（C-9 证据）"
+        );
+        assert!(prior.is_none(), "无 state.json → 全新会话");
+
+        let mut state = SessionState::new(
+            "sess-assemble-b",
+            CHUNK_SIZE,
+            vec![aerofold_send::FileState::from_entry(&manifest[0])],
+        );
+        state.store_atomic(&cache.state_path()).unwrap();
+        let (_, _, prior) =
+            assemble_transfer("sess-assemble-b", std::slice::from_ref(&src), &root).unwrap();
+        let prior = prior.expect("预置 state 必被载入");
+        assert_eq!(prior.session_id, "sess-assemble-b");
+        assert_eq!(
+            prior.files[0].size, manifest[0].size,
+            "prior 与 manifest 同源"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// C-2 connect 参数构造层（逐试序/尾错获胜）：票用语法合法可解析的 host 形态
+    /// （payload 只需 sid 32hex+role——客户端不验签，transport-relay jwt.rs R1-RA13）；
+    /// 两端点各含可辨错误——URL1 本机环回拨号拒连（Io，即时返回零外网依赖），URL2
+    /// 非 ws/wss scheme（connect.rs 先验拒绝 Upgrade）。尾错必为 URL2 的 scheme 错：
+    /// 若循环止步 URL1，尾错应为拨号错——本断言即「逐试走完 + 尾错为准」的双重证据。
+    /// 真连接面由 T6 live_smoke 背书（plan C-7/F10 口径）。
+    #[tokio::test]
+    async fn connect_loop_tries_all_tail_error_wins() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+        let payload = br#"{"v":1,"sid":"0123456789abcdef0123456789abcdef","role":"host"}"#;
+        let ticket = format!("h.{}.s", URL_SAFE_NO_PAD.encode(payload));
+        let err = connect_first_available(
+            &[
+                "ws://127.0.0.1:9".to_string(), // 环回拒连：拨号层 Io（10s 超时兜底仍 Err）
+                "ftp://127.0.0.1:9".to_string(), // scheme 先验：Upgrade
+            ],
+            &ticket,
+            Some(50),
+        )
+        .await
+        // RelayConn 无 Debug 派生——unwrap_err 前折叠 Ok 侧（同 T6 live_smoke 手法）
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("all 2 endpoints"), "全端点尝试计数: {err}");
+        assert!(
+            err.contains("unsupported scheme"),
+            "尾错 = 末位端点错误（逐试序证据）: {err}"
         );
     }
 }
