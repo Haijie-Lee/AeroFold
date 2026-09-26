@@ -14,10 +14,10 @@
 //! - [`report`]：RecvReport 会话结算
 //! - [`store`]：RecvStore SQLite 位图持久化（plan §4 C-3 逐字段 DDL）
 //! - [`partfile`]：PartFile .part 定位写入器（plan §4 C-4：seek 写/逐片 flush/转正 rename）
-//! - [`session`]：run_recv 会话核心（plan §4 C-5；T3 对账段——HELLO/恢复判定/BITMAP 上报）
+//! - [`session`]：run_recv 会话核心（plan §4 C-5 完整环——对账段 + CHUNK/ACK 批双触发/
+//!   DONE/VERIFY 单任务 select! 环 + VERIFY-fail 刷新位图重收环 + F6 转正/恢复幂等）
 //! - 帧信封读写 = `aerofold_frameio` crate（U-R-01 T0 收编，双引擎共用）；transfer 编解码
 //!   全经 `aerofold_wire`（GC-B2：本 crate 禁自写编解码）
-//! - 会话核心 run_recv = plan §5 T3/T4 落位（本骨架未含）
 
 pub mod config;
 pub mod error;

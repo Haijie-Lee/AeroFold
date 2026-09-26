@@ -22,6 +22,14 @@ pub struct PartFile {
 }
 
 impl PartFile {
+    /// .part 路径构造唯一落位点：`<root>/<session_san>/f{file_id}.part`（T4 小扩）。
+    /// 引擎的复算读锚与恢复存在性判定经此构造，禁引擎侧复制命名格式（防漂移——
+    /// 同 [`crate::store::sanitize_session`] 复用纪律）；净化失败（空串）= StateCorrupt。
+    pub fn path_of(root: &Path, session_id: &str, file_id: u8) -> Result<PathBuf, RecvError> {
+        let san = sanitize_session(session_id)?;
+        Ok(root.join(san).join(format!("f{file_id}.part")))
+    }
+
     /// 打开（或恢复重开）.part：`<root>/<san>/f{file_id}.part`（plan T2 逐字签名）。
     /// **create+write、不 truncate**——恢复态重开时 .part 已有已收分片（位图外洞区），
     /// 截断即毁恢复面（FR-5.9/6.10）；洞区语义由 seek 定位写天然保证（未写偏移保持 0，
@@ -30,11 +38,13 @@ impl PartFile {
     // 非 truncate 是恢复语义的本体而非疏漏，allow 带此钉定（见上注释）。
     #[allow(clippy::suspicious_open_options)]
     pub fn open(root: &Path, session_id: &str, file_id: u8) -> Result<Self, RecvError> {
-        let san = sanitize_session(session_id)?;
-        let dir = root.join(&san);
+        let part_path = Self::path_of(root, session_id, file_id)?;
         // mkdir 先于 open：OpenOptions 不会自建缺失父目录（与 store::open 同形态）
-        fs::create_dir_all(&dir)?;
-        let part_path = dir.join(format!("f{file_id}.part"));
+        fs::create_dir_all(
+            part_path
+                .parent()
+                .expect(".part path always has a parent directory"),
+        )?;
         let file = OpenOptions::new()
             .create(true)
             .write(true)
@@ -191,6 +201,30 @@ mod tests {
                 .join("f3.part")
                 .exists(),
             "no escape above root"
+        );
+        drop(pf);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// path_of 与 open 落点恒等 + 净化同源（T4 引擎复算读锚/恢复存在性判定共用此构造，
+    /// F9 面不因新入口回漏）。
+    #[test]
+    fn path_of_matches_open_target_and_sanitizes() {
+        let root = temp_dir("path-of");
+        let pf = PartFile::open(&root, "../../evil/..\\x", 7).unwrap();
+        assert_eq!(
+            pf.path(),
+            PartFile::path_of(&root, "../../evil/..\\x", 7)
+                .unwrap()
+                .as_path(),
+            "path_of 与 open 落点恒等"
+        );
+        assert!(
+            matches!(
+                PartFile::path_of(&root, "../..", 0),
+                Err(RecvError::StateCorrupt(_))
+            ),
+            "净化失败同源 StateCorrupt"
         );
         drop(pf);
         let _ = fs::remove_dir_all(&root);
