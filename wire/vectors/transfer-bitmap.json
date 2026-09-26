@@ -1,0 +1,8 @@
+[
+  {"name":"bitmap-empty-fresh","frame_type":2,"payload_json":"{\"v\":1,\"file_id\":0,\"contiguous\":0,\"chunks\":[]}","expect":"accept","note":"全新传空位图"},
+  {"name":"bitmap-sparse-with-contiguous","frame_type":2,"payload_json":"{\"v\":1,\"file_id\":0,\"contiguous\":2,\"chunks\":[[0,2882400001],[1,1234567890],[5,42]]}","expect":"accept","note":"稀疏含洞（2 连续+index 5）"},
+  {"name":"bitmap-zero-crc-entry","frame_type":2,"payload_json":"{\"v\":1,\"file_id\":3,\"contiguous\":1,\"chunks\":[[0,0]]}","expect":"accept","note":"crc=0 合法（透传不验）"},
+  {"name":"bitmap-bad-version-2","frame_type":2,"payload_json":"{\"v\":2,\"file_id\":0,\"contiguous\":0,\"chunks\":[]}","expect":"reject","note":"BadVersion"},
+  {"name":"bitmap-duplicate-index","frame_type":2,"payload_json":"{\"v\":1,\"file_id\":0,\"contiguous\":2,\"chunks\":[[0,1],[0,2]]}","expect":"reject","note":"chunk_index 重复"},
+  {"name":"bitmap-index-out-of-range","frame_type":2,"payload_json":"{\"v\":1,\"file_id\":0,\"contiguous\":1,\"chunks\":[[4294967296,1]]}","expect":"reject","note":"chunk_index 越 u32 界（2^32）"}
+]

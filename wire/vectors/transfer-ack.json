@@ -1,0 +1,7 @@
+[
+  {"name":"ack-empty-batch","frame_type":4,"payload_json":"{\"v\":1,\"acks\":[]}","expect":"accept","note":"空批量合法（保活形）"},
+  {"name":"ack-single","frame_type":4,"payload_json":"{\"v\":1,\"acks\":[[0,12]]}","expect":"accept","note":"单条"},
+  {"name":"ack-batch-16","frame_type":4,"payload_json":"{\"v\":1,\"acks\":[[0,0],[0,1],[0,2],[0,3],[0,4],[0,5],[0,6],[0,7],[0,8],[0,9],[0,10],[0,11],[0,12],[0,13],[0,14],[0,15]]}","expect":"accept","note":"N=16 建议批量"},
+  {"name":"ack-bad-version-2","frame_type":4,"payload_json":"{\"v\":2,\"acks\":[]}","expect":"reject","note":"BadVersion"},
+  {"name":"ack-index-out-of-range","frame_type":4,"payload_json":"{\"v\":1,\"acks\":[[0,4294967296]]}","expect":"reject","note":"chunk_index 越 u32 界"}
+]
