@@ -6,6 +6,8 @@ pub mod rest;
 pub mod send_engine;
 // U-C-04 T1（C-1）：设置持久化（严格直连开关单一源）；命令注册见 generate_handler
 pub mod settings;
+// U-C-04 T2（C-4）：严格直连策略层（候选缓冲双结构 + T3 decide_connect 策略流）
+pub mod strict_direct;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -13,6 +15,7 @@ pub fn run() {
         // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
         // 四命令全列（C-3/T8 步骤 3b）+ U-C-03 T2 五命令（C-4：发送三薄壳+身份/基址两只读）
         // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）+ U-C-04 T1 两命令（C-1 设置面）
+        // + U-C-04 T2 一命令（C-4：connect.candidates 帧转发 pending 表）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -25,7 +28,8 @@ pub fn run() {
             commands::get_device_token,
             commands::sign_ws_nonce,
             commands::get_settings,
-            commands::set_settings
+            commands::set_settings,
+            commands::punch_peer_candidates
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

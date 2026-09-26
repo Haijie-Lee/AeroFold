@@ -185,3 +185,13 @@ export function getSettings(): Promise<Settings> {
 export function setSettings(strictDirect: boolean): Promise<Settings> {
   return invoke<Settings>("set_settings", { strictDirect });
 }
+
+/* ---- U-C-04 T2（C-4）：WS connect.candidates 帧 → Rust 候选缓冲转发 ---- */
+
+/** 对端候选帧转发（punch_peer_candidates 落 strict_direct pending 表/mpsc 双结构）。
+    仅 Tauri 形态可调（浏览器无 invoke 桥，ws.ts dispatch 侧 isTauri 短路）；
+    candidates 为 server connect.candidates 载荷 kept 原文（四键数组），形状校验在
+    Rust 侧（服务端 shape 闸同口径），TS 零变换直传。 */
+export function punchPeerCandidates(sessionId: string, candidates: unknown): Promise<void> {
+  return invoke<void>("punch_peer_candidates", { sessionId, candidates });
+}

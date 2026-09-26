@@ -10,7 +10,7 @@
    sign_ws_nonce——Rust identity 私钥，前缀/编码 rest.rs 单源），鉴权成功=服务端静默，
    心跳即起；浏览器 = mock 专形 device.auth 信封（TS localStorage 身份 + crypto.subtle
    签名现状，demo 线零改动）。 */
-import { isTauri, getServerBase, registerDevice, signWsNonce } from "./invoke";
+import { isTauri, getServerBase, registerDevice, signWsNonce, punchPeerCandidates } from "./invoke";
 import { ensureDevice, forgetDevice, apiFetch } from "./rest";
 import {
   useSessionStore,
@@ -230,6 +230,17 @@ function dispatchToStore(ev: WSEvent): void {
     case "connect.progress":
       st.set({ lastEvent: p }); // 仅透传，不驱动状态
       break;
+    case "connect.candidates": {
+      // U-C-04 T2（C-4）：对端候选帧仅 Tauri 形态转发 Rust strict_direct 候选缓冲
+      // （REST 上报与 FPX 全在 Rust 侧，禁 TS 双上报通道——彩排 F10）；浏览器形态
+      // 忽略（demo 线无严格直连面）。转发失败只归因不断链（G6 同口径）。
+      if (isTauri()) {
+        void punchPeerCandidates(payloadStr(p, "session_id"), p.candidates).catch((err) =>
+          console.error("[aerofold-ws] connect.candidates 转发失败：", err),
+        );
+      }
+      break;
+    }
     case "connect.established":
       st.set({ pathType: payloadStr(p, "path_type") });
       break;

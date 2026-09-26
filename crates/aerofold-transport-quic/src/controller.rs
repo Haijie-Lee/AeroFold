@@ -169,6 +169,9 @@ pub fn fpx_encode(fp: &[u8; 32]) -> [u8; FPX_FRAME_LEN] {
 
 /// FPX 解码：长度/魔数/payload_len 任一不符 → Err（调用方视同超时——litmus P16）。
 /// U-C-04 壳层 FPX 复用面（plan §9-0 F1：壳内禁重写 codec，唯一源在此）。
+// pub 化机械后果，U-C-04 §9-1 裁定：result_unit_err 仅对 pub 面触发，codec 契约
+// （Err=() 调用方视同超时，无差异信息可载）不变——allow 而非改签名。
+#[allow(clippy::result_unit_err)]
 pub fn fpx_decode(buf: &[u8]) -> Result<[u8; 32], ()> {
     if buf.len() != FPX_FRAME_LEN || buf[..5] != FPX_MAGIC {
         return Err(());

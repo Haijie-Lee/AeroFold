@@ -468,6 +468,20 @@ pub fn set_settings(
     Ok(s)
 }
 
+// ---- U-C-04 T2（C-4）：WS connect.candidates 帧转发 ----
+
+/// punch_peer_candidates 壳（C-4）：ws.ts dispatch 的 connect.candidates 帧
+/// {session_id, candidates} 转发 strict_direct 候选缓冲（pending 表/mpsc 双结构，
+/// 路由语义在 strict_direct 模块头）；session_id 校验/批形状解析失败 internal 上抛
+/// （帧面无回执通道——ws 坏帧由调用方 console 归因，此处 Err 仅 Tauri 桥回执面）。
+#[tauri::command]
+pub fn punch_peer_candidates(
+    session_id: String,
+    candidates: serde_json::Value,
+) -> Result<(), CmdError> {
+    crate::strict_direct::push_peer_candidates(&session_id, candidates).map_err(CmdError::internal)
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
