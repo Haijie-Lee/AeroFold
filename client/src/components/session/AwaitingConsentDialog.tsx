@@ -1,4 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { useState } from "react";
 import { useSessionStore } from "../../state/store";
 import {
   acceptSession,
@@ -72,14 +73,23 @@ export default function AwaitingConsentDialog() {
     if (sessionId) void postConsent(sessionId, decision);
   };
 
-  // 真路径 accept/reject：成功清 relayOffer 关弹窗；失败保留开窗可重试（console 留痕）
+  // 真路径 accept/reject：成功清 relayOffer 关弹窗；请求期间按钮禁用（双击防抖），
+  // 失败弹窗内渲染错误行（M1）+ console 留痕，保留开窗可重试
+  const [pending, setPending] = useState(false);
+  const [realErr, setRealErr] = useState<string | null>(null);
   const decideReal = (accept: boolean) => {
-    if (!relayOffer) return;
+    if (!relayOffer || pending) return;
+    setPending(true);
+    setRealErr(null);
     void (accept
       ? acceptSession(relayOffer.session_id)
       : rejectSession(relayOffer.session_id, REJECT_REASON))
       .then(() => useSessionStore.getState().set({ relayOffer: null }))
-      .catch((err) => console.error("[aerofold-consent] session accept/reject 失败：", err));
+      .catch((err) => {
+        console.error("[aerofold-consent] session accept/reject 失败：", err);
+        setRealErr(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setPending(false));
   };
 
   return (
@@ -122,6 +132,18 @@ export default function AwaitingConsentDialog() {
               </div>
             </div>
           )}
+          {realErr !== null && (
+            <div
+              role="alert"
+              style={{
+                color: "var(--color-state-danger)",
+                fontSize: "var(--fs-13)",
+                marginTop: "10px",
+              }}
+            >
+              请求失败：{realErr}
+            </div>
+          )}
           {mockOpen ? (
             <div style={btnRow}>
               <button
@@ -148,11 +170,15 @@ export default function AwaitingConsentDialog() {
             </div>
           ) : (
             <div style={btnRow}>
-              <button className="af-btn" onClick={() => decideReal(false)}>
-                拒绝
+              <button className="af-btn" disabled={pending} onClick={() => decideReal(false)}>
+                {pending ? "处理中…" : "拒绝"}
               </button>
-              <button className="af-btn af-btn-primary" onClick={() => decideReal(true)}>
-                接受
+              <button
+                className="af-btn af-btn-primary"
+                disabled={pending}
+                onClick={() => decideReal(true)}
+              >
+                {pending ? "处理中…" : "接受"}
               </button>
             </div>
           )}

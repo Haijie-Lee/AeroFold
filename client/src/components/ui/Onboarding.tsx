@@ -11,7 +11,11 @@ import { ensureDevice } from "../../lib/api/rest";
    4. role="dialog"/"radiogroup"/"radio" 与 Enter/Space 键盘选中为 React 侧新增语义
       （hifi 无对应件，同 .af-side-info 先例）。
    台账（T8b）：服务器地址持久化 = dev 会话内存（组件 useState——组件现状无持久化
-   机制，brief 授权内存形态）；地址校验取简 = 非空 + http(s) URL 可解析。 */
+   机制，brief 授权内存形态）；地址校验取简 = 非空 + http(s) URL 可解析。
+   修正注（D-23/C1）：brief「dev 默认 http://127.0.0.1:8091 即 vite proxy」系表述错位
+   （8091 是 proxy 转发目标、页面跑在 5173，预填 8091 跨源必断）——默认地址改取
+   运行时 window.location.origin，恒同源；头注第 2 条原文「8091 即 vite proxy」
+   类错误表述一并以此为准。 */
 
 interface OnboardingProps {
   open: boolean;
@@ -24,8 +28,10 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
   const [picked, setPicked] = useState<"sender" | "receiver">("sender");
   /* T8b 两步流：1=选角色（hifi 原面板）→ 2=连接服务器（真流程面板）；步骤 3 无面板 */
   const [step, setStep] = useState<1 | 2>(1);
-  // dev 默认 = vite proxy 后的 client-mock（checklist §2-1）
-  const [addr, setAddr] = useState("http://127.0.0.1:8091");
+  // 默认地址 = 运行时 origin（D-23/C1）：dev 页面在 vite 5173，fetch 相对同源经 proxy
+  // 转发 8091——直接预填 8091 是跨源（mock/server 均不发 CORS 头，必 Failed to fetch）；
+  // 恒同源让默认动点「连接」恒可达，显式改指其他源属用户自担
+  const [addr, setAddr] = useState(() => window.location.origin);
   const [addrErr, setAddrErr] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
 
@@ -156,7 +162,7 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
             <div>
               <div className="af-annot" style={{ borderTop: "none", paddingTop: 0 }}>
                 输入 AeroFold 服务器地址完成连接（探测 /api/v1/health 并注册本机设备）；
-                dev 默认指向 vite proxy 后的本地服务。
+                默认为本页同源地址（dev 下经 vite proxy 转发到本地服务）。
               </div>
               <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
                 <input
@@ -167,7 +173,7 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
                     setAddr(e.target.value);
                     setAddrErr(null); // 再编辑即清错误态，不阻断
                   }}
-                  placeholder="http://127.0.0.1:8091"
+                  placeholder="http://host:port"
                   aria-label="服务器地址"
                   aria-invalid={addrErr !== null}
                 />
