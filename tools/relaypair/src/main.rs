@@ -1,8 +1,9 @@
 //! relaypair — AeroFold relay 双腿配对拨号件（U-M2-08 T3；plan §4 T3 / 矩阵 C-D 逐字实现）。
 //!
-//! CLI（C-D 契约面逐字）：
+//! CLI（C-D 契约面 + D-26 增旗）：
 //! `relaypair --url <ws(s)://host/m2relay/pair> --session <SID> --host-ticket <T>
-//!  --guest-ticket <T> --bytes <N> [--report-url <http://…/api/v1>] [--token <JWT>]`
+//!  --guest-ticket <T> --bytes <N> [--report-url <http://…/api/v1>] [--token <JWT>]
+//!  [--rest-session <ID>]`
 //!
 //! 行为：host 腿先发起 attach（Review Focus 2；配对时序由服务端 wait-peer 窗口承载），
 //! 成功后 guest 腿；host→guest 发 N 字节（数据面 = `RelayConn` 既有 AsyncWrite/AsyncRead
@@ -12,10 +13,13 @@
 //! poll_shutdown → close 1000 交换）。T4 硬约束：上报仅挂显式收尾——host 腿 poll_shutdown
 //! 即 C-A 上报点；本件 `#[tokio::main]` 默认多线程 RT（C-B block_in_place 桥接合法性前提）。
 //!
-//! 装配台账（T4 移交）：`--report-url`+`--token` 成对在场 → host 腿 Params.usage_reporter
-//! = Some(Arc::new(ReportClient))；guest 腿一律 None——guest 侧装配 = 本单元范围外（T9）。
-//! 上报 sid/role 单源自 ticket（conn.rs poll_shutdown，Role::as_str 映射，禁硬编码）；
-//! `--session` 仅进末行 JSON 的 session 字段（G3：`%.8s`）。
+//! 装配台账（T4 移交；D-26 修订）：`--report-url`+`--token` 成对在场 → host 腿
+//! Params.usage_reporter = Some(...)；此时 `--rest-session <ID>` 在场 → FixedSessionReporter
+//! （上报钉 REST 会话 id——D-26：票 sid 契约 32-hex 是 relay 独立 id 空间，C-A 端点
+//! POST /api/v1/sessions/{id}/relay-usage 只认 REST 会话 id，票据 sid 恒 404）；缺省
+//! 维持 ReportClient（上报 sid=票据 sid）。guest 腿一律 None——guest 侧装配 = 本单元
+//! 范围外（T9）。上报 role 单源自 ticket（conn.rs poll_shutdown，Role::as_str 映射，
+//! 禁硬编码）；`--session` 仅进末行 JSON 的 session 字段（G3：`%.8s`）。
 //!
 //! 出口：末行单行 JSON `{"scenario":"relay-pair","host_attach":<bool>,"guest_attach":<bool>,
 //! "bytes":<N 实收>,"close_code":"<名或 1000>","session":"<SID %.8s>"}`（serde_json
@@ -34,7 +38,9 @@ use std::time::Duration;
 
 use aerofold_report::ReportClient;
 use aerofold_transport::{ConnectOpts, TransportError};
-use aerofold_transport_relay::{connect_with_params, Params, RelayConn, UsageReporter};
+use aerofold_transport_relay::{
+    connect_with_params, Params, ReportAck, ReportError, RelayConn, UsageReporter,
+};
 use clap::{CommandFactory, Parser};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -77,6 +83,12 @@ struct Args {
     /// 上报 Bearer token（G3：禁入输出/日志）
     #[arg(long)]
     token: Option<String>,
+    /// REST 会话 id（D-26 上报 id 空间修正；与 --report-url/--token 同场生效）：在场时
+    /// host 腿上报钉用该 id（C-A 端点只认 REST 会话 id，票 sid 属 relay 独立 id 空间）；
+    /// 缺省维持现状=上报用票据 sid。仅影响上报路径，不进末行 JSON（session 字段仍
+    /// 取 --session）
+    #[arg(long)]
+    rest_session: Option<String>,
 }
 
 fn usage_error(msg: &str) -> ! {
@@ -136,13 +148,42 @@ fn close_name_from_io(e: &std::io::Error) -> Option<String> {
     Some(rest.split('(').next()?.to_string())
 }
 
+/// D-26 上报 id 空间修正件：忽略 trait 入参 sid（票据 sid=relay 独立 id 空间），
+/// 恒以 REST 会话 id 走 C-A 端点（POST /api/v1/sessions/{id}/relay-usage 只认 REST id，
+/// 真链实证：票 sid→404 SESSION_NOT_FOUND）。仅包 ReportClient 改 sid 源，wire 形状零变。
+struct FixedSessionReporter {
+    inner: ReportClient,
+    rest_session: String,
+}
+
+impl UsageReporter for FixedSessionReporter {
+    fn report(
+        &self,
+        _session_id: &str,
+        reporter: &str,
+        bytes: u64,
+    ) -> Result<ReportAck, ReportError> {
+        // 委托 inner 的 UsageReporter 实现而非直调 post_relay_usage：C-B 的同步→async
+        // 桥（block_in_place + Handle::block_on）单源复用，不在本件复制桥面
+        self.inner.report(&self.rest_session, reporter, bytes)
+    }
+}
+
 /// C-B/C-D 装配点：--report-url+--token 成对在场 → host 腿上报钩子（ReportClient）。
 /// guest 腿不调用本函数（一律 None——T4 装配台账：guest 侧装配=本单元范围外）。
 fn build_reporter(args: &Args) -> Option<Arc<dyn UsageReporter>> {
     match (&args.report_url, &args.token) {
         // 单边在场已在 main 拦为用法错；此处 match 只剩「成对在场 / 双缺」两态
         (Some(url), Some(token)) => {
-            Some(Arc::new(ReportClient::new(url.clone(), token.clone())))
+            let client = ReportClient::new(url.clone(), token.clone());
+            match &args.rest_session {
+                // D-26：REST 会话 id 在场 → 上报钉 C-A id 空间（缺省维持票 sid 现状）
+                Some(rest) => Some(Arc::new(FixedSessionReporter {
+                    inner: client,
+                    rest_session: rest.clone(),
+                })),
+                None => Some(Arc::new(client)),
+            }
         }
         _ => None,
     }

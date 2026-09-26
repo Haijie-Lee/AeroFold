@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use clap::Parser as _;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 use crate::fake_pair_relay::FakePairRelay;
 use crate::{build_reporter, json_line, run, Args};
@@ -156,4 +158,87 @@ async fn report_url_absent_full_pair_json_complete_exit_0() {
     assert_eq!(v["close_code"], "1000");
     // %.8s：10 字符 fixture 只出前 8 字符（G3 口径的可观察证据）
     assert_eq!(v["session"], "deadbeef", "session=%.8s 口径");
+}
+
+/// 最小 HTTP 记录哑端（测试④ C-A 上报落点）：accept 单连接 → 收齐头+体（Content-Length
+/// 定长，防未读体数据触发 RST 抢在响应前）→ 回 C-A 形 JSON → 返回请求行（URL 观察面）。
+async fn record_one_request(listener: TcpListener) -> String {
+    let (mut sock, _) = listener.accept().await.expect("report conn accepted");
+    let mut buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 2048];
+    let head_end = loop {
+        let n = sock.read(&mut tmp).await.expect("read request head");
+        assert!(n > 0, "client closed before request head complete");
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let content_length: usize = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse().expect("content-length numeric"))
+        })
+        .expect("content-length header present");
+    while buf.len() < head_end + content_length {
+        let n = sock.read(&mut tmp).await.expect("read request body");
+        assert!(n > 0, "client closed before request body complete");
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let req_line = head.lines().next().expect("request line").to_string();
+    // C-A 响应两键形态（recorded bool + left i64，lib.rs 解析面逐字）
+    let body = br#"{"recorded":true,"left":0}"#;
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
+    let _ = sock.write_all(body).await;
+    let _ = sock.shutdown().await;
+    req_line
+}
+
+/// 测试④（D-26）：--rest-session 在场 → host 腿上报 URL 含 REST 会话 id（C-A id 空间）
+/// 且不含票据 sid（relay 独立 id 空间不得进上报路径——真链 404 根因）。全链真配对 +
+/// poll_shutdown 同步上报点 → run 返回即请求已离站。
+#[tokio::test(flavor = "multi_thread")]
+async fn rest_session_present_pins_report_url_to_rest_id() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let report_port = listener.local_addr().expect("local addr").port();
+    let recorder = tokio::spawn(record_one_request(listener));
+
+    let relay = FakePairRelay::start().await;
+    let url = relay.url();
+    // 合成 REST id（非真值；G3 线内 fixture 域）——含 sess- 形态前缀以贴生产 id 空间
+    let rest_id = "sess-fixture00";
+    let argv = base_argv(&[
+        ("--url", &url),
+        ("--session", "deadbeef00"),
+        ("--host-ticket", &fake_ticket("host")),
+        ("--guest-ticket", &fake_ticket("guest")),
+        ("--bytes", &N_BYTES.to_string()),
+        ("--report-url", &format!("http://127.0.0.1:{report_port}/api/v1")),
+        ("--token", "fake-jwt"),
+        ("--rest-session", rest_id),
+    ]);
+    let args = Args::try_parse_from(&argv).expect("valid argv");
+
+    let res = tokio::time::timeout(CASE_BUDGET, run(&args))
+        .await
+        .expect("run bounded");
+    assert_eq!(res.code, 0, "成功配对应退出码 0；err={:?}", res.err_line);
+
+    let req_line = tokio::time::timeout(CASE_BUDGET, recorder)
+        .await
+        .expect("recorder bounded")
+        .expect("recorder join");
+    let want = format!("/api/v1/sessions/{rest_id}/relay-usage");
+    assert!(req_line.contains(&want), "上报 URL 须含 REST id {want}：{req_line}");
+    assert!(
+        !req_line.contains(SID),
+        "票据 sid（relay id 空间）不得进入上报路径：{req_line}"
+    );
 }
