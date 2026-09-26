@@ -11,18 +11,26 @@
 //! - [`manifest`]：FileEntry/build_manifest 源文件清单快照（C-3 发送侧）
 //! - [`state`]：SessionState/state.json 持久化（C-10）
 //! - [`cache`]：MirrorCache 镜像缓存（C-9）
-//! - `session`/`frame_io`/`report`（T6/T7）：会话核心
+//! - [`session`]：SendSession/run_send 会话核心（C-8 阶段序；T6 对账段，推送环 T7）
+//! - [`frame_io`]：C-1 帧信封异步读写助手
+//! - [`report`]：SendReport 会话结算
 
 pub mod cache;
 pub mod config;
 pub mod error;
 pub mod event;
+pub mod frame_io;
 pub mod manifest;
+pub mod report;
+pub mod session;
 pub mod state;
 
 pub use cache::MirrorCache;
 pub use config::SendConfig;
 pub use error::SendError;
 pub use event::{EventSink, SendEvent, VecSink};
+pub use frame_io::{read_frame, write_frame};
 pub use manifest::{build_manifest, FileEntry};
+pub use report::SendReport;
+pub use session::{run_send, SendSession};
 pub use state::{FileState, SessionState};
