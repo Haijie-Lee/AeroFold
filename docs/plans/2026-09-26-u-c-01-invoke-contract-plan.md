@@ -267,3 +267,18 @@
 
 | 日期 | 任务 | 原文 | 更正 | 依据 |
 |---|---|---|---|---|
+| 2026-09-26 | T1 | plan 未提及 devices.go :209 旧注释「401/429 的挑战不计数」 | 翻正该注释（与本修矛盾，留着即注释撒谎） | coder T1 报告；commit ea62b03 |
+| 2026-09-26 | T2 | 步骤 4「补一条单测钉 connecting→failed 边」 | 零新代码——既有 state_test.go:30 表行已是该边钉子（TestCanAllTransitions+闭世界核查） | coder T2 报告；commit 00753e9 |
+| 2026-09-26 | T3 | commit 路径未列 server/cmd/server/main.go | 含 main.go（IdemStore 生产装配——不装配则契约「强制执法」为空话；plan「以实际为准」覆盖） | coder T3 报告；commit a02d580 |
+| 2026-09-26 | T3 | 单测 ≥7 | 实交 10 条（超配 PathInKey/BodyTooLarge/RecorderCapture 三负向） | coder T3 报告 |
+| 2026-09-26 | T4 | 三用例本地可跑隐含 | 落集成文件（「非 400 进入后续语义」需真栈 DB）；本地证据由哨兵单测承担 | coder T4 报告；commit f3a9f21 |
+| 2026-09-26 | T3/T10 | plan 验证面无 gofmt/lint 本地闸 | 执行期两连炸后收口：errcheck（bd58f63）+gofmt（19a18e0）；教训=本地 Go 验证须含 `gofmt -l .`=0，后续单元写进模板 | CI 36233281738/36233795215 红 |
+| 2026-09-26 | CI | plan 未授权 workflow 改动 | server-ci.yml integration 加 `-p 1` 包级串行——杀跨包共享库 Sweep 竞态（httpapi sweeper fakeClock base=time.Now() 迁移 session itNow 固件） | CI 36234430027 TestSweepBuckets 实证；commit 59d1948 |
+| 2026-09-26 | T5 | 证据措辞「U-C-01+CI run」/KI「处置列」 | peer_device_id 行据实引 U-M2-08（实际落契方）；KI 关闭注按表实际列结构（重访触发列+KI-019 判例）落位 | coder T5 报告；commit f09c57a |
+| 2026-09-26 | T7 | plan 未钉本地（非 HTTP）错误码 | 增 IDENTITY_CORRUPT/IDENTITY_MISSING 本地态码（C-10 损坏显式报错语义需要可辨识前端码；契约码仍全部来自服务端信封） | coder T7 报告；commit e198441 |
+| 2026-09-26 | T8 | plan 未提及 WS 地址派生 | 增 ws_url 派生（https→wss/http→ws/无 scheme fail-closed）+run_with_ws 测试双入口（challenge/WS 测试服不同端口）；生产语义不变 | coder T8 报告；commit 7fec591 |
+| 2026-09-26 | T8 | 测试④初版断言过严 | GC8 分诊=实现正确（基线+防御双 offline 拍幂等），修测试断言为「全程无 online 且末态 offline」；plan 断言原样满足 | coder T8 报告 |
+| 2026-09-26 | T9 | 步骤 2「动作=registerDevice→presenceStart」 | Onboarding 改 isTauri() 双源分流（Tauri 壳内新链；浏览器保既有 ensureDevice+D-23/C1 origin 流程）——硬改会破 dev/demo 文档化修正面；R-2 双源锚落 invoke.ts 与 Onboarding 两处 | coder T9 报告；commit 901f844 |
+| 2026-09-26 | T9 | format:check 红则全局 format | 仅 format 本任务两新文件——红面含 ws.ts/AwaitingConsentDialog.tsx 两**既有**不达标文件，全局 format 会卷入任务外 diff；既有面登记待办（U-C-02 或残余批） | coder T9 报告 |
+| 2026-09-26 | T9/T10 | 步骤 5 tauri dev 手动冒烟 | 不跑（编排者 Ruling）：WebView2 对 OS 合成输入全失效（learnings 2026-09-25 §3），自动化交互证据价值低；真链判据由 live_smoke 内核层承担；R-8 事件权限 fallback 移交 U-C-03 联调 | learnings 实证；禁伪造通过原则 |
+| 2026-09-26 | T10 | 真链冒烟判据（60s 在线+404 语义） | **BLOCKED-ENV**：rustls 客户端被本网络行为级过滤（同形两连败 0.33s/0.16s 连接层断，同时刻 openssl=200）——KI-018 机制收窄为 ClientHello 指纹键控，登记 KI-018b；判据移交 U-C-03/U-R-04 换网档执行 | live_smoke 两跑实录；openssl 对照；caddy 零痕迹 |
