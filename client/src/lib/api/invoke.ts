@@ -1,8 +1,9 @@
 /* Tauri invoke 消费面（U-C-01 T9，C-11）：Rust 四命令 + presence://status 事件的
    唯一 TS 薄层。类型与 C-4 serde 输出逐字对应（Rust 字段本为 snake_case，serde
    默认不重写——前端类型即其镜像，禁本地改名）。
-   身份双源注记（R-2）：本面走 Rust identity.json；rest.ts 的 localStorage 身份为
-   旧 TS 源，本单元不动——全迁 = U-C-03。 */
+   身份双源注记（R-2）：本面走 Rust identity.json。rest.ts 的 localStorage 身份为
+   旧 TS 源——U-C-03 T2 已归一：Tauri 形态 apiFetch/ws 基址与 Authorization 均取
+   本面（get_server_base/get_device_token），浏览器形态仍走旧源（demo 线专用）。 */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -68,4 +69,95 @@ export function sessionGet(server: string, sessionId: string): Promise<SessionIn
 /** 订阅 presence://status（Rust 壳 AppHandle 广播，payload = PresenceInfo）。 */
 export function onPresenceStatus(handler: (p: PresenceInfo) => void): Promise<UnlistenFn> {
   return listen<PresenceInfo>("presence://status", (e) => handler(e.payload));
+}
+
+/* ---- U-C-03 T2（C-4/C-5）：发送命令面 + 身份/基址只读命令 + send-event 订阅 ---- */
+
+/** 基址单源（C-4①）：Rust TAURI_DEFAULT_SERVER / env AEROFOLD_SERVER_URL 解析结果，
+    覆盖逻辑在 Rust 侧单源，前端只读。 */
+export function getServerBase(): Promise<string> {
+  return invoke<string>("get_server_base");
+}
+
+/** 壳内身份 token（C-4②）：identity.json 既有读取面；未注册 reject（IDENTITY_MISSING
+    面调用方自理，Rust 侧禁回退空 Bearer）。 */
+export function getDeviceToken(): Promise<string> {
+  return invoke<string>("get_device_token");
+}
+
+/** send_start 入参（C-4 逐字段；file_paths = 绝对路径，T3 onDragDropEvent 载荷供给；
+    rate_hint 为 relay offer 的 rate_hint，null = 引擎默认）。 */
+export interface SendStartArgs {
+  session_id: string;
+  ticket: string;
+  relay_urls: string[];
+  sid: string;
+  rate_hint: number | null;
+  file_paths: string[];
+}
+
+/** 组装发送会话（Rust 壳全包 manifest/镜像缓存/relay 建连/run_send 全环）。 */
+export function sendStart(args: SendStartArgs): Promise<void> {
+  // Tauri 桥参数面默认 camelCase（同既有 sessionGet 的 sessionId 形态）——入参接口
+  // 保持 snake_case 与 store RelayOffer 同形，大小写映射收口在本薄层
+  return invoke<void>("send_start", {
+    sessionId: args.session_id,
+    ticket: args.ticket,
+    relayUrls: args.relay_urls,
+    sid: args.sid,
+    rateHint: args.rate_hint,
+    filePaths: args.file_paths,
+  });
+}
+
+/** 取消运行中会话；返回是否确有会话被取消（幂等：无在册 false）。 */
+export function sendCancel(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("send_cancel", { sessionId });
+}
+
+/** 会话发送状态三态（C-4 触发闸幂等判据：idle|running|done）。 */
+export function sendStatus(sessionId: string): Promise<"idle" | "running" | "done"> {
+  return invoke<"idle" | "running" | "done">("send_status", { sessionId });
+}
+
+/** send-event 载荷（C-3 SafePayload 镜像 + C-5 上报失败收口；G4：永不含完整
+    session_id/ticket/绝对路径/token）。 */
+export type SendEventPayload =
+  | { type: "session-started"; files: number; total_bytes: number }
+  | {
+      type: "chunk-confirmed";
+      file_id: number;
+      chunk_index: number;
+      acked_in_file: number;
+      total_in_file: number;
+    }
+  | { type: "file-done"; file_id: number }
+  | {
+      type: "retrying";
+      file_id: number;
+      chunk_index: number;
+      attempt: number;
+      delay_ms: number;
+    }
+  | { type: "resumed"; skipped_chunks: number }
+  | { type: "served-from-cache"; file_id: number; chunk_index: number }
+  | { type: "protocol-note"; note: string }
+  | { type: "terminal-cleaned"; kept_state: boolean }
+  | {
+      type: "send-report";
+      result: "ok";
+      files: number;
+      chunks_confirmed: number;
+      bytes_confirmed: number;
+      retransmits: number;
+      from_cache: number;
+      events_dropped: number;
+    }
+  | { type: "send-report"; result: "error"; error_code: string }
+  | { type: "usage-report-failed"; session_short: string };
+
+/** 订阅 send-event（Rust 壳 SendEvent 桥；终态 send-report 与 usage-report-failed
+    同名事件，T3 状态机消费）。 */
+export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<UnlistenFn> {
+  return listen<SendEventPayload>("send-event", (e) => handler(e.payload));
 }

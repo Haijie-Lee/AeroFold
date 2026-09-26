@@ -13,7 +13,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use aerofold_send::{
     build_manifest, run_send, EventSink, FileEntry, MirrorCache, SendConfig, SendError, SendEvent,
@@ -180,8 +181,9 @@ pub struct BridgeSink {
     app: AppHandle,
     /// 字节累计表：(file_id, chunk_index) → 该分片字节数。引擎 inflight 门保证每键恰发
     /// 一次 ChunkConfirmed（session.rs apply_acks），直累安全无重复；末帧以
-    /// send-report.bytes_confirmed 校正（C-2）。
-    progress: HashMap<(u8, u32), u64>,
+    /// send-report.bytes_confirmed 校正（C-2）。Arc<Mutex> 是 T2 C-5 的结构前提：
+    /// run_send 按值收走 sink 且终局即 drop，Err 终态臂只能经共享句柄读累计值。
+    progress: Arc<Mutex<HashMap<(u8, u32), u64>>>,
     /// manifest 尺寸快照：file_id → file_size（字节公式的第二输入；start_send 组装期灌入）。
     sizes: HashMap<u8, u64>,
 }
@@ -190,15 +192,15 @@ impl BridgeSink {
     fn new(app: AppHandle, manifest: &[FileEntry]) -> Self {
         BridgeSink {
             app,
-            progress: HashMap::new(),
+            progress: Arc::new(Mutex::new(HashMap::new())),
             sizes: manifest.iter().map(|e| (e.file_id, e.size)).collect(),
         }
     }
 
-    /// 壳层口径已确认字节合计：T2 relay-usage 上报（C-5 Err 分支取累计表当前值，彩排
-    /// F14）的消费位——Ok 分支以 send-report.bytes_confirmed 为准（引擎权威口径）。
+    /// 壳层口径已确认字节合计（C-5 Err 终态 bytes 来源，彩排 F14；Ok 分支以
+    /// send-report.bytes_confirmed 为准——引擎权威口径）。
     pub fn confirmed_bytes(&self) -> u64 {
-        self.progress.values().sum()
+        self.progress.lock().unwrap().values().sum()
     }
 }
 
@@ -211,7 +213,8 @@ impl EventSink for BridgeSink {
             ..
         } = ev
         {
-            accumulate_chunk(&mut self.progress, &self.sizes, file_id, chunk_index);
+            let mut progress = self.progress.lock().unwrap();
+            accumulate_chunk(&mut progress, &self.sizes, file_id, chunk_index);
         }
         // emit 失败吞（C-2：事件非关键路径，背压面直接丢弃——通知语义禁拖慢发送环）
         let _ = self.app.emit(SEND_EVENT, SafePayload::from(ev));
@@ -373,18 +376,35 @@ pub async fn start_send(
         },
     );
     let sink = BridgeSink::new(app.clone(), &manifest);
+    // C-5 共享句柄：sink 将被 run_send 按值收走并终局 drop，Err 终态臂只能经此读累计表
+    let progress = sink.progress.clone();
     tokio::spawn(async move {
         tokio::select! {
             // 取消臂：胜出即 drop run_send future = abandoned（镜像/state 保留——与 C-9
             // 例外三变体同款恢复语义）；终态落账幂等（cancel_send 可能已先迁）
             _ = cancel_rx => mark_done(&short),
-            // 终态臂：send-report 载荷（C-3 终两行）+ relay-usage 上报钩子位（C-5，T2 填）
+            // 终态臂：send-report 载荷（C-3 终两行）→ relay-usage 上报（C-5，串行 await
+            // 于本臂，不另 spawn）
             r = run_send(conn, &session_id, manifest, cache, prior, SendConfig::default(), sink) => {
                 mark_done(&short);
-                // TODO(U-C-03 T2): relay-usage 上报（C-5 定案：通知语义轻退避 1s/4s/16s ≤3 次；
-                // bytes = Ok→report.bytes_confirmed / Err→BridgeSink 累计表当前值（届时把表
-                // 提为 Arc<Mutex> 跨终态共享）；bytes==0 跳过不上报；取消（abandoned）不上报）
-                let _ = app.emit(SEND_EVENT, report_payload(r));
+                // C-5 bytes 分支（彩排 F14）：Ok → 引擎权威 report.bytes_confirmed；
+                // Err → 壳层累计表当前值。先 emit 终态再上报：退避最长 21s，禁拖延 UI 终态
+                let (payload, bytes) = match r {
+                    Ok(rep) => {
+                        let bytes = rep.bytes_confirmed;
+                        (report_payload(Ok(rep)), bytes)
+                    }
+                    Err(e) => {
+                        let bytes = progress.lock().unwrap().values().sum();
+                        (report_payload(Err(e)), bytes)
+                    }
+                };
+                let _ = app.emit(SEND_EVENT, payload);
+                // C-5 定案：bytes==0 跳过（服务端 bytes≤0 → 400，重试空转）；取消
+                // （abandoned）走取消臂根本不进此处。通知语义：失败不上抛、不重连、不阻塞
+                if bytes > 0 {
+                    report_relay_usage(&app, &session_id, bytes).await;
+                }
             }
         }
     });
@@ -407,6 +427,117 @@ pub fn default_cache_root(app: &AppHandle) -> PathBuf {
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("aerofold-mirror-base"));
     base.join("mirror-cache")
+}
+
+// ---- C-5 relay-usage 上报（T2 定案实现；TODO 2026-09-26 行关闭口径） ----
+
+/// 退避表（C-5 定案「轻退避 ≤3 次」）：首发失败后按 1s/4s/16s 重试至多 3 次（幂等
+/// 重放由服务端 Idempotency-Key 面吸收）。数组注入式设计——测试换毫秒级表，禁在
+/// 单测里真等 21s。
+const USAGE_BACKOFF_MS: [u64; 3] = [1_000, 4_000, 16_000];
+
+/// 上报终局失败载荷（C-5 逐字段 type+session_short；G4：完整 session_id/token/错误
+/// 全文不出壳——短号是 C-3 载荷纪律明确放行的形态）。
+#[derive(Serialize, Clone, Debug)]
+struct UsageReportFailed<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    session_short: &'a str,
+}
+
+/// 终态 relay-usage 上报（C-5 通知语义）：串行 await 于终态臂；依赖件（token/
+/// client）不可得与「重试耗尽」同语义——emit `usage-report-failed` 收口，不上抛。
+async fn report_relay_usage(app: &AppHandle, session_id: &str, bytes: u64) {
+    let attempt = async {
+        // ok_or(())：失败形态与重试耗尽同型（通知面无差异化错误消费点）
+        let token = crate::commands::device_token(app).ok().ok_or(())?;
+        let client = crate::rest::http_client().ok().ok_or(())?;
+        report_usage_retry(
+            &client,
+            &crate::commands::server_base(),
+            &token,
+            session_id,
+            bytes,
+            &USAGE_BACKOFF_MS,
+        )
+        .await
+    }
+    .await;
+    if attempt.is_err() {
+        // G4：载荷仅 type+短号；错误细节（含可逼近 token/URL 的串）禁入事件与日志
+        let _ = app.emit(
+            SEND_EVENT,
+            UsageReportFailed {
+                kind: "usage-report-failed",
+                session_short: &short_id(session_id),
+            },
+        );
+    }
+}
+
+/// 单次 POST（C-5 契约逐字）：`POST {base}/api/v1/sessions/{id}/relay-usage`，body
+/// `{"reporter":"host","bytes":N}`，Bearer = identity token（reporter=host 已核实：
+/// sender 只能报 host，彩排 F14）。Err = 非 2xx/网络错——细节吞：无消费点，且错误
+/// 串可能携带 URL/token 邻近信息（G4 收敛面）。
+async fn post_usage_once(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    session_id: &str,
+    bytes: u64,
+) -> Result<(), ()> {
+    #[derive(Serialize)]
+    struct UsageBody {
+        reporter: &'static str,
+        bytes: u64,
+    }
+    let url = format!(
+        "{}/api/v1/sessions/{session_id}/relay-usage",
+        base.trim_end_matches('/')
+    );
+    let resp = client
+        .post(url)
+        .bearer_auth(token)
+        .json(&UsageBody {
+            reporter: "host",
+            bytes,
+        })
+        .send()
+        .await
+        .map_err(|_| ())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+/// 重试循环（C-5 定案）：首发 → 逐项 backoff 等待后重试；Ok = 任一次 2xx；
+/// Err = 全耗尽（失败面收口在 report_relay_usage）。backoffs 注入便于测试。
+async fn report_usage_retry(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    session_id: &str,
+    bytes: u64,
+    backoffs: &[u64],
+) -> Result<(), ()> {
+    if post_usage_once(client, base, token, session_id, bytes)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    for &ms in backoffs {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        if post_usage_once(client, base, token, session_id, bytes)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(())
 }
 
 #[cfg(test)]
@@ -659,5 +790,85 @@ mod tests {
         assert_eq!(send_status("no-such-session"), "idle", "未知会话 idle");
 
         done_sends().lock().unwrap().remove(&short);
+    }
+
+    /// C-5 单请求形态（契约逐字）：路径含完整 session_id（REST 端点表口径，出站
+    /// 请求不受 G4 载荷纪律约束）；body reporter=host + bytes；Bearer 头由 reqwest
+    /// 挂载（应答器只验路径与 body）。应答 200 → Ok 恰一次 POST。
+    #[tokio::test]
+    async fn usage_post_single_success() {
+        let (base, log) = crate::commands::test_http::spawn_server(vec![(
+            200,
+            r#"{"quota_bytes":0,"used":9,"left":0,"unlimited":true}"#.to_string(),
+        )])
+        .await;
+        let client = crate::rest::http_client_test();
+        report_usage_retry(&client, &base, "tok-secret", "sess-abcdef12-rest", 999, &[])
+            .await
+            .expect("首发 200 必 Ok");
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "无退避表 = 恰一次 POST");
+        assert_eq!(
+            rec[0].path,
+            "/api/v1/sessions/sess-abcdef12-rest/relay-usage"
+        );
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(
+            body["reporter"], "host",
+            "C-5：reporter=host（sender 只能报 host）"
+        );
+        assert_eq!(body["bytes"], 999);
+    }
+
+    /// C-5 重试：两次 500 后第三次 200（backoffs 毫秒级注入）→ Ok 恰 3 次连接。
+    #[tokio::test]
+    async fn usage_retry_succeeds_within_budget() {
+        let (base, log) = crate::commands::test_http::spawn_server(vec![
+            (500, "boom".to_string()),
+            (500, "boom".to_string()),
+            (200, "{}".to_string()),
+        ])
+        .await;
+        let client = crate::rest::http_client_test();
+        report_usage_retry(&client, &base, "t", "sess-x", 5, &[1, 1])
+            .await
+            .expect("第三次 200 必 Ok");
+        assert_eq!(log.lock().unwrap().len(), 3, "首发+2 重试=3 次连接");
+    }
+
+    /// C-5 耗尽：首发+3 重试（≤3 次定案）全 500 → Err；恰 4 次 POST。emit
+    /// usage-report-failed 的收口在 report_relay_usage（需 AppHandle，不入单测）。
+    #[tokio::test]
+    async fn usage_retry_exhausted_returns_err() {
+        let (base, log) = crate::commands::test_http::spawn_server(vec![
+            (500, "e".to_string()),
+            (500, "e".to_string()),
+            (500, "e".to_string()),
+            (500, "e".to_string()),
+        ])
+        .await;
+        let client = crate::rest::http_client_test();
+        report_usage_retry(&client, &base, "t", "sess-x", 5, &[1, 1, 1])
+            .await
+            .expect_err("全耗尽必 Err");
+        assert_eq!(
+            log.lock().unwrap().len(),
+            4,
+            "首发+3 重试=4 次 POST（≤3 次退避）"
+        );
+    }
+
+    /// usage-report-failed 载荷 G4 形态锁：恰 type+session_short 两字段，短号即终。
+    #[test]
+    fn usage_failed_payload_shape() {
+        let j = serde_json::to_string(&UsageReportFailed {
+            kind: "usage-report-failed",
+            session_short: "abcd1234",
+        })
+        .unwrap();
+        assert_eq!(
+            j,
+            r#"{"type":"usage-report-failed","session_short":"abcd1234"}"#
+        );
     }
 }

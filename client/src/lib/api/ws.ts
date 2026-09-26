@@ -5,6 +5,7 @@
    45s 判死只看入站数据帧，未知 type 容忍不关连——文本帧即续命）。
    断线重连 2s 间隔上限 5 次；耗尽 → receiverOnline=false + console.error + REST 轮询兜底
    （SendScreen 的 5s presence 轮询通道承担）。 */
+import { isTauri, getServerBase } from "./invoke";
 import { ensureDevice, forgetDevice } from "./rest";
 import { useSessionStore, type NarrativeStep, type PrevPoint, type RelayOffer } from "../../state/store";
 
@@ -64,6 +65,17 @@ export function disconnectWS(): void {
   socket = null;
 }
 
+/* WS 基址双态（U-C-03 T2，plan C-4① 归一）：Tauri 形态 = invoke get_server_base 单源
+   取 host 拼绝对 wss；浏览器形态保留现状（同源相对 host）。注意：鉴权首帧仍走 TS
+   ensureDevice 身份（ed25519 签名面——Rust 侧无私钥签名命令，本单元不迁，见 rest.ts 头注）。 */
+async function wsEndpoint(): Promise<string> {
+  if (isTauri()) {
+    const base = await getServerBase();
+    return `wss://${new URL(base).host}/api/v1/ws`;
+  }
+  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/ws`;
+}
+
 export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> {
   // 幂等：StrictMode 双挂载 / 重连竞态下不重复建连
   if (
@@ -74,9 +86,8 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   }
   disposed = false;
   const dev = await ensureDevice();
-  const ws = new WebSocket(
-    `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/ws`,
-  );
+  // 基址双态（C-4①）：Tauri = get_server_base 绝对 wss；浏览器 = 同源相对（原现状）
+  const ws = new WebSocket(await wsEndpoint());
   socket = ws;
 
   const authTimer = window.setTimeout(() => {

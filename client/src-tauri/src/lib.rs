@@ -9,12 +9,17 @@ pub mod send_engine;
 pub fn run() {
     tauri::Builder::default()
         // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
-        // 四命令全列（C-3/T8 步骤 3b）
+        // 四命令全列（C-3/T8 步骤 3b）+ U-C-03 T2 五命令（C-4：发送三薄壳+身份/基址两只读）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
             commands::presence_status,
-            commands::session_get
+            commands::session_get,
+            commands::send_start,
+            commands::send_cancel,
+            commands::send_status,
+            commands::get_server_base,
+            commands::get_device_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

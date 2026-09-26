@@ -12,7 +12,7 @@
 | 2026-09-26 | TestStartSTUNDegradedBinding flaky（U-C-01 分支 run 36236500021 test job 红：恰 2.00s——降级绑定等待窗时序敏感；同树前两 run 36234986245/36235357939 均绿、红的触发 commit 0dd1f1f 仅触 client 文件零相关；本地 go test -race cmd/server 两轮绿） | 下次再红时（修法候选：等待窗放宽到纯调度延迟量级或改轮询断言，同 2026-09-25 G1 判例） | open |
 | 2026-09-26 | client format:check 全仓红=两既有文件（client/src/lib/api/ws.ts、client/src/components/ui/AwaitingConsentDialog.tsx，U-C-01 T9 实测登记，非本单元产） | U-C-02 或残余批顺手 format | open |
 | 2026-09-26 | 公网 /api/* Caddy 路由部署收口（Caddyfile 部署态无 /api/* 公网路由=U-M2-07/08 既定顺延；公网控制面判据以 ssh 隧道替代——U-M2-08 D-25 口径）与 SG 3478/3479/udp 催办同批【2026-09-26 关闭】Caddy 部分落地：/api/* → server:8080（REST+WS），commit cf15998 + CI 36223133022 绿（冒烟断言翻正），ECS caddy 热部署后公网四验全过（/api/v1/health=200+capabilities、catch-all=404、/healthz 中继=200、/api/v1/ws 升级=101）；部署坑位=tar 覆盖换 inode 致 bind-mount 失效须 force-recreate。SG 放行仍 open，见 2026-09-25 行 | — | closed |
-| 2026-09-26 | 客户端 relay-usage 上报重试策略未定（通知语义客户端不重试=R8 延期决策；真客户端接入批需定重试/退避） | 生产客户端接入批 | open |
+| 2026-09-26 | 客户端 relay-usage 上报重试策略未定（通知语义客户端不重试=R8 延期决策；真客户端接入批需定重试/退避）【2026-09-26 关闭】U-C-03 C-5 定案轻退避：run_send 终态后壳内 POST /api/v1/sessions/{id}/relay-usage（reporter=host），非 2xx/网络错退避 1s/4s/16s 共 ≤3 次重试；bytes=Ok→report.bytes_confirmed/Err→壳层累计表当前值，bytes==0 跳过，取消不上报，仍败 emit send-event usage-report-failed 不上抛；证据指针=.campaign/evidence/client/c03-sender-realwiring.md | — | closed |
 | 2026-09-26 | 工具资产登记：tools/relaypair（C-D 拨号件：--rest-session 上报 id 修正面）+tools/quicprobe relay-candidates/--freeze-window-guest-write 两扩展（U-M2-08 T3/T6）——m7-judge 兼容 relaypair 末行 JSON 需 NOTE：close_code 失败行可为 "NONE"（D-21） | 下轮验收复用时顺手 | open |
 | 2026-09-26 | QUIC 多流并行挂起（R-7） | 实测吞吐不达 NFR 或 recv 程序收编时 | open |
 | 2026-09-26 | frame_io 共用提取挂起 | recv 程序收编 | open |

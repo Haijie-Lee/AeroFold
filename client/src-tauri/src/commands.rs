@@ -260,6 +260,78 @@ pub(crate) fn identity_or_missing(dir: &Path) -> Result<crate::identity::Identit
     }
 }
 
+// ---- U-C-03 T2（C-4）：发送命令三薄壳 + 身份/基址两只读命令 ----
+
+/// 基址单源常量（C-4① 逐字）：Tauri 壳默认服务端；env `AEROFOLD_SERVER_URL` 可覆盖。
+/// relay-usage 上报（send_engine C-5）同消费本解析——上报与前端同基址源。
+pub const TAURI_DEFAULT_SERVER: &str = "https://203-0-113-10.sslip.io";
+
+/// 基址解析单源（C-4①）：env 非空优先，回退常量。
+pub fn server_base() -> String {
+    server_base_from(std::env::var("AEROFOLD_SERVER_URL").ok())
+}
+
+/// env 输入分离出的纯函数：std::env 是全进程态，并行测试下 set_var 会互踩——
+/// 只测纯函数，薄壳不测。
+fn server_base_from(env_value: Option<String>) -> String {
+    match env_value {
+        Some(v) if !v.is_empty() => v,
+        _ => TAURI_DEFAULT_SERVER.to_string(),
+    }
+}
+
+/// get_server_base 壳（C-4①）：前端 rest.ts/ws.ts 基址归一的唯一 invoke 消费点。
+#[tauri::command]
+pub fn get_server_base() -> String {
+    server_base()
+}
+
+/// token 读取面（C-4② 归一单源）：identity.json 既有加载（三分支语义，缺失/损坏
+/// 显式报错，禁静默重建）。relay-usage 上报（C-5）与 get_device_token 命令同消费。
+pub(crate) fn device_token(app: &tauri::AppHandle) -> Result<String, CmdError> {
+    let dir = resolve_identity_dir(app)?;
+    Ok(identity_or_missing(&dir)?.token)
+}
+
+/// get_device_token 壳（C-4②）：未注册 → IDENTITY_MISSING 可辨识错误，禁回退空
+/// token——空 Bearer 只会在服务端劣化成 401，排障链断。
+#[tauri::command]
+pub fn get_device_token(app: tauri::AppHandle) -> Result<String, CmdError> {
+    device_token(&app)
+}
+
+/// send_start 薄壳（C-4 逐字段；参数经 Tauri 桥 camelCase↔snake_case）：cache_root
+/// 用 C-9 default_cache_root（与身份目录同 base 派生）；组装逻辑全在 send_engine
+/// （壳/核切分同 U-C-01 判例，本壳零逻辑）。
+#[tauri::command]
+pub async fn send_start(
+    app: tauri::AppHandle,
+    session_id: String,
+    ticket: String,
+    relay_urls: Vec<String>,
+    sid: String,
+    rate_hint: Option<u16>,
+    file_paths: Vec<String>,
+) -> Result<(), CmdError> {
+    let cache_root = crate::send_engine::default_cache_root(&app);
+    crate::send_engine::start_send(
+        app, session_id, ticket, relay_urls, sid, rate_hint, file_paths, cache_root,
+    )
+    .await
+}
+
+/// send_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
+#[tauri::command]
+pub fn send_cancel(session_id: String) -> bool {
+    crate::send_engine::cancel_send(&session_id)
+}
+
+/// send_status 薄壳（C-4）：idle|running|done——C-4 触发闸幂等判据，T3 消费。
+#[tauri::command]
+pub fn send_status(session_id: String) -> String {
+    crate::send_engine::send_status(&session_id).to_string()
+}
+
 // ---- presence 命令（T8）：状态镜像 + presence://status 事件广播 ----
 
 /// T8 壳：AppHandle 适配 EventSink（C-3 切分的壳侧半）——镜像状态供
@@ -572,6 +644,44 @@ mod tests {
         assert_eq!(err.message, "device not found or revoked");
         // 失败链不落盘（半态身份禁止残留——generate 态空 device_id 一旦落盘即 Corrupt 自锁）
         assert!(matches!(identity::load_or_none(&dir).unwrap(), None));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ④ 基址解析（C-4①）：env 非空覆盖 / 空与缺失回退常量（常量字面逐字钉死——
+    /// 漂移即全前端指向未知主机）。
+    #[test]
+    fn server_base_env_override() {
+        assert_eq!(server_base_from(None), "https://203-0-113-10.sslip.io");
+        assert_eq!(
+            server_base_from(Some(String::new())),
+            "https://203-0-113-10.sslip.io"
+        );
+        assert_eq!(
+            server_base_from(Some("http://127.0.0.1:8080".to_string())),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    /// ⑤ token 读取面（C-4②）：identity.json 在档 → token 原样可取；缺失 →
+    /// IDENTITY_MISSING（禁静默空 token，见 get_device_token 注记）。AppHandle 壳
+    /// 不入单测（需 Tauri 运行时），这里只锁 identity 层与错误分支。
+    #[test]
+    fn device_token_reads_identity_file() {
+        let dir = temp_dir("devtoken");
+        let mut id = identity::generate();
+        id.device_id = "dev_tokenreader0000000000".to_string();
+        id.token = "tok-readable".to_string();
+        id.save(&dir).unwrap();
+        let loaded = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(
+            loaded.token, "tok-readable",
+            "C-4 token 面直读 identity.json"
+        );
+        assert!(identity_or_missing(&dir).is_ok());
+        assert!(matches!(
+            identity_or_missing(&temp_dir("devtoken-missing")),
+            Err(CmdError { .. })
+        ));
         fs::remove_dir_all(&dir).ok();
     }
 }
