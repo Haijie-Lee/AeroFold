@@ -19,3 +19,4 @@
 | 2026-09-26 | blake3/crc/fs2 实测回填版本号若与钉版漂移需复核 | 下一次根表变更 | open |
 | 2026-09-26 | cache_root 生命周期治理挂起（C-13：容量上限/LRU/过期清扫——abandoned 与 SourceLost/CacheLowSpace/StateCorrupt 例外路径镜像残留无引擎内清理路径；归属=壳层） | U-C-03 接线批 | open |
 | 2026-09-26 | 全仓 rustfmt style_edition 漂移（T3 实证：aerofold-wire lib.rs 131 行/aerofold-report 169 行 rustfmt --check diff，toolchain 1.98.1 规则变迁所致既往面，GC5 fmt 闸已收窄为新代码面） | toolchain 对齐批/下一次 rust crate 大改——届时整仓重排单批落地 | open |
+| 2026-09-26 | controller_consumed_prefix_reported flake 观察行（U-C-02 收尾全 workspace 首跑红：transport-quic controller.rs Promoted 断言失败于并发负载；隔离 3/3 绿+全量复跑绿+Cargo.lock vs main 纯增量零既有包变动佐证与本单元无关；GC8 分诊=flake 第 1 次，两次独立复现才升级处置） | 下次全 workspace 跑再红时（第二次复现即按 flake 升级：锁单测串行或修时序依赖） | open |
