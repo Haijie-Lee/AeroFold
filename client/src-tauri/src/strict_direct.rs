@@ -167,7 +167,7 @@ pub struct StrictOpts {
     pub base_url: String,
     /// REST Bearer（identity.json device_token）。
     pub device_token: String,
-    /// STUN 服务器表（host:port；不可解析项静默弃——探测降级为 lan-only）。
+    /// STUN 服务器表（host:port 字面/域名两形态；解析失败项记弃因后弃——探测降级为 lan-only）。
     pub stun_servers: Vec<String>,
 }
 
@@ -259,7 +259,7 @@ where
     // 步②：本端 candidates 生成（lan 项 + STUN srflx 项 + REST 上报）
     let tokio_sock =
         to_tokio_udp(sock).map_err(|e| err(CODE_UDP_BLOCKED, format!("socket convert: {e}")))?;
-    let stun = parse_stun_addrs(&opts.stun_servers);
+    let stun = parse_stun_addrs(&opts.stun_servers).await;
     let cands = generate_candidates(&tokio_sock, &stun).await?;
     report_candidates(http, &opts, &cands).await?;
 
@@ -368,13 +368,25 @@ fn to_tokio_udp(s: std::net::UdpSocket) -> Result<tokio::net::UdpSocket, std::io
     tokio::net::UdpSocket::from_std(s)
 }
 
-/// STUN 服务器表解析：host:port 字面，不可解析项静默弃（探测降级 lan-only，
-/// honest degradation——坏配置不虚构 srflx 项）。
-fn parse_stun_addrs(servers: &[String]) -> Vec<SocketAddr> {
-    servers
-        .iter()
-        .filter_map(|s| s.parse::<SocketAddr>().ok())
-        .collect()
+/// STUN 服务器表解析（host:port 字面/域名两形态）：逐项 `tokio::net::lookup_host`
+/// 取首个 IPv4 地址——relayoffer AssembleURLs 产出域名条目（如
+/// 203-0-113-10.sslip.io:3478），IP 字面 `parse::<SocketAddr>` 会整表静默弃
+/// （srflx 恒不产 + nat 判据结构性失效）；解析失败/仅 v6 记录弃因后弃（探测降级
+/// lan-only，honest degradation——坏配置不虚构 srflx 项，但不再静默）。
+async fn parse_stun_addrs(servers: &[String]) -> Vec<SocketAddr> {
+    let mut out = Vec::with_capacity(servers.len());
+    for s in servers {
+        match tokio::net::lookup_host(s.as_str()).await {
+            Ok(addrs) => match addrs.into_iter().find(|a| a.is_ipv4()) {
+                Some(a) => out.push(a),
+                // 仅 v6 解析 = 对 0.0.0.0 v4 punch socket 不可达：记弃因
+                None => eprintln!("stun entry dropped (no ipv4 resolved): {s}"),
+            },
+            // 单项解析失败不致命：记弃因（stderr 可观测面，live 冒烟 --nocapture 可见）
+            Err(e) => eprintln!("stun entry dropped (resolve failed): {s}: {e}"),
+        }
+    }
+    out
 }
 
 /// lan 项 IP 发现：独立 throwaway socket UDP connect 只做路由选路（不出数据包），
@@ -1035,5 +1047,19 @@ mod tests {
         // 零副作用面：pending 表零扰动（rx 随参弃置——非严格会话不消费候选帧，
         // 后续帧经 send-err 兜底回 pending 不丢路由）
         assert!(drain_pending("sess-relay").is_empty());
+    }
+
+    /// ⑮ STUN 表解析两形态（终审 Fix 回归）：IP 字面直认 + 域名条目经系统解析器
+    /// 取首个 v4（relayoffer AssembleURLs 域名形态——IP 字面 parse 整表静默弃根因）。
+    #[tokio::test]
+    async fn parse_stun_addrs_resolves_literal_and_hostname() {
+        let want = SocketAddr::from(([127, 0, 0, 1], 3478));
+        let entries = &["127.0.0.1:3478".to_string(), "localhost:3478".to_string()];
+        let addrs = parse_stun_addrs(entries).await;
+        assert_eq!(
+            addrs,
+            vec![want, want],
+            "字面与域名两形态都必须解析出 127.0.0.1:3478（localhost 走真系统解析）"
+        );
     }
 }

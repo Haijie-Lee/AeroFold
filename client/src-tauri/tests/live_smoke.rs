@@ -815,12 +815,9 @@ async fn strict_direct_live() {
         })
         .await
         .expect("guest handshake guard");
-        let mut q = accept_or_open(conn, true).await.expect("guest stream 0");
-        // ⑦-g5 字节回显服务面：读 host 探针原样写回（双向数据面证据）
-        let mut probe = [0u8; PROBE.len()];
-        q.read_exact(&mut probe).await.expect("guest read probe");
-        q.write_all(&probe).await.expect("guest echo write");
-        q.flush().await.expect("guest echo flush");
+        let q = accept_or_open(conn, true).await.expect("guest stream 0");
+        // ⑦-g5 回显臂已移主流程独立后台任务（见 ⑧ 后 spawn）：留本任务内 read_exact
+        // 会与主流程「await guest_task 后才写探针」互等 = GUARD 超时假红
         (q, guest_relay)
     });
 
@@ -838,13 +835,26 @@ async fn strict_direct_live() {
         ),
     };
     eprintln!("[live-strict] ⑧ host Decision::Direct 确立");
-    let (qconn_guest, mut guest_relay) = tokio::time::timeout(GUARD, guest_task)
+    let (mut qconn_guest, mut guest_relay) = tokio::time::timeout(GUARD, guest_task)
         .await
         .expect("guest task guard")
         .expect("guest task join");
     eprintln!("[live-strict] ⑧ guest QUIC 确立");
-    // guest QuicConn 数据面已在 ⑦-g5 回显臂消费；此绑定只保所有权至测试收尾
-    let _qconn_guest = qconn_guest;
+    // ⑦-g5 字节回显服务面（独立后台任务）：读 host 探针原样写回（双向数据面证据）。
+    //    编排对齐 strict_direct_loop.rs rx_task 判例——回显读必须与主流程探针写并发，
+    //    串行编排 = guest read_exact 等 host 写、host 写等 guest_task 归还，互等死锁
+    let echo_task = tokio::spawn(async move {
+        let mut probe = [0u8; PROBE.len()];
+        qconn_guest
+            .read_exact(&mut probe)
+            .await
+            .expect("guest read probe");
+        qconn_guest
+            .write_all(&probe)
+            .await
+            .expect("guest echo write");
+        qconn_guest.flush().await.expect("guest echo flush");
+    });
 
     // ⑨ relay 关闭证：host 腿在 decide_connect Ok 前 drop → guest 腿读侧终结。
     //    真 relay 的 host Drop = WS 硬断（非 memory pair 的干净 EOF 形态）：Ok(0)/
@@ -857,7 +867,7 @@ async fn strict_direct_live() {
         Err(_) => panic!("⑨ guest relay leg 读挂起——中继未关闭"),
     }
 
-    // ⑩ QuicConn 双向字节回显：host 写探针 → guest ⑦-g5 原样写回 → host 读回对账
+    // ⑩ QuicConn 双向字节回显：host 写探针 → guest 回显任务原样写回 → host 读回对账
     //    （不跑 run_send 全环——T4 回环已证全环，live 只证真网 punch 面）
     qconn_host.write_all(PROBE).await.expect("host write probe");
     qconn_host.flush().await.expect("host flush probe");
@@ -867,6 +877,11 @@ async fn strict_direct_live() {
         .expect("host echo guard")
         .expect("host echo read");
     assert_eq!(&echoed, PROBE, "⑩ QuicConn 字节回显不匹配");
+    // 回显任务收束 join：guest 侧 expect 失败不得假绿（探针回读证数据面正向，join 证回显臂自身）
+    tokio::time::timeout(GUARD, echo_task)
+        .await
+        .expect("echo task guard")
+        .expect("guest echo task join");
     eprintln!(
         "[live-strict] ⑩ QuicConn 双向字节回显 OK ({}B)",
         PROBE.len()
