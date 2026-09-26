@@ -152,7 +152,7 @@ export async function getSession(sessionId: string): Promise<SessionResp> {
   return (await res.json()) as SessionResp;
 }
 
-/* ---- C-J 两封装（relay-offer/relay-usage；accept/reject 封装属 T8b 不在此批） ----
+/* ---- C-J 四封装（relay-offer/relay-usage/accept/reject） ----
    复用 apiFetch 既有 401 自愈路径；响应字段以服务端实文为准：
    relay-offer = relayoffer/service.go OfferPayload json tag（与 connect.session_offer
    载荷同形，类型复用 store.ts 单源防漂移）；relay-usage = relayusage.go relayUsageResponse。 */
@@ -174,6 +174,25 @@ export async function getRelayUsage(sessionId: string): Promise<RelayUsageResp> 
   const res = await apiFetch(`/api/v1/sessions/${sessionId}/relay-usage`);
   if (!res.ok) throw new Error(`relay-usage failed: HTTP ${res.status}`);
   return (await res.json()) as RelayUsageResp;
+}
+
+/* accept/reject（T8b 落）：URL {id} = 完整 session_id（connect.session_offer 载荷
+   session_id 字段；sid 是 %.8s 短票号仅归因用）。accept body=无——server
+   sessions.go acceptSessionHandler 实文不解码请求体（flow.mjs 真模式同款）；
+   reject body={"reason"} 契约 §3.6 :130（reason 非空 ≤256，服务端 400 兜底）。 */
+
+export async function acceptSession(sessionId: string): Promise<void> {
+  const res = await apiFetch(`/api/v1/sessions/${sessionId}/accept`, { method: "POST" });
+  if (!res.ok) throw new Error(`session accept failed: HTTP ${res.status}`);
+}
+
+export async function rejectSession(sessionId: string, reason: string): Promise<void> {
+  const res = await apiFetch(`/api/v1/sessions/${sessionId}/reject`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+  if (!res.ok) throw new Error(`session reject failed: HTTP ${res.status}`);
 }
 
 /* /__mock 控制面（MOCK-ONLY，免鉴权） */

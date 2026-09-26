@@ -1,13 +1,17 @@
 import { useState } from "react";
 import Button from "./Button";
+import { ensureDevice } from "../../lib/api/rest";
 
 /* 首次引导层：hifi.html:1260-1304 1:1 重建（文案逐字）。偏离登记：
    1. <span class="fr">C3</span> 按 FR 溯源 chips 既有排除裁定省略（learnings 方法论 §一）；
-   2. 「下一步：连接服务器 →」在 hifi 为无 handler 死按钮；此处接 onPick(picked) 切角色
-      = 登记微小偏离，U-M2-08 集成时替换为真实连接流程（checklist §3 已记账）；
+   2. 「下一步：连接服务器 →」在 hifi 为无 handler 死按钮；U-M2-08/T8b 起接真实连接
+      流程（步骤 2 面板：地址输入 → GET /api/v1/health 探测 → ensureDevice 设备注册
+      → 成功 onPick 进下一步）；步骤 3「命名本机」仍仅指示器无面板（checklist §6-8 移交面）；
    3. 显隐 = React 条件渲染（hifi 为常驻 DOM + .on 类切换），CSS 移植保持逐字；
    4. role="dialog"/"radiogroup"/"radio" 与 Enter/Space 键盘选中为 React 侧新增语义
-      （hifi 无对应件，同 .af-side-info 先例）。 */
+      （hifi 无对应件，同 .af-side-info 先例）。
+   台账（T8b）：服务器地址持久化 = dev 会话内存（组件 useState——组件现状无持久化
+   机制，brief 授权内存形态）；地址校验取简 = 非空 + http(s) URL 可解析。 */
 
 interface OnboardingProps {
   open: boolean;
@@ -18,6 +22,42 @@ interface OnboardingProps {
 export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
   /* hifi 默认发送端卡 picked */
   const [picked, setPicked] = useState<"sender" | "receiver">("sender");
+  /* T8b 两步流：1=选角色（hifi 原面板）→ 2=连接服务器（真流程面板）；步骤 3 无面板 */
+  const [step, setStep] = useState<1 | 2>(1);
+  // dev 默认 = vite proxy 后的 client-mock（checklist §2-1）
+  const [addr, setAddr] = useState("http://127.0.0.1:8091");
+  const [addrErr, setAddrErr] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+
+  /* 连接真流程：探测 → 设备注册 → onPick。探测失败 = 输入框错误提示态，
+     不自动重试、不阻断再编辑（改地址即清错误态）。 */
+  const connect = async () => {
+    let base: URL;
+    try {
+      base = new URL(addr.trim());
+      if (base.protocol !== "http:" && base.protocol !== "https:") {
+        throw new Error("protocol");
+      }
+    } catch {
+      setAddrErr("地址须为形如 http://host:port 的 URL");
+      return;
+    }
+    setConnecting(true);
+    setAddrErr(null);
+    try {
+      // 探测走契约 §3.1 免鉴权 GET /api/v1/health；根路径 /healthz 是容器探针、
+      // 不经 /api 代理也不在契约，禁用（闸口 FINDING 1 实证）
+      const res = await fetch(new URL("/api/v1/health", base.origin).toString());
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await ensureDevice(); // 既有设备注册封装（rest.ts：注册一次档存 localStorage + 401 自愈同源）
+      onPick(picked); // 成功进下一步 = 按所选角色关闭引导层进入主界面
+    } catch (e) {
+      setAddrErr(e instanceof Error ? `连接失败：${e.message}` : "连接失败");
+    } finally {
+      setConnecting(false);
+    }
+  };
+
   if (!open) return null;
   return (
     <div
@@ -32,10 +72,10 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
           <div className="af-ob-h1">AeroFold</div>
           <div className="af-ob-h2">角色决定本机运行哪一套功能面板，之后可在设置中更改</div>
           <div className="af-ob-steps">
-            <span className="af-ob-s af-ob-s-cur">
+            <span className={`af-ob-s ${step === 1 ? "af-ob-s-cur" : ""}`}>
               <b>1</b>选择角色
             </span>
-            <span className="af-ob-s">
+            <span className={`af-ob-s ${step === 2 ? "af-ob-s-cur" : ""}`}>
               <b>2</b>连接服务器
             </span>
             <span className="af-ob-s">
@@ -44,80 +84,134 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
           </div>
         </div>
         <div className="af-ob-body">
-          <div className="af-role-cards" role="radiogroup" aria-label="本机角色">
-            <div
-              className={`af-role-card ${picked === "sender" ? "af-picked" : ""}`}
-              data-role="sender"
-              role="radio"
-              aria-checked={picked === "sender"}
-              tabIndex={0}
-              onClick={() => setPicked("sender")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") setPicked("sender");
-              }}
-            >
-              <div className="af-rc-t">
-                <span className="af-rc-icon">↑</span>发送端
+          {step === 1 ? (
+            <>
+              <div className="af-role-cards" role="radiogroup" aria-label="本机角色">
+                <div
+                  className={`af-role-card ${picked === "sender" ? "af-picked" : ""}`}
+                  data-role="sender"
+                  role="radio"
+                  aria-checked={picked === "sender"}
+                  tabIndex={0}
+                  onClick={() => setPicked("sender")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setPicked("sender");
+                  }}
+                >
+                  <div className="af-rc-t">
+                    <span className="af-rc-icon">↑</span>发送端
+                  </div>
+                  <div className="af-rc-d">
+                    这台电脑<b>向别人投递文件</b>：拖拽、密钥、链路体检、传输监控。
+                  </div>
+                  <div className="af-rc-list">
+                    <b>将启用</b> — 发送 · 传输 · 链路体检 · 镜像备份缓存
+                    <br />
+                    <b>不启用</b> — 密钥槽位 · 白名单 · 收件箱
+                    <br />
+                    <b>不接收</b> — 对端不会将本机视为可接收目标
+                  </div>
+                </div>
+                <div
+                  className={`af-role-card ${picked === "receiver" ? "af-picked" : ""}`}
+                  data-role="receiver"
+                  role="radio"
+                  aria-checked={picked === "receiver"}
+                  tabIndex={0}
+                  onClick={() => setPicked("receiver")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setPicked("receiver");
+                  }}
+                >
+                  <div className="af-rc-t">
+                    <span className="af-rc-icon">↓</span>接收端
+                  </div>
+                  <div className="af-rc-d">
+                    这台电脑<b>常驻待命、接收文件</b>：掌管密钥、槽位与白名单。
+                  </div>
+                  <div className="af-rc-list">
+                    <b>将启用</b> — 待命 · 收件箱 · 存放路径
+                    <br />
+                    <b>不启用</b> — 拖拽发送 · 链路体检
+                    <br />
+                    {/* FR chip C3 按排除裁定省略（见头注 1） */}
+                    <b>须常驻</b> — 后台 Agent + 托盘
+                  </div>
+                </div>
               </div>
-              <div className="af-rc-d">
-                这台电脑<b>向别人投递文件</b>：拖拽、密钥、链路体检、传输监控。
+              <div
+                className="af-annot"
+                style={{
+                  borderTop: "none",
+                  paddingTop: "12px",
+                  marginTop: "12px",
+                  textAlign: "center",
+                }}
+              >
+                角色只裁剪导航，不改变核心（两角色共用同一传输引擎）；既要发又要收 →
+                选「接收端」后在设置开启「允许发送」。
               </div>
-              <div className="af-rc-list">
-                <b>将启用</b> — 发送 · 传输 · 链路体检 · 镜像备份缓存
-                <br />
-                <b>不启用</b> — 密钥槽位 · 白名单 · 收件箱
-                <br />
-                <b>不接收</b> — 对端不会将本机视为可接收目标
+            </>
+          ) : (
+            <div>
+              <div className="af-annot" style={{ borderTop: "none", paddingTop: 0 }}>
+                输入 AeroFold 服务器地址完成连接（探测 /api/v1/health 并注册本机设备）；
+                dev 默认指向 vite proxy 后的本地服务。
               </div>
+              <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
+                <input
+                  className="af-input"
+                  style={{ flex: 1 }}
+                  value={addr}
+                  onChange={(e) => {
+                    setAddr(e.target.value);
+                    setAddrErr(null); // 再编辑即清错误态，不阻断
+                  }}
+                  placeholder="http://127.0.0.1:8091"
+                  aria-label="服务器地址"
+                  aria-invalid={addrErr !== null}
+                />
+              </div>
+              {addrErr !== null && (
+                <div
+                  role="alert"
+                  style={{
+                    color: "var(--color-state-danger)",
+                    fontSize: "var(--fs-13)",
+                    marginTop: "10px",
+                  }}
+                >
+                  {addrErr}
+                </div>
+              )}
             </div>
-            <div
-              className={`af-role-card ${picked === "receiver" ? "af-picked" : ""}`}
-              data-role="receiver"
-              role="radio"
-              aria-checked={picked === "receiver"}
-              tabIndex={0}
-              onClick={() => setPicked("receiver")}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") setPicked("receiver");
-              }}
-            >
-              <div className="af-rc-t">
-                <span className="af-rc-icon">↓</span>接收端
-              </div>
-              <div className="af-rc-d">
-                这台电脑<b>常驻待命、接收文件</b>：掌管密钥、槽位与白名单。
-              </div>
-              <div className="af-rc-list">
-                <b>将启用</b> — 待命 · 收件箱 · 存放路径
-                <br />
-                <b>不启用</b> — 拖拽发送 · 链路体检
-                <br />
-                {/* FR chip C3 按排除裁定省略（见头注 1） */}
-                <b>须常驻</b> — 后台 Agent + 托盘
-              </div>
-            </div>
-          </div>
-          <div
-            className="af-annot"
-            style={{
-              borderTop: "none",
-              paddingTop: "12px",
-              marginTop: "12px",
-              textAlign: "center",
-            }}
-          >
-            角色只裁剪导航，不改变核心（两角色共用同一传输引擎）；既要发又要收 →
-            选「接收端」后在设置开启「允许发送」。
-          </div>
+          )}
         </div>
         <div className="af-ob-foot">
           <Button variant="ghost" onClick={onClose}>
             稍后再说（以发送端临时进入）
           </Button>
           <div style={{ marginLeft: "auto", display: "flex", gap: "12px" }}>
-            <Button variant="primary" onClick={() => onPick(picked)}>
-              下一步：连接服务器 →
-            </Button>
+            {step === 2 && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setStep(1);
+                  setAddrErr(null);
+                }}
+              >
+                返回
+              </Button>
+            )}
+            {step === 1 ? (
+              <Button variant="primary" onClick={() => setStep(2)}>
+                下一步：连接服务器 →
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={() => void connect()} disabled={connecting}>
+                {connecting ? "连接中…" : "连接"}
+              </Button>
+            )}
           </div>
         </div>
       </div>
