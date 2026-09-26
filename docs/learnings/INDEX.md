@@ -21,3 +21,4 @@
 | 2026-09-25 | [2026-09-25-integration-evidence-traps.md](2026-09-25-integration-evidence-traps.md) | 浏览器/WebView 连 Go websocket 服务时；内存态 mock 重启后的客户端身份处理；给 WebView 交互录证（OS 合成输入失效）；编排者后台服务与执行者验证的进程生命周期交叉时 |
 | 2026-09-25 | [2026-09-25-ui-fidelity-gap-methodology.md](2026-09-25-ui-fidelity-gap-methodology.md) | 按视觉稿做保真还原实现前；设计 token 交接审计时；Tailwind preflight 接手写 CSS 设计稿（控件行高渗漏）；评审「像但不舒服」的 UI 时；窄视口响应式验收与表格卡片溢出兜底（溢出三层链、@media 全局块对拍） |
 | 2026-09-26 | [2026-09-26-u-m2-08-coding-forge-plan-text-defects.md](2026-09-26-u-m2-08-coding-forge-plan-text-defects.md) | 写含拓扑等同括注（「A 即 B」）或计数判据的 plan 前；逐字锁 API 形态前；验收 judge 断言 relay 上报字节数前；同步 trait 桥接 async 加超时预算时（block_in_place 语义）；判据写「diff main 应为空」前 |
+| 2026-09-26 | [2026-09-26-u-c-01-verify-surface-and-fingerprint-traps.md](2026-09-26-u-c-01-verify-surface-and-fingerprint-traps.md) | 写/评审共享库 CI 集成测试（包级并行/守护协程泄漏/time.Now() 基座）时；「TLS 挂死」归因（openssl vs rustls 指纹差分）时；壳/核可测性切分的覆盖分工设计（胶水层无人区）时；git push 报 TLS 错后决定重试前 |

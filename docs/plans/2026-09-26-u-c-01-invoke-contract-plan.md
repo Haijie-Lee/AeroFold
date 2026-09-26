@@ -282,3 +282,5 @@
 | 2026-09-26 | T9 | format:check 红则全局 format | 仅 format 本任务两新文件——红面含 ws.ts/AwaitingConsentDialog.tsx 两**既有**不达标文件，全局 format 会卷入任务外 diff；既有面登记待办（U-C-02 或残余批） | coder T9 报告 |
 | 2026-09-26 | T9/T10 | 步骤 5 tauri dev 手动冒烟 | 不跑（编排者 Ruling）：WebView2 对 OS 合成输入全失效（learnings 2026-09-25 §3），自动化交互证据价值低；真链判据由 live_smoke 内核层承担；R-8 事件权限 fallback 移交 U-C-03 联调 | learnings 实证；禁伪造通过原则 |
 | 2026-09-26 | T10 | 真链冒烟判据（60s 在线+404 语义） | **BLOCKED-ENV**：rustls 客户端被本网络行为级过滤（同形两连败 0.33s/0.16s 连接层断，同时刻 openssl=200）——KI-018 机制收窄为 ClientHello 指纹键控，登记 KI-018b；判据移交 U-C-03/U-R-04 换网档执行 | live_smoke 两跑实录；openssl 对照；caddy 零痕迹 |
+| 2026-09-26 | T9 | Onboarding 探测先行于 isTauri() 分流（plan 未覆盖该既有探测面） | 阶段 5 独立审查 P1：壳内 webview 跨源+服务端零 CORS 头→探测必挂→invoke 链 UI 不可达；修复=保序翻转（isTauri() 提为 try 首语句，探测沉浏览器分支，壳内可达性=registerDevice 内核自检） | 审查报告；commit 0dd1f1f |
+| 2026-09-26 | T7/T8 | status→code 兜底表二处重复（违 C-4 集中一处） | 阶段 5 独立审查 P3：commands::to_cmd_error 提 pub(crate) 单源（信封解包一并收拢），presence.rs 内联表整删 | 审查报告；commit 0dd1f1f |
