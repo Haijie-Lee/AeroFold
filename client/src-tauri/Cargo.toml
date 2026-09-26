@@ -33,5 +33,7 @@ sha2 = "0.10"
 # crates 侧 workspace=true 继承由根 workspace 解析（T0 cargo check 实证）
 aerofold-transport = { path = "../../crates/aerofold-transport" }
 aerofold-transport-relay = { path = "../../crates/aerofold-transport-relay" }
+# U-C-04 T0（plan §5-T0）：strict 直连策略层 FPX codec/QUIC 确立面；path 依赖禁写版本字段（同上判例）
+aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }
 aerofold-send = { path = "../../crates/aerofold-send" }
 aerofold-wire = { path = "../../crates/aerofold-wire" }

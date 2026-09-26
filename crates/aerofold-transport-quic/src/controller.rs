@@ -158,7 +158,8 @@ impl Windows {
 }
 
 /// FPX 编码：magic "AFFP1"(5B) + u16BE payload_len(=32) + fp(32B)，恰 39B。
-pub(crate) fn fpx_encode(fp: &[u8; 32]) -> [u8; FPX_FRAME_LEN] {
+/// U-C-04 壳层 FPX 复用面（plan §9-0 F1：壳内禁重写 codec，唯一源在此）。
+pub fn fpx_encode(fp: &[u8; 32]) -> [u8; FPX_FRAME_LEN] {
     let mut out = [0u8; FPX_FRAME_LEN];
     out[..5].copy_from_slice(&FPX_MAGIC);
     out[5..7].copy_from_slice(&FPX_PAYLOAD_LEN.to_be_bytes());
@@ -167,7 +168,8 @@ pub(crate) fn fpx_encode(fp: &[u8; 32]) -> [u8; FPX_FRAME_LEN] {
 }
 
 /// FPX 解码：长度/魔数/payload_len 任一不符 → Err（调用方视同超时——litmus P16）。
-pub(crate) fn fpx_decode(buf: &[u8]) -> Result<[u8; 32], ()> {
+/// U-C-04 壳层 FPX 复用面（plan §9-0 F1：壳内禁重写 codec，唯一源在此）。
+pub fn fpx_decode(buf: &[u8]) -> Result<[u8; 32], ()> {
     if buf.len() != FPX_FRAME_LEN || buf[..5] != FPX_MAGIC {
         return Err(());
     }
