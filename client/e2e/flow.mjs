@@ -11,6 +11,13 @@ const BASE = process.env.FLOW_BASE || "http://127.0.0.1:8091";
 const WS_URL = BASE.replace(/^http/, "ws") + "/api/v1/ws";
 const KEY = "AF7K-2M9Q";
 
+/* 真服务端鉴权形态锚（T9 判据 7 分诊；前缀字面值出处 server/internal/auth/nonce.go:26）：
+   验签原文 = 前缀 + nonce 字符串 UTF-8 原文（httpapi/ws.go:186 ed25519.Verify 同款），
+   nonce 单次使用（WS 首帧 Consume）→ 每条鉴权链独立 challenge
+   （u04-chain.sh S0「REST 用 + WS 用各走独立 challenge」先例）。 */
+const REAL_MODE = process.env.FLOW_MOCK === "0";
+const AUTH_NONCE_PREFIX = "aerofold:device-auth:";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function jfetch(path, { method = "GET", body, headers = {} } = {}) {
@@ -30,6 +37,24 @@ async function jfetch(path, { method = "GET", body, headers = {} } = {}) {
   return json;
 }
 
+/* 真模式换票三步（challenge → sign → auth/token）：真 register 响应仅
+   {device_id, server_nonce} 无 token（devices.go:44-47 实文），Bearer 面须自行换票；
+   token 请求三字段与 WS 首帧同形（ws.go:68 注释逐字），响应字段名 device_token
+   （devices.go:64-69 实文）。 */
+async function realAuthToken(deviceId, privateKey) {
+  const ch = await jfetch("/api/v1/devices/auth/challenge", {
+    method: "POST",
+    body: { device_id: deviceId },
+  });
+  // 签名字节 = 前缀 + nonce 字符串 UTF-8 原文（tokenHandler 与 ws.go:186 同口径），base64 std
+  const sig = crypto.sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey).toString("base64");
+  const tok = await jfetch("/api/v1/devices/auth/token", {
+    method: "POST",
+    body: { device_id: deviceId, nonce: ch.nonce, signature: sig },
+  });
+  return tok.device_token;
+}
+
 async function registerDevice() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const jwk = publicKey.export({ format: "jwk" });
@@ -39,10 +64,15 @@ async function registerDevice() {
     method: "POST",
     body: { public_key: pubB64, platform: "windows", name: "AeroFold-UI" },
   });
+  // mock 直带 token（client-mock devices.go 超集下发）零回归；真模式 register 无
+  // token → 换票补齐，真模式不读 server_nonce（register 发的 nonce 弃用，各鉴权链
+  // 独立 challenge，单次使用语义不依赖它）
+  if (REAL_MODE) reg.token = await realAuthToken(reg.device_id, privateKey);
   return { reg, privateKey };
 }
 
-/* WS 首帧验签的 node 侧先验（R1）：签名字节 = server_nonce 字符串原文 UTF-8 字节，
+/* WS 首帧验签的 node 侧先验（R1，仅 mock 链——真模式走 openWS 双模分支）：
+   签名字节 = server_nonce 字符串原文 UTF-8 字节，
    对齐 client-mock/internal/api/ws.go wsAuth：ed25519.Verify(pub, []byte(dev.Nonce), sig)。 */
 function wsAuth(reg, privateKey) {
   return new Promise((resolve, reject) => {
@@ -102,8 +132,28 @@ async function openWS(reg, privateKey) {
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("ws auth 超时(5s)")), 5000);
     ws.onopen = () => {
-      const sig = crypto.sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey).toString("base64");
-      ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }));
+      // 双模分支（T9 判据 7；mock 形态零回归）：真模式 nonce 须独立 challenge 取得
+      // （单次使用，register 发的 nonce 已弃用），payload 字段名 nonce+signature 对齐
+      // wsAuthFrame（httpapi/ws.go:70-75 实文）；mock 沿用 reg.server_nonce + sig
+      // 字段（client-mock/internal/api/ws.go 形态不动）
+      const sendAuth = async () => {
+        if (REAL_MODE) {
+          const ch = await jfetch("/api/v1/devices/auth/challenge", {
+            method: "POST",
+            body: { device_id: reg.device_id },
+          });
+          const sig = crypto.sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey).toString("base64");
+          ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, nonce: ch.nonce, signature: sig } }));
+        } else {
+          const sig = crypto.sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey).toString("base64");
+          ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }));
+        }
+      };
+      sendAuth().catch((e) => {
+        // challenge 失败（401/429/网络）等同鉴权失败：清窗即拒，不留 5s 空转
+        clearTimeout(timer);
+        reject(e);
+      });
     };
     ws.onmessage = (m) => {
       const ev = JSON.parse(String(m.data));
