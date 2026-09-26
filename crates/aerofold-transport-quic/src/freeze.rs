@@ -94,4 +94,29 @@ mod tests {
         bad_kind[0] = 0x03;
         assert_eq!(decode_frame(&bad_kind), Err(Malformed));
     }
+
+    /// T6 具名测试（②对称用例·表驱动）：KI-019 对称冻结后两侧判定同走 counts_match——
+    /// host 向（FREEZE last_seq vs ACK echo / guest_seq vs host drain）与 guest 向
+    /// （FREEZE count vs guest drain / guest_seq vs host echo）四形态 + 零计数边界。
+    #[test]
+    fn counts_match_symmetric_roles() {
+        let cases = [
+            ("host_freeze_echo_ok", 131072, 131072, true),
+            ("host_freeze_echo_mismatch", 131072, 131071, false),
+            ("guest_drain_ok", 4096, 4096, true),
+            ("guest_drain_mismatch", 4096, 4097, false),
+            ("host_symmetric_drain_ok", 8192, 8192, true),
+            ("host_symmetric_drain_mismatch", 8192, 8191, false),
+            ("guest_seq_echo_ok", 2048, 2048, true),
+            ("guest_seq_echo_mismatch", 2048, 4096, false),
+            ("zero_count_symmetric", 0, 0, true),
+        ];
+        for (name, freeze_count, observed, expect) in cases {
+            assert_eq!(
+                counts_match(freeze_count, observed),
+                expect,
+                "case {name}: counts_match({freeze_count}, {observed}) must be {expect}"
+            );
+        }
+    }
 }

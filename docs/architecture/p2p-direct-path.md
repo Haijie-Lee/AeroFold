@@ -47,7 +47,7 @@ magic `"AFFP1"`(5B) + u16BE payload_len(=32) + fp(32B)。走既有 Noise-E2E 中
 
 ### FREEZE（9B）
 
-1B type（FREEZE=0x01 / FREEZE_ACK=0x02）+ u64BE count（count=stream 0 应用字节自计数）。走 QUIC 控制流 stream 1；host 恒为发起方、guest 只 ACK（无发起竞态）；guest 收 FREEZE 后若自计 bytes_in < count 先等 stream 0 读齐至 count 再比对（跨流无顺序保证，读齐总窗受 FREEZE_ACK_TIMEOUT 约束）。
+1B type（FREEZE=0x01 / FREEZE_ACK=0x02）+ u64BE count（count=stream 0 应用字节自计数）。走 QUIC 控制流 stream 1；host 恒为发起方、guest 只 ACK（无发起竞态）；guest 收 FREEZE 后若自计 bytes_in < count 先等 stream 0 读齐至 count 再比对（跨流无顺序保证，读齐总窗受 FREEZE_ACK_TIMEOUT 约束）。[MODIFIED 2026-09-26 U-M2-08] 对称冻结（KI-019）：guest drain 完成后同样冻结自写并连发 FREEZE_ACK(echo)+FREEZE(guest_seq)——双向语义复用、帧格式不变（零新帧型）；host 对称 drain-to-count（bytes_in 追平 guest_seq）后回 FREEZE_ACK(echo=guest_seq)，双方换路点字节序连续、中继缓冲零滞留。
 
 ## 信任模型
 
