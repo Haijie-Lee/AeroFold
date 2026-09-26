@@ -6,4 +6,5 @@ pub mod controller;
 pub mod freeze;
 pub mod identity;
 pub mod punch;
+pub mod score;
 pub mod testutil;

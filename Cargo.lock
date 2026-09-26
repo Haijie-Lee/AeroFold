@@ -13,6 +13,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aerofold-report"
+version = "0.1.0"
+dependencies = [
+ "aerofold-transport-relay",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "aerofold-transport"
 version = "0.1.0"
 dependencies = [

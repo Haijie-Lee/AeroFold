@@ -17,3 +17,7 @@
 | 2026-09-25 | [2026-09-25-u-m2-05-quic-punch-lessons.md](2026-09-25-u-m2-05-quic-punch-lessons.md) | 用 quinn 0.11 做 accept_bi/open_bi 流交换时；设计 UDP 竞速/请求-应答协议（确认方退出时序）时；cargo 报 SSL connect error 而 curl 正常时（火绒杀 shim） |
 2026-09-25 | 2026-09-25-u-m2-06-ci-evidence-and-plan-sql-template.md | 本地无集成环境的单元跑 CI 取证前（SQL 模板/假绿锚/lint 门禁/skip 证据链四陷阱——真库 smoke 早跑纪律）
 2026-09-25 | 2026-09-25-u-m2-07-acceptance-unit-env-gaps.md | 验收型单元开工前（部署态拓扑+工具面能力矩阵实证/判分器反漏判/子代理平台故障接管纪律）
+| 2026-09-25 | [2026-09-25-ui-slice-frontend-stack-pitfalls.md](2026-09-25-ui-slice-frontend-stack-pitfalls.md) | 写 client/ 前端脚手架或钉 TS/ESLint/Vite 版本时；Tailwind v4 给自定义类配状态变体时；ZCode/campaign 编排会话中途重启暂停与恢复时；批量脚本结构编辑 client/ 源文件前（CRLF/缩进不整齐/insert 索引三雷）；CSS 注释引用 token 字面量时（`*/` 提前闭合致规则静默失效）；负断言扫禁串残留时（注释自伤） |
+| 2026-09-25 | [2026-09-25-integration-evidence-traps.md](2026-09-25-integration-evidence-traps.md) | 浏览器/WebView 连 Go websocket 服务时；内存态 mock 重启后的客户端身份处理；给 WebView 交互录证（OS 合成输入失效）；编排者后台服务与执行者验证的进程生命周期交叉时 |
+| 2026-09-25 | [2026-09-25-ui-fidelity-gap-methodology.md](2026-09-25-ui-fidelity-gap-methodology.md) | 按视觉稿做保真还原实现前；设计 token 交接审计时；Tailwind preflight 接手写 CSS 设计稿（控件行高渗漏）；评审「像但不舒服」的 UI 时；窄视口响应式验收与表格卡片溢出兜底（溢出三层链、@media 全局块对拍） |
+| 2026-09-26 | [2026-09-26-u-m2-08-coding-forge-plan-text-defects.md](2026-09-26-u-m2-08-coding-forge-plan-text-defects.md) | 写含拓扑等同括注（「A 即 B」）或计数判据的 plan 前；逐字锁 API 形态前；验收 judge 断言 relay 上报字节数前；同步 trait 桥接 async 加超时预算时（block_in_place 语义）；判据写「diff main 应为空」前 |

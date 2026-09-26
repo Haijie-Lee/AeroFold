@@ -4,10 +4,11 @@
 // → B 建 temp key → A prepare/pair → B accept → A 旁听 pair.accepted 同步 →
 // 双收 connect.session_offer → GUEST_TICKET 经 GET relay-offer 兜底通道实测。
 //
-// 输出面纪律（plan §4-T5 ⑤）：stdout 恰五行 NAME=value（SESSION_ID/SID/
-// HOST_TICKET/GUEST_TICKET/TOKEN_A——`eval "$(wsprobe -scenario rendezvous)"`
-// 直接消费）；全部进度与帧 dump 走 stderr，其中 ticket/sid 截断前 8 字符
-//（G4：凭据不入实录流）。任一步失败 fatal 非零退出，stdout 无半程输出。
+// 输出面纪律（plan §4-T5 ⑤ + U-M2-08 C-G 六行）：stdout 恰六行 NAME=value
+//（SESSION_ID/SID/HOST_TICKET/GUEST_TICKET/TOKEN_A/RATE_HINT——`eval
+// "$(wsprobe -scenario rendezvous)"` 直接消费）；全部进度与帧 dump 走 stderr，
+// 其中 ticket/sid 截断前 8 字符（G4：凭据不入实录流）。任一步失败 fatal 非零
+// 退出，stdout 无半程输出。
 
 package main
 
@@ -152,17 +153,21 @@ func runRendezvous(api string, dialOpts *ws.DialOptions, total time.Duration) {
 		fatal("GET 重铸 sid 与推送不一致: %.8s vs %.8s", guestPayload.SID, guestPushed.SID)
 	}
 
-	// 五行 NAME=value（顺序逐字 plan §4-T5 ⑤；SESSION_ID=会话 UUID、SID=票面
-	// HMAC sid——两者语义不同，前者供 relay-offer URL）
+	// 六行 NAME=value（前五行顺序逐字 plan §4-T5 ⑤；SESSION_ID=会话 UUID、
+	// SID=票面 HMAC sid——两者语义不同，前者供 relay-offer URL）。第六行
+	// RATE_HINT（U-M2-08 C-G 仅追加，前五行次序/格式不动——既有 judge 解析
+	// 兼容）：值取自 GET relay-offer 响应解析（与 GET 面同源 hint.go 计算
+	// 结果；默认部署 hint 关=0），非绑定建议，消费方自决
 	fmt.Printf("SESSION_ID=%s\n", sessionID)
 	fmt.Printf("SID=%s\n", guestPayload.SID)
 	fmt.Printf("HOST_TICKET=%s\n", hostPayload.Ticket)
 	fmt.Printf("GUEST_TICKET=%s\n", guestPayload.Ticket)
 	fmt.Printf("TOKEN_A=%s\n", devA.token)
+	fmt.Printf("RATE_HINT=%d\n", guestPayload.RateHint)
 	prog("rendezvous done")
 }
 
-// prog rendezvous 进度出口：stderr——stdout 专属五行 NAME=value（eval 消费面
+// prog rendezvous 进度出口：stderr——stdout 专属六行 NAME=value（eval 消费面
 // 零污染）；时间戳口径与 out 一致（RFC3339Nano UTC）。
 func prog(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "[%s] %s\n", time.Now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))

@@ -87,10 +87,11 @@ type Service struct {
 	URLs URLs             // relay_urls/stun_servers 唯一来源（AssembleURLs 产出）
 	Now  func() time.Time // nil → time.Now（测试注 fake clock；调用点兜底，stunobs RateLimiter 同判例）
 	// Hint rate_hint 策略可选项（U-M2-06 T3）：nil → 恒 0（Payload 字面 0 不变，
-	// 既有测试零回归）。非 nil 由装配点 buildRelayOffer 注入 RateHint 闭包；唯一
-	// 调用点=handler GET relay-offer 矩阵②（Payload 后、响应前，入参=EvaluatePair
-	// 透传余量——Payload 本体不知配额，mint 纯 mint，歧义最小化）。WS 推送面不
-	// 消费（推送载荷恒 0，R1-F12 盲区挂 U-M2-08）。
+	// 既有测试零回归）。非 nil 由装配点 buildRelayOffer 注入 RateHint 闭包；消费点
+	// = handler GET relay-offer 矩阵②（Payload 后、响应前）与 accept 推送面
+	// pushSessionOffers（U-M2-08 T7 起同源消费——入参=EvaluatePair 透传余量，两
+	// 面同短路；推送面只填充不执法，D-15）——Payload 本体不知配额，mint 纯 mint，
+	// 歧义最小化。
 	Hint func(pairLeft int64, unlimited bool) int
 }
 

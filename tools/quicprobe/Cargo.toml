@@ -29,3 +29,6 @@ anyhow = "1"
 aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }
 # TransportConn trait 面（plan §复用：零改动消费——selftest manual 端签名需具名 dyn TransportConn）
 aerofold-transport = { path = "../../crates/aerofold-transport" }
+# U-M2-08 T6（plan C-F ①）：relay-candidates 模式消费 C-C get_candidates（形态照 T3 步 1）；
+# 内部 crate path 依赖，workspace=true 继承在各自 crate 内解析，此处无需复刻钉版行
+aerofold-report = { path = "../../crates/aerofold-report" }

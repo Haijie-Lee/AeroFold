@@ -254,7 +254,7 @@ client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触
 - **角色裁剪（最小授权）**：minter 产出物 = 票对，投递载荷只含本角色 role/ticket。
 - **RoleMapping 冻结（单点常量 `relayoffer.RoleMapping`）**：`{"sender":"host","receiver":"guest"}`。
 - `relay_urls`/`stun_servers` **唯一来源 = `AEROFOLD_PUBLIC_ORIGIN`**（构造期注入；未配置 → 两数组为空，客户端回退已知配置；无 Host 头兜底，见 C.10 注记）。`rate_hint` 契约四钉（U-M2-06）：**单位 Mbps**（十进制兆比特每秒）；**0=无建议**（客户端自决，忽略合法）；**非绑定**（服务端策略建议，非准入/限速依据）；**与 `/m2relay/pair` `hint_mbps` 同域 [1,1000]**。默认关/unlimited → 恒 0；金样 note 同步 = `wire/vectors/session_offer.json`。
-- **覆盖面注记（U-M2-06 残余口径，诚实登记）**：配额闸与 rate_hint 策略执行点 = server REST `GET /api/v1/sessions/{id}/relay-offer`（429 `QUOTA_EXCEEDED`）与 relay-usage 上报/查询端点（contract-v1 §3.6）；**WS 自动推送面（`connect.session_offer`）的配额闸与 rate_hint 策略填充为双盲区，挂 U-M2-08**（闸面设计随客户端 relay-usage 上报闭环一并裁定——单侧闸=半覆盖语义）。
+- **覆盖面注记（U-M2-06 残余口径；2026-09-26 U-M2-08 T7 收口）**：配额闸与 rate_hint 策略执行点 = server REST `GET /api/v1/sessions/{id}/relay-offer`（429 `QUOTA_EXCEEDED`）与 relay-usage 上报/查询端点（contract-v1 §3.6）；**WS 自动推送面（`connect.session_offer`）的 rate_hint 已填充（与 GET 面同源同短路）；配额不前置执法——执法点维持三处（pair accept / relay-offer GET / relay-usage 记账），D-15 裁定**（详见 relay-limits.md）。
 
 > [MODIFIED 2026-09-25] U-M2-06（rate_hint 填充与配额闸契约化；唯一真源 = docs/plans/2026-09-25-u-m2-06-limits-metering-plan.md 契约矩阵）：上行 `rate_hint` 四钉措辞取代旧「恒 0（U-M2-06 填充）」占位注记；载荷八字段与金样逐字不变（`"rate_hint": 0` 默认关自洽）；架构双闸/覆盖面/env 全景 = `docs/architecture/relay-limits.md`。
 

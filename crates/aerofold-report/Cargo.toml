@@ -1,0 +1,16 @@
+[package]
+name = "aerofold-report"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "AeroFold relay-usage 控制面上报客户端：手写 HTTP/1.1 over tokio TcpStream（U-M2-08 T4，plan 矩阵 C-C）"
+
+[dependencies]
+# 依赖一律经 [workspace.dependencies] workspace = true 引用（litmus#8 钉形态）。
+# G1 红线：HTTP/1.1 手写（tokio TcpStream，http:// only）——禁引第三方 HTTP 客户端族。
+aerofold-transport-relay = { path = "../aerofold-transport-relay" }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+# 无新增：测试用 std::net::TcpListener + std::thread mini server（同步实现，与被测 async 无关）。

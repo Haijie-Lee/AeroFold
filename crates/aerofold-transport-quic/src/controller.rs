@@ -11,9 +11,13 @@
 //! （写入即缓冲不阻塞）再读对端 39B**（R3-F1：禁先读后写——双端对称先读=互等死锁）；
 //! 错魔数/半帧/超时一律视同超时 RelayOnly("fpx")，punch 不启动。
 //!
-//! 晋升序（freeze.rs 段契约）：host 停写（Frozen）→FREEZE(last_seq)→guest drain-to-count 屏障
-//! （litmus P14）+比对→ACK(echo)→host 收 ACK 计数一致→双方原子换 active；ACK 超时/计数不符/
-//! 冻结期 QUIC 死→弃晋升（QUIC 关闭，留在中继）。host 恒为发起方（R2-F-R2A-2）。
+//! 晋升序（freeze.rs 段契约 + KI-019 对称冻结）：host 停写（Frozen）→FREEZE(last_seq)→
+//! guest drain-to-count 屏障（litmus P14）+比对→ACK(echo)→guest 对称冻结（Frozen+采
+//! guest_seq）→FREEZE(guest_seq) 连发→host 对称 drain-to-count 屏障+比对→
+//! FREEZE_ACK(echo=guest_seq)→双方原子换 active。双向各有一组「冻结点采 bytes_out +
+//! drain 对端 relay 前缀至对端 count + counts_match 校验」——中继缓冲零滞留、双方向
+//! 换路点字节序连续（KI-019 closed）。ACK 超时/计数不符/冻结期 QUIC 死→弃晋升（QUIC
+//! 关闭，留在中继）。host 恒为发起方（R2-F-R2A-2）；帧格式 9B 不变（双向语义复用）。
 //!
 //! 回退：QUIC 死亡/写错→FellBack(reason)，active 换回中继句柄。**中继句柄在 QuicActive 期间
 //! 保留不路由**（R6：中继可在 QuicActive 期间判死，回退需活句柄——契约「中继 conn 关闭」的
@@ -75,6 +79,40 @@ pub enum PathEvent {
     FellBack(&'static str),
     /// 打洞能力被禁用（fpx/punch），会话保持中继直通（终态，不再重试）。
     RelayOnly(&'static str),
+}
+
+/// 决策点选中的承载路径（C-E 留痕面；与六态解耦——只关心换路去向/回落去向）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// QUIC 直连（晋升去向）。
+    Quic,
+    /// 中继（回退去向/初始承载）。
+    Relay,
+}
+
+/// 决策日志条目（C-E 留痕态）：promote/fallback 决策点处被选路径的 score 基准。
+/// throughput/rtt 采样面属阶段3（U-M2-07 三网矩阵，p2p-direct-path.md 挂起表）——
+/// 本单元决策点无采样输入，槽位与 score 记 None；口径先行钉扎，采样接入后 score
+/// 经 [`decision_score`] 落 [`crate::score::path_score`] 实时值。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecisionScore {
+    /// 决策选中的路径（Quic=晋升去向；Relay=回退去向）。
+    pub path: PathKind,
+    /// 路径吞吐采样（Mbps；None=本决策点无采样）。
+    pub throughput_mbps: Option<f64>,
+    /// 路径 rtt 采样（ms；None=本决策点无采样）。
+    pub rtt_ms: Option<f64>,
+    /// path_score(throughput, rtt, is_relay)——双采样齐备时产出。
+    pub score: Option<f64>,
+}
+
+/// 决策点 score 计算（C-E 留痕态消费点）：双采样齐备才产出——禁以缺省值虚构输入
+/// （失真分数比无分数更有害），单/双缺采样记 None。
+fn decision_score(path: PathKind, throughput_mbps: Option<f64>, rtt_ms: Option<f64>) -> Option<f64> {
+    match (throughput_mbps, rtt_ms) {
+        (Some(t), Some(r)) => Some(crate::score::path_score(t, r, path == PathKind::Relay)),
+        _ => None,
+    }
 }
 
 /// controller 启动参数（契约矩阵逐字字段集；litmus P16：无 bind 字段=生产钉死 0.0.0.0:0，
@@ -184,6 +222,9 @@ struct Shared {
     fpx_done: AtomicBool,
     /// relay_dead 事件一次性护栏（应用侧持续轮询不重复发事件）。
     relay_dead_reported: AtomicBool,
+    /// 决策日志（C-E 留痕态）：promote/fallback 决策点的 score 基准逐条留痕。
+    /// 条数有界：晋升恰一次、回退受幂等护栏约束至多一次，无需封顶。
+    decision_log: Mutex<Vec<DecisionScore>>,
 }
 
 impl Shared {
@@ -213,6 +254,7 @@ impl Shared {
             events,
             fpx_done: AtomicBool::new(fpx_done),
             relay_dead_reported: AtomicBool::new(false),
+            decision_log: Mutex::new(Vec::new()),
         }
     }
 
@@ -223,6 +265,20 @@ impl Shared {
         }
         let total = self.bytes_in.fetch_add(added, Ordering::Relaxed) + added;
         self.in_tx.send_replace(total);
+    }
+
+    /// 决策点留痕（C-E 消费态=留痕/Ruling 记台账）：实文判定点为确定性状态机切换
+    /// （握手成→冻结晋升 / QUIC 死→回退），无双路径 score 直接可比场景——切换触发
+    /// 条件不变，score 作为比较基准写入决策日志；采样面属阶段3（U-M2-07 三网矩阵），
+    /// 本单元 inputs=None。调用点均在 inner 临界区外，此处独立短临界区。
+    fn record_decision(&self, path: PathKind, throughput_mbps: Option<f64>, rtt_ms: Option<f64>) {
+        let entry = DecisionScore {
+            path,
+            throughput_mbps,
+            rtt_ms,
+            score: decision_score(path, throughput_mbps, rtt_ms),
+        };
+        self.decision_log.lock().expect("decision log poisoned").push(entry);
     }
 }
 
@@ -334,6 +390,11 @@ impl PathController {
             0
         }
     }
+
+    /// 决策日志只读快照（C-E 留痕观测面：测试/诊断消费；阶段3 采样接入后含实时 score）。
+    pub fn decision_log(&self) -> Vec<DecisionScore> {
+        self.shared.decision_log.lock().expect("decision log poisoned").clone()
+    }
 }
 
 // ---------- 后台状态机（单任务：race → 握手 → 冻结晋升 → 死亡监视） ----------
@@ -402,7 +463,7 @@ async fn run_machine(
     peer_fp: [u8; 32],
     identity: Identity,
     win: Windows,
-) {
+ ) {
     set_state(&sh, State::Racing);
     let sock = match acquire_punch_socket(&sh, role) {
         Ok(s) => s,
@@ -451,6 +512,17 @@ async fn run_machine(
 }
 
 // ---------- 冻结晋升（契约矩阵 freeze.rs 段；host 恒发起 R2-F-R2A-2） ----------
+//
+// KI-019 对称冻结（U-M2-08 T6）：晋升窗口双向对称化——
+//   host：Frozen→FREEZE(last_seq)→收 ACK(echo=last_seq)+FREEZE(guest_seq)→
+//         drain-to-count（自计 bytes_in 追平 guest_seq）→FREEZE_ACK(echo=guest_seq)→换路
+//   guest：收 FREEZE(host_seq)→drain-to-count（既有屏障）→Frozen+采 guest_seq→
+//         ACK(echo=host_seq)+FREEZE(guest_seq) 连发（双向语义复用，零新帧型）→
+//         收 host ACK(echo=guest_seq)→换路
+// 对称性：双方各在冻结点锁内采 bytes_out、各 drain 对端的 relay 前缀至对端 count、
+// 各校验对端 echo（counts_match 单源）。guest 冻结点后窗口写入被 backpressure 托住、
+// 晋升释放改道 QUIC；冻结点前写入走 relay 且计入 guest_seq，由 host drain 消化——
+// 中继缓冲零滞留（KI-019 乱序根因消除）。
 
 async fn host_promote(sh: Arc<Shared>, qconn: QuicConn, _ep: quinn::Endpoint, win: Windows) {
     // stream 1 控制流：host 发起 open_bi（guest accept_bi 对称，流索引 1）
@@ -478,7 +550,8 @@ async fn host_promote(sh: Arc<Shared>, qconn: QuicConn, _ep: quinn::Endpoint, wi
         sh.emit(PathEvent::FellBack("freeze_dead"));
         return;
     }
-    // 等 ACK（R4：死锁上界=FREEZE_ACK_TIMEOUT）
+    // 帧 1：guest ACK——echo 必须与 last_seq 一致（P18 计数比对单源）；
+    // 总窗受 FREEZE_ACK_TIMEOUT 约束（R4 死锁上界）
     let mut fbuf = [0u8; FRAME_LEN];
     match tokio::time::timeout(win.freeze_ack, cr.read_exact(&mut fbuf)).await {
         Err(_) => {
@@ -494,7 +567,6 @@ async fn host_promote(sh: Arc<Shared>, qconn: QuicConn, _ep: quinn::Endpoint, wi
         }
         Ok(Ok(())) => {}
     }
-    // echo 必须与 last_seq 一致（P18 计数比对单源）
     let ack_ok = match decode_frame(&fbuf) {
         Ok(f) => f.kind == FREEZE_ACK && counts_match(last_seq, f.count),
         Err(_) => false,
@@ -502,6 +574,61 @@ async fn host_promote(sh: Arc<Shared>, qconn: QuicConn, _ep: quinn::Endpoint, wi
     if !ack_ok {
         unfreeze_relay(&sh);
         sh.emit(PathEvent::FellBack("freeze_count"));
+        return;
+    }
+    // 帧 2：guest 对称 FREEZE(guest_seq)=guest 冻结点前经 relay 的窗口写入总量
+    let mut sbuf = [0u8; FRAME_LEN];
+    match tokio::time::timeout(win.freeze_ack, cr.read_exact(&mut sbuf)).await {
+        Err(_) => {
+            unfreeze_relay(&sh);
+            sh.emit(PathEvent::FellBack("freeze_ack"));
+            return;
+        }
+        Ok(Err(_)) => {
+            unfreeze_relay(&sh);
+            sh.emit(PathEvent::FellBack("freeze_dead"));
+            return;
+        }
+        Ok(Ok(())) => {}
+    }
+    let guest_seq = match decode_frame(&sbuf) {
+        Ok(f) if f.kind == FREEZE => f.count,
+        _ => {
+            unfreeze_relay(&sh);
+            sh.emit(PathEvent::FellBack("freeze_count"));
+            return;
+        }
+    };
+    // 对称 drain 屏障（镜像 guest 侧 litmus P14）：等自计 bytes_in 追平 guest_seq——
+    // guest 冻结点前经 relay 的写入全部被本端应用读消费，换路后中继零滞留；
+    // 总窗受 FREEZE_ACK_TIMEOUT 约束
+    let mut in_rx = sh.in_tx.subscribe();
+    let deadline = tokio::time::Instant::now() + win.freeze_ack;
+    let drained = loop {
+        let cur = *in_rx.borrow_and_update();
+        if cur >= guest_seq {
+            break cur;
+        }
+        if tokio::time::timeout_at(deadline, in_rx.changed()).await.is_err() {
+            unfreeze_relay(&sh);
+            sh.emit(PathEvent::FellBack("freeze_ack"));
+            return;
+        }
+    };
+    if !counts_match(guest_seq, drained) {
+        // 超越 count=count 域破坏（中继有序下正常不可达——防御性弃晋升）
+        unfreeze_relay(&sh);
+        sh.emit(PathEvent::FellBack("freeze_count"));
+        return;
+    }
+    // 回执 guest 对称冻结（echo 原计数）；发送后立即换路——guest 收 ACK 亦换路，
+    // 两侧原子序一致
+    if cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE_ACK, count: guest_seq }))
+        .await
+        .is_err()
+    {
+        unfreeze_relay(&sh);
+        sh.emit(PathEvent::FellBack("freeze_dead"));
         return;
     }
     // 晋升：双方原子换 active（host 侧）
@@ -559,13 +686,55 @@ async fn guest_promote(sh: Arc<Shared>, qconn: QuicConn, _ep: quinn::Endpoint, w
         sh.emit(PathEvent::FellBack("freeze_count"));
         return;
     }
-    // ACK（echo 原计数）；发送后立即换路——host 收 ACK 亦换路，两侧原子序一致
+    // 对称冻结点（KI-019）：冻结自写+采 guest_seq 同临界区——与 host 冻结点对偶。
+    // 此刻后窗口写入被 backpressure 托住（P15 对偶面）、晋升释放改道 QUIC；
+    // 此刻前写入已入 relay 且计入 guest_seq，由 host drain-to-count 消化
+    let guest_seq = {
+        let mut inner = sh.inner.lock().expect("controller inner poisoned");
+        inner.state = State::Frozen;
+        sh.bytes_out.load(Ordering::Relaxed)
+    };
+    // 自此点起一切退出路径必须 unfreeze_relay（唤醒挂起写改道 relay）
+    // ACK（echo 原计数）+FREEZE(guest_seq) 连发——FREEZE/FREEZE_ACK 双向语义复用，
+    // 零新帧型零帧长变更；host 依次读帧 1/帧 2
     if cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE_ACK, count: frame.count }))
         .await
         .is_err()
     {
-        set_state(&sh, State::RelayActive);
+        unfreeze_relay(&sh);
         sh.emit(PathEvent::FellBack("freeze_dead"));
+        return;
+    }
+    if cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE, count: guest_seq }))
+        .await
+        .is_err()
+    {
+        unfreeze_relay(&sh);
+        sh.emit(PathEvent::FellBack("freeze_dead"));
+        return;
+    }
+    // 等 host 对称 ACK（echo=guest_seq）——总窗受 FREEZE_ACK_TIMEOUT 约束
+    let mut abuf = [0u8; FRAME_LEN];
+    match tokio::time::timeout(win.freeze_ack, cr.read_exact(&mut abuf)).await {
+        Err(_) => {
+            unfreeze_relay(&sh);
+            sh.emit(PathEvent::FellBack("freeze_ack"));
+            return;
+        }
+        Ok(Err(_)) => {
+            unfreeze_relay(&sh);
+            sh.emit(PathEvent::FellBack("freeze_dead"));
+            return;
+        }
+        Ok(Ok(())) => {}
+    }
+    let ack_ok = match decode_frame(&abuf) {
+        Ok(f) => f.kind == FREEZE_ACK && counts_match(guest_seq, f.count),
+        Err(_) => false,
+    };
+    if !ack_ok {
+        unfreeze_relay(&sh);
+        sh.emit(PathEvent::FellBack("freeze_count"));
         return;
     }
     let monitor_conn = qconn.connection().clone();
@@ -722,6 +891,7 @@ impl PathController {
 
 // ---------- 掉落/换路原语（poll 与状态机共用的同步临界区） ----------
 
+
 /// 晋升原子换路：active→Quic，中继句柄降 standby（保留不路由——R6 回退需活句柄），
 /// 唤醒 Frozen 期挂起写（改道 QUIC——litmus P15 backpressure 释放）。
 fn promote_swap(sh: &Shared, qconn: QuicConn) {
@@ -738,6 +908,8 @@ fn promote_swap(sh: &Shared, qconn: QuicConn) {
     for w in wakers {
         w.wake();
     }
+    // C-E 留痕：晋升决策点记 QUIC 条目——先入账后 emit，事件观察者见 Promoted 时日志必已落地
+    sh.record_decision(PathKind::Quic, None, None);
 }
 
 /// 回退：active 换回中继句柄（standby 取用）；中继已死/已弃→Gone（应用报错、调用方
@@ -761,6 +933,8 @@ fn force_fallback(sh: &Shared, reason: &'static str) {
     for w in wakers {
         w.wake();
     }
+    // C-E 留痕：回退决策点记 Relay 条目（幂等护栏后=仅真实回退入账）——先入账后 emit
+    sh.record_decision(PathKind::Relay, None, None);
     sh.emit(PathEvent::FellBack(reason));
 }
 
@@ -1013,6 +1187,21 @@ mod tests {
                 cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE_ACK, count: frame.count }))
                     .await
                     .expect("manual ack");
+                // KI-019 对称冻结序：guest 冻结点采 guest_seq=0（本套用例晋升前零写）→
+                // FREEZE 连发 → 等 host 对称 ACK（echo=guest_seq）——缺此交换则 host
+                // 帧 2 等待超时弃晋升
+                let guest_seq = 0u64;
+                cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE, count: guest_seq }))
+                    .await
+                    .expect("manual symmetric freeze");
+                let mut abuf = [0u8; FRAME_LEN];
+                timeout(win.freeze_ack * 4, cr.read_exact(&mut abuf))
+                    .await
+                    .expect("manual host-ack guard")
+                    .expect("manual host-ack read");
+                let ack = decode_frame(&abuf).expect("manual host-ack decode");
+                assert_eq!(ack.kind, FREEZE_ACK, "host must ack the guest freeze");
+                assert!(counts_match(guest_seq, ack.count), "host echo must equal guest_seq");
                 if quic_len > 0 {
                     let mut b = vec![0u8; quic_len];
                     timeout(GUARD, q0.read_exact(&mut b))
@@ -1244,8 +1433,9 @@ mod tests {
         (host, rx, manual_task)
     }
 
-    /// guest 侧应用读循环：读满 total 字节返回（驱动 drain-to-count 屏障的 bytes_in 推进）。
-    async fn read_exactly(mut conn: Box<PathController>, total: usize) -> (Vec<u8>, Box<PathController>) {
+    /// 应用读循环：读满 total 字节返回（驱动 drain-to-count 屏障的 bytes_in 推进）。
+    /// 泛型面：T6 起读写并发用例经 tokio::io::split 拆半后以 ReadHalf 消费。
+    async fn read_exactly<R: AsyncRead + Unpin>(mut conn: R, total: usize) -> (Vec<u8>, R) {
         let mut got = Vec::with_capacity(total);
         let mut chunk = vec![0u8; 8192];
         while got.len() < total {
@@ -1451,5 +1641,288 @@ mod tests {
             grand_total += qb.len() + tail.len();
         }
         assert_eq!(grand_total, 3 * 8192, "三轮总字节恰等（无重无失）");
+    }
+
+    // ---------- T5 择优评分消费（C-E 留痕态）具名测试 ----------
+
+    /// T5 具名测试 1：decision_score 双采样齐备必经 path_score（on-path/relay 两态）；
+    /// 采样缺失（任一 None）→ None——禁以缺省值虚构输入。两态差=relay 罚分（引常量）。
+    #[test]
+    fn controller_decision_score_wiring_calls_path_score() {
+        let on = crate::score::path_score(5.54, 50.0, false);
+        assert_eq!(
+            decision_score(PathKind::Quic, Some(5.54), Some(50.0)),
+            Some(on),
+            "双采样必须产出 path_score 实值（on-path）"
+        );
+        let relay = crate::score::path_score(5.54, 50.0, true);
+        assert_eq!(
+            decision_score(PathKind::Relay, Some(5.54), Some(50.0)),
+            Some(relay),
+            "双采样必须产出 path_score 实值（relay）"
+        );
+        assert!((on / relay - 1.0 / (1.0 - crate::score::RELAY_PENALTY)).abs() < 1e-9);
+        assert_eq!(decision_score(PathKind::Quic, Some(5.54), None), None);
+        assert_eq!(decision_score(PathKind::Quic, None, Some(50.0)), None);
+        assert_eq!(decision_score(PathKind::Relay, None, None), None);
+    }
+
+    /// T5 具名测试 2：晋升/回退决策点各留痕恰一条（顺序与路径归属正确；本单元无采样
+    /// 面→inputs/score=None，切换触发条件不变——阶段3 采样接入后有实值）。
+    #[tokio::test]
+    async fn controller_decision_log_records_promote_and_fallback() {
+        // FullThenKill+tail_len=0：manual 读走 QUIC 段后杀 conn 触发回退，尾部无读
+        let (mut host, mut rx, manual_task) = start_against_manual(
+            "t5-decision-log-host",
+            Windows::fast(),
+            ManualMode::FullThenKill { quic_len: 4096 },
+            0,
+        ).await;
+        let ev1 = next_event(&mut rx, "confirmed").await;
+        assert!(matches!(ev1, PathEvent::PunchConfirmed(_)));
+        assert!(host.decision_log().is_empty(), "晋升前决策日志必须为空");
+        let ev2 = next_event(&mut rx, "promoted").await;
+        assert!(matches!(ev2, PathEvent::Promoted));
+        assert_eq!(
+            host.decision_log(),
+            vec![DecisionScore {
+                path: PathKind::Quic,
+                throughput_mbps: None,
+                rtt_ms: None,
+                score: None,
+            }],
+            "晋升决策点必须留痕 QUIC 条目"
+        );
+        host.write_all(&pattern(4096, 31)).await.expect("quic write");
+        let ev3 = next_event(&mut rx, "fallback").await;
+        assert_eq!(ev3, PathEvent::FellBack("quic_dead"));
+        assert_eq!(
+            host.decision_log(),
+            vec![
+                DecisionScore { path: PathKind::Quic, throughput_mbps: None, rtt_ms: None, score: None },
+                DecisionScore { path: PathKind::Relay, throughput_mbps: None, rtt_ms: None, score: None },
+            ],
+            "回退决策点必须留痕 Relay 条目（晋升在前）"
+        );
+        // manual 收尾（已无尾读，仅回收任务证实无悬挂）
+        timeout(GUARD, manual_task).await.expect("manual guard").expect("manual task");
+    }
+
+    // ---------- T6 KI-019 guest 对称冻结具名测试 ----------
+
+    /// T6 manual guest（对称协议确定性档）：FPX→延迟放行 punch（host 主流程先把 A 段
+    /// 写完，冻结点 last_seq=|A| 确定性）→QUIC→relay drain 恰 count（读 A 段）→relay
+    /// 写 B 段（guest_seq 域）→ACK(echo)+FREEZE(|B|)（双向语义复用，无新帧型）→
+    /// 等 host 对称 ACK→晋升后 QUIC 读 C 段。断言内嵌：A/B/C 图案逐字节。
+    /// 旧协议 host 不回第二帧——host ACK 守护超时即对称语义缺失的 RED 点。
+    #[allow(clippy::too_many_arguments)]
+    async fn manual_guest_symmetric(
+        relay: Box<dyn TransportConn + Send>,
+        punch_sock: std::net::UdpSocket,
+        tag: [u8; 16],
+        win: Windows,
+        seg_a: Vec<u8>,
+        seg_b: Vec<u8>,
+        seg_c: Vec<u8>,
+    ) {
+        let mut relay = Box::into_pin(relay);
+        let _host_fp = manual_fpx(&mut relay, win).await;
+        // 延迟放行：punch 确认前 host 写侧必已落定 A 段（写完成先于 host 冻结点）
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let host_addr = punch_responder(punch_sock, tag, win.punch * 4).await;
+        let id = Identity::generate().expect("manual identity");
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").expect("manual quic bind");
+        let ep = endpoint_from_socket(client, false, _host_fp, &id).expect("manual endpoint");
+        let conn = timeout(win.handshake * 2, async {
+            ep.connect(host_addr, SERVER_NAME)
+                .expect("manual connect call")
+                .await
+                .expect("manual handshake")
+        })
+        .await
+        .expect("manual handshake guard");
+        let mut q0 = accept_or_open(conn.clone(), true).await.expect("manual stream 0");
+        let (cs, mut cr) = conn.accept_bi().await.expect("manual ctrl stream");
+        let mut cs = cs;
+
+        let mut fbuf = [0u8; FRAME_LEN];
+        timeout(win.handshake * 2, cr.read_exact(&mut fbuf))
+            .await
+            .expect("manual freeze guard")
+            .expect("manual freeze read");
+        let frame = decode_frame(&fbuf).expect("manual freeze decode");
+        assert_eq!(frame.kind, FREEZE, "host must initiate (R2-F-R2A-2)");
+        assert_eq!(
+            frame.count,
+            seg_a.len() as u64,
+            "延迟放行保证 last_seq=|A|（确定性冻结点）"
+        );
+        // guest drain-to-count 屏障（既有形态）：从 relay 恰读 A 段并逐字节比对
+        let mut got_a = vec![0u8; seg_a.len()];
+        timeout(GUARD, relay.read_exact(&mut got_a))
+            .await
+            .expect("manual drain guard")
+            .expect("manual drain read");
+        assert_eq!(got_a, seg_a, "relay 前缀（A 段）逐字节");
+
+        // 窗口写：B 段入 relay（guest_seq 域，转 relay 路径）——写毕才发对称冻结
+        relay.write_all(&seg_b).await.expect("manual B relay write");
+        cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE_ACK, count: frame.count }))
+            .await
+            .expect("manual ack");
+        cs.write_all(&encode_frame(&FreezeFrame { kind: FREEZE, count: seg_b.len() as u64 }))
+            .await
+            .expect("manual symmetric freeze");
+
+        // 等 host 对称 ACK（echo=guest_seq）——单侧冻结晋升序无此帧，此读即 RED 判据
+        let mut abuf = [0u8; FRAME_LEN];
+        timeout(win.freeze_ack * 4, cr.read_exact(&mut abuf))
+            .await
+            .expect("manual host-ack guard")
+            .expect("manual host-ack read");
+        let ack = decode_frame(&abuf).expect("manual host-ack decode");
+        assert_eq!(ack.kind, FREEZE_ACK, "host must ack the guest freeze");
+        assert!(
+            counts_match(seg_b.len() as u64, ack.count),
+            "host echo must equal guest_seq"
+        );
+
+        // 晋升后 C 段走 QUIC——guest 读序：relay A 段 → QUIC C 段（relay 前缀后无乱序）
+        let mut got_c = vec![0u8; seg_c.len()];
+        timeout(GUARD, q0.read_exact(&mut got_c))
+            .await
+            .expect("manual quic-c guard")
+            .expect("manual quic-c read");
+        assert_eq!(got_c, seg_c, "晋升后 QUIC 段无乱序");
+    }
+
+    /// T6 具名测试（①确定性档）：host 写 A 段→冻结→guest 写 B 段（relay 域）→对称
+    /// 晋升→host 写 C 段（QUIC 域）→断言 A|B|C 序恒成立：host 侧 B 段经 drain 屏障
+    /// 无丢失读出、guest 侧 relay A 前缀后 QUIC C 段无乱序。双向 FREEZE/ACK 复用，
+    /// 零新帧型零帧长变更。
+    #[tokio::test]
+    async fn controller_symmetric_freeze_guest_relay_prefix_order() {
+        let (ra, rb) = memory_relay_pair(RELAY_BUF);
+        let responder_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("responder bind");
+        let responder_addr = responder_sock.local_addr().expect("responder addr");
+        let tag = demux_tag("t6-sym-order-host");
+        let seg_a = pattern(4096, 11);
+        let seg_b = pattern(4096, 29);
+        let seg_c = pattern(4096, 13);
+        let manual = tokio::spawn(manual_guest_symmetric(
+            rb,
+            responder_sock,
+            tag,
+            Windows::fast(),
+            seg_a.clone(),
+            seg_b.clone(),
+            seg_c.clone(),
+        ));
+        let opts = PathControllerOpts {
+            sid: "t6-sym-order-host".into(),
+            role: Role::Host,
+            peers: vec![responder_addr],
+        };
+        let (mut host, mut rx) =
+            PathController::start_with_windows(ra, opts, Windows::fast()).await;
+
+        // A 段先于晋升落定（manual 延迟放行 punch——写完成先于冻结点）
+        host.write_all(&seg_a).await.expect("host A write");
+        let ev1 = next_event(&mut rx, "confirmed").await;
+        assert!(matches!(ev1, PathEvent::PunchConfirmed(_)), "got {ev1:?}");
+
+        // host 读侧并发：对称 drain 屏障的 bytes_in 推进面（读 B 段=guest relay 前缀）
+        let b_len = seg_b.len();
+        let reader = tokio::spawn(async move {
+            let mut got = vec![0u8; b_len];
+            timeout(GUARD, host.read_exact(&mut got))
+                .await
+                .expect("host reader guard")
+                .expect("host reader io");
+            (got, host)
+        });
+
+        let ev2 = next_event(&mut rx, "promoted").await;
+        assert!(matches!(ev2, PathEvent::Promoted), "对称晋升必须完成, got {ev2:?}");
+        let (got_b, mut host) = timeout(GUARD, reader)
+            .await
+            .expect("reader join guard")
+            .expect("reader task");
+        assert_eq!(got_b, seg_b, "guest relay 前缀（B 段）无丢失无乱序");
+
+        // 晋升后 C 段走 QUIC 路由，guest 侧断言 relay 前缀后无乱序
+        host.write_all(&seg_c).await.expect("host C write");
+        timeout(GUARD, manual)
+            .await
+            .expect("manual guard")
+            .expect("manual task ok");
+        // 收尾：manual drop quinn 句柄 → host 死亡监视必发且仅发 quic_dead——
+        // 中途弃晋升类事件（freeze_ack/freeze_count/relay_dead）出现即对称语义破坏
+        let ev3 = next_event(&mut rx, "teardown").await;
+        assert!(
+            matches!(ev3, PathEvent::FellBack("quic_dead")),
+            "manual 收尾后唯一允许的回落=quic_dead, got {ev3:?}"
+        );
+    }
+
+    /// T6 具名测试（①不变量档·真双 controller）：晋升窗口内 guest 写不被丢且 drain 后
+    /// 字序一致。guest 写 B1→B2 与其冻结点竞速——两种落点（冻结前 relay 域/冻结后
+    /// backpressure 托至晋升释放 QUIC 域）下 host 读序都必须恒 b1||b2（relay 前缀后
+    /// 无乱序）。A|C 跨 relay→QUIC 的字序断言由 manual 确定性用例承担。
+    /// IO 起点=双端 PunchConfirmed、仅保留必要并发（writer+reader）：UDP 阶段（race/
+    /// handshake）下叠加多余 IO 会触发环境层 UDP 吞包（火绒/Windows，RED 逐 bisect 实证）。
+    #[tokio::test]
+    async fn controller_symmetric_freeze_pair_guest_write_no_loss() {
+        let PairHandles { host, mut host_rx, guest, mut guest_rx } =
+            start_pair("t6-sym-pair", Windows::contract()).await;
+        let ev_h = next_event(&mut host_rx, "host confirmed").await;
+        assert!(matches!(ev_h, PathEvent::PunchConfirmed(_)), "got {ev_h:?}");
+        let ev_g = next_event(&mut guest_rx, "guest confirmed").await;
+        assert!(matches!(ev_g, PathEvent::PunchConfirmed(_)), "got {ev_g:?}");
+
+        let seg_b1 = pattern(4096, 29);
+        let seg_b2 = pattern(4096, 31);
+
+        let (guest_r, guest_w) = tokio::io::split(guest);
+        let (host_r, _host_w) = tokio::io::split(host);
+
+        let b1 = seg_b1.clone();
+        let b2 = seg_b2.clone();
+        let guest_writer = tokio::spawn(async move {
+            let mut w = guest_w;
+            w.write_all(&b1).await.expect("guest b1 write");
+            w.write_all(&b2).await.expect("guest b2 write");
+            w // 返还写半：split 半的 drop=底层流关闭（worker.abort），禁在测试中途丢半
+        });
+        let host_reader = tokio::spawn(read_exactly(host_r, seg_b1.len() + seg_b2.len()));
+
+        let (got_b, _) = timeout(GUARD, host_reader)
+            .await
+            .expect("host reader join guard")
+            .expect("host reader task");
+        let mut expect_b = seg_b1.clone();
+        expect_b.extend_from_slice(&seg_b2);
+        assert_eq!(got_b, expect_b, "guest 窗口写 B1|B2 序恒成立（relay 前缀后无乱序）");
+        let _ = timeout(GUARD, guest_writer)
+            .await
+            .expect("guest writer join guard")
+            .expect("guest writer task");
+
+        // 双端必须都 Promoted 且无回退（对称晋升完成，弃晋升=对称语义破坏）
+        let ev_hp = next_event(&mut host_rx, "host promoted").await;
+        assert!(matches!(ev_hp, PathEvent::Promoted), "host must promote, got {ev_hp:?}");
+        loop {
+            let ev_g = next_event(&mut guest_rx, "guest events").await;
+            if matches!(ev_g, PathEvent::Promoted) {
+                break;
+            }
+            assert!(
+                matches!(ev_g, PathEvent::PunchConfirmed(_)),
+                "guest unexpected event, got {ev_g:?}"
+            );
+        }
+        assert_no_event(&mut host_rx, Duration::from_millis(300), "host").await;
+        assert_no_event(&mut guest_rx, Duration::from_millis(300), "guest").await;
+        let _ = (guest_r, _host_w);
     }
 }

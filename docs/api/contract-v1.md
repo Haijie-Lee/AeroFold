@@ -1,13 +1,12 @@
-# AeroFold API 契约 v1.0（定版）
+# AeroFold API 契约 v1.1（定版）
 
-> 版本：v1.0（2026-09-21 定版，M0 单元 U-M0-02 产出）
+> 版本：v1.1（2026-09-26，U-M2-08 REVISION/MINOR：解除在途扩展标注/§4.2 事件数叙述修正/§3.9 peer_device_id 补载/Idempotency-Key 实施状态注记）
 > 基线：AeroFold SRS v0.7 §6.5 / §6.6 / §6.1 / §8.2；本文档为接口**规范源**，SRS §6.5/§6.6 降级为摘要——冲突以本契约为准（裁决 R-CONTRACT-1）。
 > 两态标记：直接来自 SRS 的条目不带标记；本契约新增/补全的条目带【新增·G2】（用户裁定 2026-09-21）或【假设·验证=待】。
 > 追溯：端点 → SRS ID 的映射见 §6 追溯矩阵。
 
 > **出仓派生声明（2026-09-24，ADR-0002）**
 > 本文件 = `.campaign/evidence/m0/u02-api-contract.md` 当前态的逐字固化（契约出仓，双线并行启动包主线步 1；裁定见 `docs/adr/ADR-0002-contract-export.md`）。**权威身份随本快照移交**：工程区内以本文件为契约权威副本，`.campaign/` 原件不动、降为历史证据；UI 线（aerofold-ui 程序）对本文件**只读**，漂移一律写 `docs/api/DRIFT-LOG.md`。
-> **快照基线条件标注**：出仓时 U-M2-03（会合面）尚未收账 → §3.6 候选交换段与 §4 WS 信令段带【在途扩展】标注；U-M2-03 收账后由 M2 线更新本文件（以 M2 线后续更新为准），届时移除在途标注。
 
 ## 0. 版本与兼容性策略
 
@@ -82,7 +81,7 @@
 | 时间 | RFC 3339 UTC（`2026-09-20T11:32:04Z`） |
 | 字节数 | 整数，单位 byte |
 | 速率 | `mbps` = 十进制兆比特每秒（10⁶ bit/s） |
-| 幂等 | 变更类 POST 支持 `Idempotency-Key` 头（24 h 内重放返回首次结果）；`/pair`、`/sessions/{id}/candidates`、`/diag/checks` 强制支持【新增·G2】 |
+| 幂等 | 变更类 POST 支持 `Idempotency-Key` 头（24 h 内重放返回首次结果）；`/pair`、`/sessions/{id}/candidates`、`/diag/checks` 强制支持【新增·G2】**实施状态：服务端执法端点暂无（tracked：docs/TODO.md 2026-09-22 行）** |
 | 分页 | 列表接口（`/history`、`/receive/keys`、`/allowlist`）支持 `cursor` + `limit`（默认 50，上限 200）【新增·G2】 |
 
 ## 3. REST 接口（前缀 `/api/v1`）
@@ -127,7 +126,7 @@
 
 ### 3.6 会话与打洞
 
-> 【在途扩展】候选交换相关端点/语义正由 U-M2-03（会合面）在途扩展（WS 入站半程、relay-offer 等，见该单元 plan 与 wire-contract-relay.md C.12）；本段为 v1.0 快照原样，**以 M2 线后续更新为准**。
+> 候选交换端点/语义已随 U-M2-03（会合面）定版（WS 入站半程、relay-offer 等）；信令载荷权威=docs/architecture/wire-contract-relay.md C.12。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -168,6 +167,7 @@
 | `GET` | `/diag/checks/{id}` | 查询体检结果快照：`{check_id, status, recommended_path, bottleneck, uplink_mbps, downlink_mbps, est_seconds, probe_bytes:{up,down,via_relay}, nat_type}`；`nat_type` ∈ `nat1\|nat2\|nat3\|nat4\|unknown`（MINOR 兼容增量——客户端须忽略未知响应字段，§0；来源 = U-M2-04 diag NAT 分类） |
 | `GET` | `/diag/policy` | 服务端下发体检默认档位与单设备中继流量配额（SRS §8.2）：`{default_profile, relay_quota_bytes, cellular_confirm_required}` |
 
+> 请求体含 `peer_device_id`（string，对端设备 ID，必填——缺失 400 VALIDATION_FAILED，实测锚=TODO 2026-09-25 行）。
 > 体检分层进度、单路径结果与失败归因走 WS `diag.*` 事件（§4），REST 只做发起与查询——与 SRS「WS 以事件推送为主」形态一致。
 
 ## 4. WebSocket 协议
@@ -181,9 +181,9 @@
 | 心跳 | 15 s 双向心跳；服务端连续 45 s 未收到判定离线，触发对端 `device.presence` 推送 | SRS §6.6 |
 | 事件信封 | `{type, seq, ts, payload}`；`seq` 服务端单调递增，重连后客户端可带 `last_seq` 请求补发（窗口 ≤ 500 条）【新增·G2 补发窗】 | 信封字段为定版补全 |
 
-### 4.2 事件表（定版照收 SRS §6.6 全量 30 事件）
+### 4.2 事件表（定版照收 SRS §6.6 全量 31 事件）
 
-> 【在途扩展】WS 信令段正由 U-M2-03（会合面）在途扩展：`connect.candidates` 入站半程补全、新增 `connect.session_offer` 事件（载荷见 wire-contract-relay.md C.12）；本表为 v1.0 快照原样，**以 M2 线后续更新为准**。
+> WS 信令段已随 U-M2-03（会合面）定版：`connect.candidates` 入站半程、`connect.session_offer` 事件（载荷见 docs/architecture/wire-contract-relay.md C.12）。
 
 方向记号：C=云端，S=发送端，R=接收端，UI=本地界面。
 
@@ -252,3 +252,5 @@
 > 2026-09-25 U-M2-04（REVISION/MINOR）：§3.9 GET 快照载荷增 nat_type。
 
 > 2026-09-25 U-M2-06（REVISION/MINOR）：§2.2 `QUOTA_EXCEEDED` 语义扩为「体检（D17/C10）或单设备中继流量配额超限（FR-8.11）」；§3.6 新增 POST/GET `/sessions/{id}/relay-usage` 两端点；§6 追溯表加行。
+
+> 2026-09-26 U-M2-08（REVISION/MINOR）：解除 §3.6/§4.2【在途扩展】标注（U-M2-03 定版）；§4.2 标题事件数 30→31（以表体为准）；§3.9 diag checks 请求体补 `peer_device_id` 必填；§2.4 Idempotency-Key 行补实施状态注记。

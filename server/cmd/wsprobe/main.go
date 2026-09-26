@@ -63,7 +63,7 @@ func main() {
 	selectedReason := flag.String("selected-reason", "", "随 -post-path 上报的择路原因（空串 = 不上报）")
 	postResume := flag.String("post-resume", "", "resume-state 载荷 JSON（file_id/contiguous_offset/bitmap_ranges/verified_ok）")
 	// —— U-M2-03 T5 场景化编排（rendezvous.go）——
-	scenario := flag.String("scenario", "", "空 = 既有单设备旁听模式；rendezvous = 双设备自含会合编排（stdout 五行 NAME=value）")
+	scenario := flag.String("scenario", "", "空 = 既有单设备旁听模式；rendezvous = 双设备自含会合编排（stdout 六行 NAME=value）")
 	timeoutSecs := flag.Int("timeout", 30, "rendezvous 编排整体超时（秒）")
 	flag.Parse()
 
@@ -299,7 +299,7 @@ func fetchChallenge(api, device string) string {
 }
 
 // fetchChallengeLogged challenge 的日志出口可插拔版（U-M2-03 T5）：rendezvous
-// 场景传 prog 走 stderr——stdout 专属五行 NAME=value（eval 消费面零污染）。
+// 场景传 prog 走 stderr——stdout 专属六行 NAME=value（eval 消费面零污染）。
 func fetchChallengeLogged(api, device string, logf func(string, ...any)) string {
 	body, err := json.Marshal(struct {
 		DeviceID string `json:"device_id"`

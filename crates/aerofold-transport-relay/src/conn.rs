@@ -29,7 +29,9 @@ use aerofold_transport::{ConnStats, TransportConn, TransportError};
 use aerofold_wire::{decode_credit, CREDIT_FRAME_LEN, CloseCode};
 
 use crate::connect::Params;
+use crate::jwt::Role;
 use crate::pipe::{self, PipeRx, PipeTx};
+use crate::report::UsageReporter;
 
 /// split 后的写半（futures 把两半都放 stream 模块——0.3 系命名惯例）
 type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Message>;
@@ -193,6 +195,12 @@ pub struct RelayConn {
     read_rx: PipeRx<Vec<u8>>,
     write_tx: PipeTx<Vec<u8>>,
     ctrl_tx: PipeTx<Ctrl>,
+    /// 收尾上报钩子（C-B）：None = 装配未启用（Params::default 形态/未接 reporter）。
+    usage_reporter: Option<Arc<dyn UsageReporter>>,
+    /// 上报实参（connect_relay 自 ticket 解出；G3：日志面只出 sid 前 8 hex）。
+    session_id: String,
+    /// ticket.role → `"host"/"guest"`（Role::as_str 单源映射，禁硬编码——契约 :143）。
+    reporter_role: &'static str,
     /// poll_read 的跨 poll 残余（解密后整条消息 > ReadBuf 余量时）
     remainder: Vec<u8>,
     remainder_off: usize,
@@ -205,12 +213,18 @@ impl RelayConn {
         read_rx: PipeRx<Vec<u8>>,
         write_tx: PipeTx<Vec<u8>>,
         ctrl_tx: PipeTx<Ctrl>,
+        usage_reporter: Option<Arc<dyn UsageReporter>>,
+        session_id: String,
+        reporter_role: &'static str,
     ) -> Self {
         RelayConn {
             shared,
             read_rx,
             write_tx,
             ctrl_tx,
+            usage_reporter,
+            session_id,
+            reporter_role,
             remainder: Vec::new(),
             remainder_off: 0,
             shutdown: None,
@@ -318,10 +332,32 @@ impl AsyncWrite for RelayConn {
         let fut = this.shutdown.get_or_insert_with(|| {
             let shared = std::sync::Arc::clone(&this.shared);
             let ctrl = this.ctrl_tx.clone();
+            let usage_reporter = this.usage_reporter.clone();
+            let session_id = this.session_id.clone();
+            let reporter_role = this.reporter_role;
             Box::pin(async move {
                 shared.set_we_closed();
                 let _ = ctrl.send(Ctrl::Close(1000)).await;
                 let _ = tokio::time::timeout(CLOSE_DRAIN, shared.until_closed()).await;
+                // 收尾上报（C-B/C-A）：close 交换终结后 writer 已停发（Ctrl::Close 即退场），
+                // Shared.sent 正常路径已定值（与 drain 完成的两有界交错最多差一个在途
+                // chunk——配额遥测通知语义可接受，M1 口径）——「会话字节确定后」时点，
+                // 与 stats 同源（密文域 §3.4 口径）。
+                // 通知语义：失败只记日志不影响连接收尾（:145 fail-closed 属服务端面；
+                // 客户端重试 = plan 挂起项，触发 = 生产客户端接入批）。crate 零日志依赖
+                // （G1），stderr 直记；G3：sid 只出前 8 hex。0 字节会话不上报——C-A 体域
+                // 约束 bytes>0（服务端 400 `bytes must be positive`，relayusage.go 实文）。
+                if let Some(reporter) = usage_reporter {
+                    let sent = shared.sent_total();
+                    if sent > 0 {
+                        if let Err(e) = reporter.report(&session_id, reporter_role, sent) {
+                            eprintln!(
+                                "aerofold relay-usage report failed (sid {:.8} role {reporter_role} sent {sent}): {e}",
+                                session_id
+                            );
+                        }
+                    }
+                }
                 Ok(())
             })
         });
@@ -339,6 +375,7 @@ impl TransportConn for RelayConn {
 }
 
 /// 建立后装配任务组（connect.rs 调用；ws 已升级、Noise 已入传输态）。
+/// `session_id`/`role` 由调用方自 ticket 解出（收尾上报实参，见 poll_shutdown）。
 pub(crate) fn spawn_tasks(
     ws: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -346,11 +383,16 @@ pub(crate) fn spawn_tasks(
     noise: Arc<Mutex<snow::TransportState>>,
     shared: Arc<Shared>,
     params: Params,
+    session_id: String,
+    role: Role,
 ) -> RelayConn {
     let (read_tx, read_rx) = pipe::pipe(PIPE_CAP);
     let (write_tx, write_rx) = pipe::pipe(PIPE_CAP);
     let (ctrl_tx, ctrl_rx) = pipe::pipe::<Ctrl>(8);
     let (sink, stream) = ws.split(); // A.2⑤：读/写分别在两个任务（官方模式）
+
+    // reporter/sid/role 留在 conn（poll_shutdown 收尾消费），任务组不感知上报面
+    let usage_reporter = params.usage_reporter.clone();
 
     // noise 是 Arc：读写两任务共享同一传输态（snow 0.10 无公开 split——消息级锁，
     // 收/发 nonce 各向独立自增，锁竞争仅每消息一次微秒级）
@@ -360,17 +402,26 @@ pub(crate) fn spawn_tasks(
         Arc::clone(&shared),
         read_tx,
     ));
+    // Params 非 Copy（C-B usage_reporter 字段）：两任务各持一份 Clone
     tokio::spawn(writer_task(
         sink,
         noise,
         Arc::clone(&shared),
         write_rx,
         ctrl_rx,
-        params,
+        params.clone(),
     ));
     tokio::spawn(watchdog_task(Arc::clone(&shared), params));
 
-    RelayConn::new(shared, read_rx, write_tx, ctrl_tx)
+    RelayConn::new(
+        shared,
+        read_rx,
+        write_tx,
+        ctrl_tx,
+        usage_reporter,
+        session_id,
+        role.as_str(),
+    )
 }
 
 async fn reader_task(
@@ -537,7 +588,7 @@ async fn writer_task(
                 Some(chunk) => {
                     let mut failed = None;
                     for seg in chunk.chunks(MAX_NOISE_SEGMENT) {
-                        match send_segment(&mut sink, &noise, &shared, seg, params).await {
+                        match send_segment(&mut sink, &noise, &shared, seg, &params).await {
                             Ok(()) => {}
                             Err(e) => { failed = Some(e); break; }
                         }
@@ -563,12 +614,13 @@ async fn writer_task(
 
 /// 单段发送：加密 → 信用等待（上界 credit_wait，超时 = 本地先拒 Credit）→ WS 发送 → 记账。
 /// 信用域 = 密文字节（服务端按 WS 数据消息字节扣信用——§3.4；按明文记账必 4000）。
+/// params 借用：writer 循环逐段调用，Params 非 Copy 后不再按值复制（T4 编译器指路处置）。
 async fn send_segment(
     sink: &mut WsSink,
     noise: &Arc<Mutex<snow::TransportState>>,
     shared: &Arc<Shared>,
     segment: &[u8],
-    params: Params,
+    params: &Params,
 ) -> Result<(), TransportError> {
     let mut cipher = vec![0u8; segment.len() + 16];
     let n = {

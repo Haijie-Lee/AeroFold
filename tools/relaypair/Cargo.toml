@@ -1,0 +1,37 @@
+[package]
+name = "relaypair"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AeroFold relay 双腿配对拨号件：host-first attach + N 字节小流 + relay-usage 上报装配（U-M2-08 T3，plan 矩阵 C-D）"
+
+# 独立 crate 不挂 workspace（quicprobe 惯例；根 Cargo.toml tools/ 不收编）；空 [workspace] 表防未来父目录收编
+[workspace]
+
+[dependencies]
+# path 依赖（plan T3 步骤 1）：transport-relay=conn/connect/pipe 既有框架 + UsageReporter trait（C-B）；
+# report=ReportClient HTTP 实现面（C-C）；wire=close code 注册表 + credit 组帧（测试件消费）；
+# transport=ConnectOpts 输入面（connect_with_params 实参类型，quicprobe 同款 path 依赖）
+aerofold-transport = { path = "../../crates/aerofold-transport" }
+aerofold-transport-relay = { path = "../../crates/aerofold-transport-relay" }
+aerofold-wire = { path = "../../crates/aerofold-wire" }
+aerofold-report = { path = "../../crates/aerofold-report" }
+# 版本行照抄根 Cargo.toml [workspace.dependencies] 实文（G1：workspace 既有族按既有钉版；
+# 独立 workspace 不参与根 feature unification，故逐行复制而非 workspace=true）
+tokio = { version = "1", features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+# TLS 坑（learnings 2026-09-24 形状）：rustls 0.23 process 级 CryptoProvider 必须恰激活一个——
+# 显式声明 ring 作 feature unification 载体（transport-relay 同款理由：零 provider 时
+# ClientConfig::builder() 确定性 panic）。独立 crate 无根表可引，解析值行照抄 quicprobe 实文
+rustls = { version = "0.23.45", default-features = false, features = ["logging", "std", "tls12", "ring"] }
+# clap(derive)/serde_json(preserve_order) 照抄 tools/quicprobe 钉版（G1：tools 族既有 clap 4 允许）
+clap = { version = "4", features = ["derive"] }
+# preserve_order：末行 JSON 字段序按 C-D 展示序（scenario→host_attach→guest_attach→bytes→close_code→session）
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+# 测试件专用（G1 运行时零足迹，禁入运行时代码）：
+# base64=测试 ticket 构造（JWT payload base64url unpadded，litmus#5 口径）；
+# futures=fake 哑管中继的 WS split 双向泵（transport-relay 测试件同面）
+base64 = "0.23.1"
+futures = "0.3.34"
