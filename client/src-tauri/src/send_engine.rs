@@ -13,7 +13,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use aerofold_send::{
@@ -21,12 +23,17 @@ use aerofold_send::{
     SendReport, SessionState,
 };
 use aerofold_transport::ConnectOpts;
+use aerofold_transport_quic::conn::QuicConn;
+use aerofold_transport_quic::controller::PUNCH_WINDOW;
+use aerofold_transport_quic::punch::Role;
 use aerofold_transport_relay::{connect_with_params, Params, RelayConn};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 
 use crate::commands::CmdError;
+use crate::strict_direct::{self, Decision, StrictOpts};
 
 /// 事件名常量（C-3 单源）：前端 `listen("send-event")` 同名。
 pub const SEND_EVENT: &str = "send-event";
@@ -312,9 +319,70 @@ pub fn send_status(session_id: &str) -> &'static str {
 
 // ---- C-2 组装入口 + C-9 cache_root ----
 
-/// 组装发送会话（C-2 逐字流程）：manifest → 镜像缓存 → 恢复态 → relay 建连 →
+/// 数据面连接二型归一（C-5）：run_send 泛型面要求单一具体类型，strict 分支的两种
+/// 产物（RelayConn / QuicConn）经此枚举统一进 spawn。逐臂代理 AsyncRead/AsyncWrite，
+/// 两型均 Unpin + Send（RelayConn 具体类型面已证 / QuicConn Unpin 已证——plan §9-0 F2）；
+/// 枚举仅承载，零协议逻辑（GC3）。
+enum SendConn {
+    Relay(RelayConn),
+    Quic(QuicConn),
+}
+
+impl AsyncRead for SendConn {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            // 全字段 Unpin——get_mut 后 Pin::new 直通（controller.rs 同判例）
+            SendConn::Relay(c) => Pin::new(c).poll_read(cx, buf),
+            SendConn::Quic(c) => Pin::new(c).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for SendConn {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            SendConn::Relay(c) => Pin::new(c).poll_write(cx, buf),
+            SendConn::Quic(c) => Pin::new(c).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            SendConn::Relay(c) => Pin::new(c).poll_flush(cx),
+            SendConn::Quic(c) => Pin::new(c).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            SendConn::Relay(c) => Pin::new(c).poll_shutdown(cx),
+            SendConn::Quic(c) => Pin::new(c).poll_shutdown(cx),
+        }
+    }
+}
+
+/// StrictDirectError → CmdError（C-5 错误映射位）：code = FR-10.9 三分类码**原样**
+/// （禁本地改写——前端 lastReason/T5 文案映射按码消费）；hint 并入 message（
+/// 「可关闭严格模式…」提示面，T5 接 UI）；detail 载机器可读源错（strict_direct 侧
+/// 已守 G4：不含 token/完整身份面）。
+fn strict_cmd_error(e: strict_direct::StrictDirectError) -> CmdError {
+    CmdError {
+        code: e.code.to_string(),
+        message: format!("{}：{}", e.detail, e.hint),
+    }
+}
+
+/// 组装发送会话（C-2 逐字流程）：manifest → 镜像缓存 → 恢复态 → 建连（C-5 分支位）→
 /// spawn select! 全环。纯组装（GC3）：窗口/重传/位图逻辑全在引擎内核。
-#[allow(clippy::too_many_arguments)] // C-4 命令面 send_start 八参逐字，禁为 lint 凑结构体改签名
+#[allow(clippy::too_many_arguments)] // C-4 命令面 send_start 参数逐字 + C-5 T4 增 strict/stun_servers，禁为 lint 凑结构体改签名
 pub async fn start_send(
     app: AppHandle,
     session_id: String,
@@ -324,6 +392,8 @@ pub async fn start_send(
     rate_hint: Option<u16>,
     file_paths: Vec<String>,
     cache_root: PathBuf,
+    strict: bool,
+    stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     // 防重入（组装层自保）：同会话运行中再 start = 双引擎共写同一镜像缓存目录；T3 触发闸
     // 有 send_status 幂等闸（C-4），此处为壳层最后防线。复用既有 INTERNAL_ERROR，不发明新码
@@ -331,18 +401,58 @@ pub async fn start_send(
     if sends().lock().unwrap().contains_key(&short) {
         return Err(CmdError::internal("send already running for this session"));
     }
-    // sid（relay offer 的 relay 会话 id）：T1 组装面零消费点——ticket JWT 已绑定 sid
-    //（transport-relay jwt::parse_ticket），ConnectOpts 无该字段；按 plan C-2 钉定签名保留参数位
-    let _ = sid;
 
     let paths: Vec<PathBuf> = file_paths.iter().map(PathBuf::from).collect();
     let (manifest, cache, prior) = assemble_transfer(&session_id, &paths, &cache_root)?;
 
-    // 建连（裁定 D-C2/彩排 F2）：connect_with_params 具体类型面 + relay_urls 逐试，
-    // 组装逻辑在 connect_first_available（T7 参数构造层测试入口）
-    let conn = connect_first_available(&relay_urls, &ticket, rate_hint)
+    // 建连（C-5 分支位）：strict=false → 既有 relay 路径逐字（GC-A：connect_first_available
+    // 调用零改动，唯一机械差异 = 产物装 SendConn::Relay 归一枚）；strict=true → 同源 relay
+    // 连接作控制信道（裁定 D-C2a，「禁中继兜底」= 数据面语义）进 decide_connect 七步流
+    let conn: SendConn = if strict {
+        let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
+            .await
+            .map_err(CmdError::internal)?;
+        let opts = StrictOpts {
+            session_id: session_id.clone(),
+            // relay 会话 id（T1 组装面零消费点 → C-5 起为 punch tag 派生域消费）
+            sid: sid.clone(),
+            // 发送端恒 host：触发闸 P1 角色卫（relayOffer.role !== "host" 不起跑），
+            // send_start 无其他调用方（guest 侧打洞应答 = aerofold-recv，plan C-7）
+            role: Role::Host,
+            // 基址/token = 壳层单源（get_server_base/get_device_token 同消费）
+            base_url: crate::commands::server_base(),
+            device_token: crate::commands::device_token(&app)?,
+            stun_servers,
+        };
+        let http = crate::rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+        match strict_direct::decide_connect(
+            true,
+            relay_conn,
+            opts,
+            strict_direct::take_rx(),
+            // punch 预算 = 生产 PUNCH_WINDOW 3s（controller.rs pub 常量，plan F3；
+            // FPX 5s/HANDSHAKE 5s 由 strict_direct 内部常量承担）
+            PUNCH_WINDOW,
+            &http,
+        )
         .await
-        .map_err(CmdError::internal)?;
+        {
+            // 直连确立：relay 已在 decide_connect 内 drop 关闭（数据面已切 QUIC）
+            Ok(Decision::Direct(qconn)) => SendConn::Quic(qconn),
+            // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口）
+            Ok(Decision::Relay(_)) => {
+                return Err(CmdError::internal("strict decide returned relay"));
+            }
+            // 三分类码原样出壳：send_start 命令即 Err → 触发闸 catch 落 lastReason（T5 接 UI）
+            Err(e) => return Err(strict_cmd_error(e)),
+        }
+    } else {
+        SendConn::Relay(
+            connect_first_available(&relay_urls, &ticket, rate_hint)
+                .await
+                .map_err(CmdError::internal)?,
+        )
+    };
 
     // 先在册后 spawn：start_send 返回即 running（T3 触发闸时序判据 R-3）
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();

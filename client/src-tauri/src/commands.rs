@@ -333,9 +333,10 @@ pub fn sign_ws_nonce(
     sign_ws_nonce_core(&dir, &device_id, &nonce)
 }
 
-/// send_start 薄壳（C-4 逐字段；参数经 Tauri 桥 camelCase↔snake_case）：cache_root
-/// 用 C-9 default_cache_root（与身份目录同 base 派生）；组装逻辑全在 send_engine
-/// （壳/核切分同 U-C-01 判例，本壳零逻辑）。
+/// send_start 薄壳（C-4 逐字段 + C-5 T4 增 strict/stun_servers；参数经 Tauri 桥
+/// camelCase↔snake_case）：cache_root 用 C-9 default_cache_root（与身份目录同 base
+/// 派生）；组装逻辑全在 send_engine（壳/核切分同 U-C-01 判例，本壳零逻辑）。
+#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字 + C-5 T4 增两参，禁为 lint 凑结构体改签名
 #[tauri::command]
 pub async fn send_start(
     app: tauri::AppHandle,
@@ -345,10 +346,21 @@ pub async fn send_start(
     sid: String,
     rate_hint: Option<u16>,
     file_paths: Vec<String>,
+    strict: bool,
+    stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     let cache_root = crate::send_engine::default_cache_root(&app);
     crate::send_engine::start_send(
-        app, session_id, ticket, relay_urls, sid, rate_hint, file_paths, cache_root,
+        app,
+        session_id,
+        ticket,
+        relay_urls,
+        sid,
+        rate_hint,
+        file_paths,
+        cache_root,
+        strict,
+        stun_servers,
     )
     .await
 }

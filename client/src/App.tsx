@@ -228,11 +228,11 @@ function SendBridge(): null {
     startingSends.add(sessionId);
     void (async () => {
       try {
-        // U-C-04 T1（C-5/彩排 F9 预留位）：触发时读壳内持久化 strict_direct（本闸内
-        // 必为 Tauri 形态；读恒成功——settings 容错回退 Default）。sendStart 的 strict
-        // 入参属 T4（C-5），本任务只接读取链与变量占位，sendStart 契约零改动。
+        // U-C-04 T4（C-5/F9）：触发时读壳内持久化 strict_direct 并透传 start_send
+        // （本闸内必为 Tauri 形态；读恒成功——settings 容错回退 Default）。
+        // strict=true 且建连失败时 send_start 即 reject（FR-10.9 三分类码），走下方
+        // catch 落 lastReason——错误呈现位由 T5 接文案。
         const strict = (await getSettings()).strict_direct;
-        void strict; // TODO(U-C-04 T4): start_send 增 strict 参后由此透传
         const status = await sendStatus(sessionId);
         if (status !== "idle") return;
         await sendStart({
@@ -243,6 +243,8 @@ function SendBridge(): null {
           // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
           rate_hint: relayOffer.rate_hint > 0 ? relayOffer.rate_hint : null,
           file_paths: paths,
+          strict,
+          stun_servers: relayOffer.stun_servers,
         });
       } catch (err) {
         // 只取 CmdError.code 入 store（message 可能含路径——G4 面不入 UI 态）

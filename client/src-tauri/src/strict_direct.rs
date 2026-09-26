@@ -61,8 +61,8 @@ fn pending() -> &'static Mutex<Vec<CandEntry>> {
 /// 路由（死信已在退回时落 pending，零丢失）。
 struct Gate {
     tx: Mutex<UnboundedSender<CandEntry>>,
-    // T2 骨架期唯一读取点 take_rx 待 T3 接线（同单元下一 commit），暂压 dead_code
-    #[allow(dead_code)]
+    // rx 槽位 = 尚未被消费者取走的接收端；T4 起生产调用点 = send_engine 组装
+    // decide_connect 入参时 take_rx，弃后 push 面 send-err 兜底回 pending 表
     rx: Mutex<Option<UnboundedReceiver<CandEntry>>>,
 }
 
@@ -101,10 +101,8 @@ pub fn push_peer_candidates(session_id: &str, cands: JsonValue) -> Result<(), St
 
 /// 取走通道接收端（T4 send_engine 组装 decide_connect 入参的消费面）：首次取槽位值
 /// （含缓冲帧）；槽位空（先前消费者已取且弃）换新通道重接路由——调用方持新 rx 期间
-/// 的帧直投通道。
-// T4 接 send_engine 前生产面无调用点（测试消费不算 lib 可达）——接线后摘除本 allow
-#[allow(dead_code)]
-pub(crate) fn take_rx() -> UnboundedReceiver<CandEntry> {
+/// 的帧直投通道。pub = T4 回环集成测试（src-tauri/tests）与 send_engine 同为消费面。
+pub fn take_rx() -> UnboundedReceiver<CandEntry> {
     let g = gate();
     let mut slot = g.rx.lock().expect("gate rx poisoned");
     if let Some(rx) = slot.take() {

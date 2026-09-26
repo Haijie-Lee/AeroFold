@@ -93,7 +93,9 @@ export function signWsNonce(deviceId: string, nonce: string): Promise<string> {
 }
 
 /** send_start 入参（C-4 逐字段；file_paths = 绝对路径，T3 onDragDropEvent 载荷供给；
-    rate_hint 为 relay offer 的 rate_hint，null = 引擎默认）。 */
+    rate_hint 为 relay offer 的 rate_hint，null = 引擎默认。U-C-04 T4（C-5）增
+    strict = 严格直连开关（SendBridge 触发时自 getSettings 读取）+ stun_servers =
+    offer 逐字透传（strict 面消费，非严格不读）。 */
 export interface SendStartArgs {
   session_id: string;
   ticket: string;
@@ -101,9 +103,11 @@ export interface SendStartArgs {
   sid: string;
   rate_hint: number | null;
   file_paths: string[];
+  strict: boolean;
+  stun_servers: string[];
 }
 
-/** 组装发送会话（Rust 壳全包 manifest/镜像缓存/relay 建连/run_send 全环）。 */
+/** 组装发送会话（Rust 壳全包 manifest/镜像缓存/建连/run_send 全环）。 */
 export function sendStart(args: SendStartArgs): Promise<void> {
   // Tauri 桥参数面默认 camelCase（同既有 sessionGet 的 sessionId 形态）——入参接口
   // 保持 snake_case 与 store RelayOffer 同形，大小写映射收口在本薄层
@@ -114,6 +118,8 @@ export function sendStart(args: SendStartArgs): Promise<void> {
     sid: args.sid,
     rateHint: args.rate_hint,
     filePaths: args.file_paths,
+    strict: args.strict,
+    stunServers: args.stun_servers,
   });
 }
 
