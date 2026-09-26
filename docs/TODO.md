@@ -14,3 +14,8 @@
 | 2026-09-26 | 公网 /api/* Caddy 路由部署收口（Caddyfile 部署态无 /api/* 公网路由=U-M2-07/08 既定顺延；公网控制面判据以 ssh 隧道替代——U-M2-08 D-25 口径）与 SG 3478/3479/udp 催办同批【2026-09-26 关闭】Caddy 部分落地：/api/* → server:8080（REST+WS），commit cf15998 + CI 36223133022 绿（冒烟断言翻正），ECS caddy 热部署后公网四验全过（/api/v1/health=200+capabilities、catch-all=404、/healthz 中继=200、/api/v1/ws 升级=101）；部署坑位=tar 覆盖换 inode 致 bind-mount 失效须 force-recreate。SG 放行仍 open，见 2026-09-25 行 | — | closed |
 | 2026-09-26 | 客户端 relay-usage 上报重试策略未定（通知语义客户端不重试=R8 延期决策；真客户端接入批需定重试/退避） | 生产客户端接入批 | open |
 | 2026-09-26 | 工具资产登记：tools/relaypair（C-D 拨号件：--rest-session 上报 id 修正面）+tools/quicprobe relay-candidates/--freeze-window-guest-write 两扩展（U-M2-08 T3/T6）——m7-judge 兼容 relaypair 末行 JSON 需 NOTE：close_code 失败行可为 "NONE"（D-21） | 下轮验收复用时顺手 | open |
+| 2026-09-26 | QUIC 多流并行挂起（R-7） | 实测吞吐不达 NFR 或 recv 程序收编时 | open |
+| 2026-09-26 | frame_io 共用提取挂起 | recv 程序收编 | open |
+| 2026-09-26 | blake3/crc/fs2 实测回填版本号若与钉版漂移需复核 | 下一次根表变更 | open |
+| 2026-09-26 | cache_root 生命周期治理挂起（C-13：容量上限/LRU/过期清扫——abandoned 与 SourceLost/CacheLowSpace/StateCorrupt 例外路径镜像残留无引擎内清理路径；归属=壳层） | U-C-03 接线批 | open |
+| 2026-09-26 | 全仓 rustfmt style_edition 漂移（T3 实证：aerofold-wire lib.rs 131 行/aerofold-report 169 行 rustfmt --check diff，toolchain 1.98.1 规则变迁所致既往面，GC5 fmt 闸已收窄为新代码面） | toolchain 对齐批/下一次 rust crate 大改——届时整仓重排单批落地 | open |
