@@ -356,34 +356,30 @@ mod ws_tests {
     async fn auth_frame_flat_three_keys_verifiable() {
         let dir = identity_dir("authframe");
         let (rest_base, _log) =
-            crate::commands::test_http::spawn_server(vec![(
-                200,
-                r#"{"nonce":"n1"}"#.to_string(),
-            )])
-            .await;
+            crate::commands::test_http::spawn_server(vec![(200, r#"{"nonce":"n1"}"#.to_string())])
+                .await;
         let frames = Arc::new(StdMutex::new(Vec::new()));
         let ws_addr = spawn_ws(vec![Directive::AuthOk], frames.clone(), default_beats()).await;
 
         let sink = Arc::new(StdMutex::new(Vec::new()));
-        let core = PresenceCore::new(
-            Arc::new(TestSink(sink.clone())),
-            Duration::from_millis(50),
-        );
+        let core = PresenceCore::new(Arc::new(TestSink(sink.clone())), Duration::from_millis(50));
         let client = crate::rest::http_client_test();
         let (dir_t, base_t, ws_t) = (dir.clone(), rest_base.clone(), ws_addr.clone());
         let client_t = client.clone();
-        let task = tokio::spawn(async move {
-            core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await
-        });
+        let task =
+            tokio::spawn(async move { core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await });
 
         assert!(
             wait_for(|| frames.lock().unwrap().len() == 1, Duration::from_secs(3)).await,
             "auth 帧未到达"
         );
-        let f: serde_json::Value =
-            serde_json::from_str(&frames.lock().unwrap()[0]).unwrap();
-        assert!(f.get("device_id").is_some() && f.get("nonce").is_some() && f.get("signature").is_some(),
-            "扁平三键必须齐：{f}");
+        let f: serde_json::Value = serde_json::from_str(&frames.lock().unwrap()[0]).unwrap();
+        assert!(
+            f.get("device_id").is_some()
+                && f.get("nonce").is_some()
+                && f.get("signature").is_some(),
+            "扁平三键必须齐：{f}"
+        );
         assert!(f.get("type").is_none(), "C-1：无 type/payload 信封");
         assert_eq!(f["device_id"], "dev_presence0123456789ab");
         assert_eq!(f["nonce"], "n1");
@@ -432,9 +428,8 @@ mod ws_tests {
         let client = crate::rest::http_client_test();
         let (dir_t, base_t, ws_t) = (dir.clone(), rest_base.clone(), ws_addr.clone());
         let client_t = client.clone();
-        let task = tokio::spawn(async move {
-            core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await
-        });
+        let task =
+            tokio::spawn(async move { core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await });
 
         assert!(
             wait_for(|| beats.lock().unwrap().len() >= 4, Duration::from_secs(3)).await,
@@ -474,9 +469,8 @@ mod ws_tests {
         let client = crate::rest::http_client_test();
         let (dir_t, base_t, ws_t) = (dir.clone(), rest_base.clone(), ws_addr.clone());
         let client_t = client.clone();
-        let task = tokio::spawn(async move {
-            core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await
-        });
+        let task =
+            tokio::spawn(async move { core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await });
 
         assert!(
             wait_for(|| sink.lock().unwrap().len() >= 4, Duration::from_secs(6)).await,
@@ -484,10 +478,10 @@ mod ws_tests {
             sink.lock().unwrap()
         );
         let s: Vec<bool> = sink.lock().unwrap().iter().map(|p| p.online).collect();
-        assert_eq!(s[0], false, "基线 offline");
-        assert_eq!(s[1], true, "首连 online");
-        assert_eq!(s[2], false, "断开 offline");
-        assert_eq!(s[3], true, "重连 online（offline→online 序列钉住）");
+        assert!(!s[0], "基线 offline");
+        assert!(s[1], "首连 online");
+        assert!(!s[2], "断开 offline");
+        assert!(s[3], "重连 online（offline→online 序列钉住）");
         task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -498,8 +492,7 @@ mod ws_tests {
         let dir = identity_dir("c401");
         let (rest_base, _log) = crate::commands::test_http::spawn_server(vec![(
             401,
-            r#"{"error":"DEVICE_AUTH_FAILED","message":"device not found or revoked"}"#
-                .to_string(),
+            r#"{"error":"DEVICE_AUTH_FAILED","message":"device not found or revoked"}"#.to_string(),
         )])
         .await;
         let ws_addr = spawn_ws(vec![], Arc::new(StdMutex::new(Vec::new())), default_beats()).await;
@@ -516,7 +509,7 @@ mod ws_tests {
         // plan 断言 =「emit offline」；基线发+错误路径防御发共两拍（状态幂等，重连
         // 场景防御拍有意义）——断言收在语义上：全程无 online 且末态 offline
         assert!(
-            s.iter().all(|&o| !o) && *s.last().unwrap() == false,
+            s.iter().all(|&o| !o) && !*s.last().unwrap(),
             "必须 emit offline 且全程无 online: {s:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);

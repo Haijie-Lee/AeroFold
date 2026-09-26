@@ -1,6 +1,5 @@
 import tseslint from "typescript-eslint";
 
-export default tseslint.config(
-  ...tseslint.configs.recommended,
-  { ignores: ["dist", "src-tauri", "src/tokens/**"] }
-);
+export default tseslint.config(...tseslint.configs.recommended, {
+  ignores: ["dist", "src-tauri", "src/tokens/**"],
+});

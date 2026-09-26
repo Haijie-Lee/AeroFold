@@ -65,7 +65,8 @@ struct RegisterRequest {
 struct RegisterResponse {
     device_id: String,
     #[serde(default)]
-    #[allow(dead_code)] // server_nonce 仅注册响应留痕；T7 链用 challenge 换新鲜 nonce（C-1：独立 challenge）
+    #[allow(dead_code)]
+    // server_nonce 仅注册响应留痕；T7 链用 challenge 换新鲜 nonce（C-1：独立 challenge）
     server_nonce: String,
 }
 
@@ -507,12 +508,7 @@ pub(crate) mod test_http {
             }
         }
         let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-        let path = head
-            .lines()
-            .next()?
-            .split_whitespace()
-            .nth(1)?
-            .to_string();
+        let path = head.lines().next()?.split_whitespace().nth(1)?.to_string();
         let content_len: usize = head
             .lines()
             .find_map(|l| {
@@ -602,7 +598,11 @@ mod tests {
         assert_eq!(rec.len(), 3, "恰三请求 register/challenge/token");
         assert_eq!(rec[0].path, "/api/v1/devices/register");
         let reg: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
-        assert_eq!(reg["public_key"].as_str().unwrap().len(), 44, "公钥 base64std 44 字符");
+        assert_eq!(
+            reg["public_key"].as_str().unwrap().len(),
+            44,
+            "公钥 base64std 44 字符"
+        );
         assert!(!reg["platform"].as_str().unwrap().is_empty());
         assert_eq!(rec[1].path, "/api/v1/devices/auth/challenge");
         assert_eq!(
@@ -612,7 +612,11 @@ mod tests {
         assert_eq!(rec[2].path, "/api/v1/devices/auth/token");
         let tok: serde_json::Value = serde_json::from_str(&rec[2].body).unwrap();
         assert_eq!(tok["nonce"], "abc-nonce");
-        assert_eq!(tok["signature"].as_str().unwrap().len(), 88, "签名 base64std 88 字符");
+        assert_eq!(
+            tok["signature"].as_str().unwrap().len(),
+            88,
+            "签名 base64std 88 字符"
+        );
 
         // token 落盘 + 身份可回载 + 签名可验证（ed25519 面自洽）
         let id = identity::load_or_none(&dir).unwrap().unwrap();
@@ -675,7 +679,7 @@ mod tests {
         assert_eq!(err.code, "DEVICE_AUTH_FAILED");
         assert_eq!(err.message, "device not found or revoked");
         // 失败链不落盘（半态身份禁止残留——generate 态空 device_id 一旦落盘即 Corrupt 自锁）
-        assert!(matches!(identity::load_or_none(&dir).unwrap(), None));
+        assert!(identity::load_or_none(&dir).unwrap().is_none());
         fs::remove_dir_all(&dir).ok();
     }
 

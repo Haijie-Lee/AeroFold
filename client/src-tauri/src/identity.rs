@@ -134,8 +134,8 @@ pub fn load_or_none(dir: &Path) -> Result<Option<Identity>, IdentityError> {
         return Ok(None);
     }
     let raw = fs::read(&path)?;
-    let text = String::from_utf8(raw)
-        .map_err(|_| IdentityError::Corrupt("not utf-8".to_string()))?;
+    let text =
+        String::from_utf8(raw).map_err(|_| IdentityError::Corrupt("not utf-8".to_string()))?;
     let file: IdentityFile = serde_json::from_str(&text)
         .map_err(|e| IdentityError::Corrupt(format!("bad json: {e}")))?;
     if file.version != 1 {
@@ -217,7 +217,10 @@ mod tests {
         let pk = a.public_key_b64();
         assert_eq!(pk, b.public_key_b64(), "同种子公钥必须确定");
         assert_eq!(pk.len(), 44, "base64std(32B) = 44 字符含填充");
-        assert!(pk.ends_with('=') && !pk.ends_with("=="), "32B 恰余 1 字节 → 单 '=' 填充");
+        assert!(
+            pk.ends_with('=') && !pk.ends_with("=="),
+            "32B 恰余 1 字节 → 单 '=' 填充"
+        );
     }
 
     /// ② save/load 回环：五字段逐一相等（种子字节级）。
@@ -257,13 +260,25 @@ mod tests {
     fn corrupt_variants() {
         let dir = temp_dir("variants");
         for (tag, body) in [
-            ("bad version", r#"{"version":2,"device_id":"dev_x","secret_key_b64":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=","token":"t","server":"s","registered_at":0}"#),
-            ("short seed", r#"{"version":1,"device_id":"dev_x","secret_key_b64":"CQ==","token":"t","server":"s","registered_at":0}"#),
-            ("empty device", r#"{"version":1,"device_id":"","secret_key_b64":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=","token":"t","server":"s","registered_at":0}"#),
+            (
+                "bad version",
+                r#"{"version":2,"device_id":"dev_x","secret_key_b64":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=","token":"t","server":"s","registered_at":0}"#,
+            ),
+            (
+                "short seed",
+                r#"{"version":1,"device_id":"dev_x","secret_key_b64":"CQ==","token":"t","server":"s","registered_at":0}"#,
+            ),
+            (
+                "empty device",
+                r#"{"version":1,"device_id":"","secret_key_b64":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=","token":"t","server":"s","registered_at":0}"#,
+            ),
         ] {
             fs::write(dir.join(IDENTITY_FILE), body).unwrap();
             let err = load_or_none(&dir).unwrap_err();
-            assert!(matches!(err, IdentityError::Corrupt(_)), "{tag}: want Corrupt, got {err:?}");
+            assert!(
+                matches!(err, IdentityError::Corrupt(_)),
+                "{tag}: want Corrupt, got {err:?}"
+            );
         }
         fs::remove_dir_all(&dir).ok();
     }
@@ -272,7 +287,7 @@ mod tests {
     #[test]
     fn missing_file_ok_none() {
         let dir = temp_dir("missing/inner");
-        assert!(matches!(load_or_none(&dir).unwrap(), None));
+        assert!(load_or_none(&dir).unwrap().is_none());
         fs::remove_dir_all(temp_parent(&dir)).ok();
     }
 

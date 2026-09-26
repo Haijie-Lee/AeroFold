@@ -57,10 +57,7 @@ export default function AwaitingConsentDialog() {
 
   // mock 路径加 relayOffer===null 守卫：真/mock 开窗源互斥，防两套按钮同屏
   const mockOpen =
-    import.meta.env.DEV &&
-    state === "awaiting_consent" &&
-    awaiting !== null &&
-    relayOffer === null;
+    import.meta.env.DEV && state === "awaiting_consent" && awaiting !== null && relayOffer === null;
   // 真路径：真服务端 connect.session_offer 到达即弹窗（mock 线恒 null）
   const realOpen = relayOffer !== null;
   const open = mockOpen || realOpen;
@@ -81,9 +78,11 @@ export default function AwaitingConsentDialog() {
     if (!relayOffer || pending) return;
     setPending(true);
     setRealErr(null);
-    void (accept
-      ? acceptSession(relayOffer.session_id)
-      : rejectSession(relayOffer.session_id, REJECT_REASON))
+    void (
+      accept
+        ? acceptSession(relayOffer.session_id)
+        : rejectSession(relayOffer.session_id, REJECT_REASON)
+    )
       .then(() => useSessionStore.getState().set({ relayOffer: null }))
       .catch((err) => {
         console.error("[aerofold-consent] session accept/reject 失败：", err);

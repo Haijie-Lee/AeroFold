@@ -85,14 +85,18 @@ impl RestClient {
         path: &str,
         token: &str,
     ) -> Result<T, RestError> {
-        self.send(self.http.get(self.url(path)).bearer_auth(token)).await
+        self.send(self.http.get(self.url(path)).bearer_auth(token))
+            .await
     }
 
     async fn send<T: DeserializeOwned>(
         &self,
         req: reqwest::RequestBuilder,
     ) -> Result<T, RestError> {
-        let resp = req.send().await.map_err(|e| RestError::Transport(e.to_string()))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| RestError::Transport(e.to_string()))?;
         let status = resp.status().as_u16();
         let text = resp
             .text()
@@ -128,7 +132,9 @@ fn parse_envelope(text: &str) -> (Option<String>, Option<String>) {
 /// 生产客户端构造（壳层用）：15s 总超时——命令面是交互请求，挂死无益；
 /// rustls-tls（C-9 default-features=false 已钉，KI-018 干扰面由 TLS1.3 承担）。
 pub fn http_client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder().timeout(Duration::from_secs(15)).build()
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
 }
 
 #[cfg(test)]

@@ -28,9 +28,11 @@ function walk(dir) {
     // 统一正斜杠口径比对豁免名单（Windows sep=反斜杠）
     const rel = relative(SRC_ROOT, full).split(sep).join("/");
     if (ALLOW.has(rel)) continue;
-    readFileSync(full, "utf8").split("\n").forEach((line, i) => {
-      if (MOCK_SYMBOL.test(line)) hits.push(`${rel}:${i + 1}: ${line.trim()}`);
-    });
+    readFileSync(full, "utf8")
+      .split("\n")
+      .forEach((line, i) => {
+        if (MOCK_SYMBOL.test(line)) hits.push(`${rel}:${i + 1}: ${line.trim()}`);
+      });
   }
 }
 

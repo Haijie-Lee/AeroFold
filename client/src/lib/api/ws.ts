@@ -12,7 +12,12 @@
    签名现状，demo 线零改动）。 */
 import { isTauri, getServerBase, registerDevice, signWsNonce } from "./invoke";
 import { ensureDevice, forgetDevice, apiFetch } from "./rest";
-import { useSessionStore, type NarrativeStep, type PrevPoint, type RelayOffer } from "../../state/store";
+import {
+  useSessionStore,
+  type NarrativeStep,
+  type PrevPoint,
+  type RelayOffer,
+} from "../../state/store";
 
 export interface WSEvent {
   type: string;
