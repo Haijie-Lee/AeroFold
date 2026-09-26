@@ -102,6 +102,10 @@ type Config struct {
 	// WSInboundRate WS 入站每连接令牌桶速率 msg/s（U-M2-03 T3/G9；桶容量=速率，
 	// env AEROFOLD_WS_INBOUND_RATE 解析归 T5 装配注入；0 → 桶构造处出厂默认 20）。
 	WSInboundRate int
+	// IdemStore 幂等快照存储（U-C-01 T3/C-7）。契约 §2.4 三端点（/pair、
+	// /sessions/{id}/candidates、/diag/checks）强制执法的挂载前置；缺席跳过执法
+	//（nil 容忍沿 Limiter 口径——单测环境不装配，main.go 生产恒装配）。
+	IdemStore IdemStore
 }
 
 func NewRouter(cfg Config) (http.Handler, error) {
@@ -238,7 +242,9 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				Files:     cfg.Files,
 			}
 			pr.Post("/prepare", pairPrepareHandler(deps))
-			pr.Post("/", pairHandler(deps))
+			// 幂等执法（U-C-01 T3/C-7）：契约 §2.4 强制三端点之一；另两处 = sessions
+			// 组 candidates POST 与 diag 组 checks POST，恰三处经 withIdempotency
+			pr.Post("/", withIdempotency(cfg.IdemStore, pairHandler(deps)))
 		})
 	}
 
@@ -273,7 +279,9 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			// candidates POST/GET（U-M1-04 T3）：Candidates 缺席不挂双路由（Files
 			// 同判例）；path/resume-state 依赖均为组级前置，随组挂载
 			if cfg.Candidates != nil {
-				sr.Post("/{id}/candidates", postCandidatesHandler(sdeps))
+				// 幂等执法（U-C-01 T3/C-7）：契约 §2.4 强制三端点之二（POST 幂等，
+				// GET 无副作用不裹）
+				sr.Post("/{id}/candidates", withIdempotency(cfg.IdemStore, postCandidatesHandler(sdeps)))
 				sr.Get("/{id}/candidates", getCandidatesHandler(sdeps))
 			}
 			// GET relay-offer（U-M2-03 T2）：RelayOffer 缺席不挂（Files/Candidates
@@ -318,7 +326,8 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		r.Route("/api/v1/diag", func(dr chi.Router) {
 			dr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
 			dd := diagDeps{Diag: cfg.Diag, Pool: cfg.Pool, Limiter: cfg.Limiter}
-			dr.Post("/checks", postDiagChecksHandler(dd))
+			// 幂等执法（U-C-01 T3/C-7）：契约 §2.4 强制三端点之三
+			dr.Post("/checks", withIdempotency(cfg.IdemStore, postDiagChecksHandler(dd)))
 			dr.Get("/checks/{id}", getDiagCheckHandler(dd))
 			dr.Get("/policy", getDiagPolicyHandler(dd))
 		})

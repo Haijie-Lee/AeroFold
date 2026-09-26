@@ -323,6 +323,9 @@ func main() {
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
 		Sessions: sessionSvc, Files: filesSvc, Candidates: candStore,
 		Diag: diagSvc, Tus: tusSvc,
+		// 幂等执法存储（U-C-01 T3/C-7）：契约 §2.4 三端点强制——复用同一 redis
+		// 客户端实例，经 NewIdemStore 适配防 redisc.Client 泄入路由层
+		IdemStore: httpapi.NewIdemStore(redis),
 		// 会合面注入（U-M2-03 T5）：RelayOffer 挂 GET relay-offer 路由 + accept
 		// 双推；WSInboundRate 为每连接入站令牌桶速率（0 → 组件出厂默认）。
 		// RelayQuota 挂 POST/GET relay-usage 双路由（U-M2-06 T1，恒装配）
