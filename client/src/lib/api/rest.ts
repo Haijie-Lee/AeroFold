@@ -4,6 +4,11 @@
 import type { RelayOffer } from "../../state/store";
 
 const LS_KEY = "aerofold.device.v1";
+// 401 自愈熔断键/窗长（T9 浏览器轨实证：SendScreen demo 轮询 dev-receiver-01 在真服务端必
+// 401，原先每次命中都重注册 → 数分钟数百次 register 风暴）。语义：距上次自愈 <60s 的 401
+// 一律走错误路径不注册；真 token 过期场景窗后下次 401 仍可自愈（至多延迟一个窗长）。
+const SELFHEAL_KEY = "aerofold.selfheal.v1";
+const SELFHEAL_WINDOW_MS = 60_000;
 
 export interface DeviceIdentity {
   device_id: string;
@@ -73,10 +78,20 @@ export async function apiFetch(
   headers.set("Authorization", `Bearer ${dev.token}`);
   const res = await fetch(path, { ...init, headers });
   // mock 内存态重启自愈：旧存档 token 失效 → 401 DEVICE_AUTH_FAILED → 清档重注册，重放恰一次
-  // （retried 参数防循环）；生产 token 过期换新同路径（对齐挂起①）
+  // （retried 参数防循环）；生产 token 过期换新同路径（对齐挂起①）。
+  // 熔断推理（何时注册/何时不注册）：① 401+DEVICE_AUTH_FAILED 且距上次自愈 ≥60s（或无记录）
+  // → 先同步置时间戳再清档重注册→重放原请求恰一次（时间戳在首个 await 前写定，同窗并发 401
+  // 至多一轮注册）；② 窗口内（<60s）再遇 401——含 demo 轮询 dev-receiver-01 的无关 401——
+  // 原样透传给调用方走错误路径，不重试不注册（T9 注册风暴熔断面）；③ 重放后仍 401
+  // （retried=true）不再进本分支；真 token 过期在下一窗口仍可自愈。
   if (res.status === 401 && !retried) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
-    if (body?.error === "DEVICE_AUTH_FAILED") {
+    // `|| 0` 兜 null/垃圾值：无记录按 0 → Date.now()-0 恒 ≥ 窗长，首次自愈必放行
+    const cooled =
+      Date.now() - (Number(localStorage.getItem(SELFHEAL_KEY)) || 0) >= SELFHEAL_WINDOW_MS;
+    if (body?.error === "DEVICE_AUTH_FAILED" && cooled) {
+      // 先置位再自愈：时间戳同步落盘，防同窗并发 401 各自触发一轮注册
+      localStorage.setItem(SELFHEAL_KEY, String(Date.now()));
       forgetDevice();
       await ensureDevice();
       return apiFetch(path, init, true);
