@@ -1,9 +1,9 @@
 //! PartFile .part 定位写入器（plan §4 C-4）。
 //!
 //! 文件面 = `<root>/<session_san>/f{file_id}.part`：handle 常驻本体的 seek 定位写 +
-//! 逐片 flush + 转正 rename。落盘序契约（C-4 钉死）：`.part write+flush → SQLite
-//! insert+commit → ACK`——本模块承载前半（write_chunk 的 flush 即 ACK 前置条件的
-//! .part 半边，SQLite 半边在 store.record_chunk）；崩溃窗口任一点断电，失步方向
+//! 逐片 sync_data + 转正 rename。落盘序契约（C-4 钉死）：`.part write+sync_data →
+//! SQLite insert+commit → ACK`——本模块承载前半（write_chunk 的 sync_data 即 ACK
+//! 前置条件的 .part 半边，SQLite 半边在 store.record_chunk）；崩溃窗口任一点断电，失步方向
 //! 单向安全（.part 有数据而位图无 → 重启后不在位图 → send 重传覆写同偏移幂等，
 //! FR-6.8 对偶），doc 钉此不变量。会话目录净化复用 [`crate::store::sanitize_session`]
 //! （C-9 同源规则，禁两处各写一份防漂移）。
@@ -52,17 +52,21 @@ impl PartFile {
         Ok(PartFile { file, part_path })
     }
 
-    /// 定位写一个分片（C-4 落盘序前半）：seek idx×chunk_size → write_all → flush。
-    /// 返回 = .part 半边已落（数据交 OS）；ACK 还须等 SQLite commit（引擎层 C-5 序），
-    /// doc 钉：**ACK 前置条件 = .part flush + SQLite commit 双落**（synchronous=FULL
-    /// 只钉 SQLite 半边，本 flush 钉 .part 半边）。chunk_size 由调用点传入而非 open
+    /// 定位写一个分片（C-4 落盘序前半）：seek idx×chunk_size → write_all → sync_data。
+    /// 返回 = .part 半边已 fsync 落盘；ACK 还须等 SQLite commit（引擎层 C-5 序），
+    /// doc 钉：**ACK 前置条件 = .part sync_data + SQLite commit 双落**（synchronous=FULL
+    /// 只钉 SQLite 半边，sync_data 钉 .part 半边——File::flush 对文件是文档化 no-op，
+    /// 真冲刷只能 sync_data；每分片一次 fsync 相对每片的 SQLite commit 代价可忽略）。
+    /// chunk_size 由调用点传入而非 open
     /// 持有：偏移语义锚在引擎单源（HELLO.chunk_size），PartFile 不必知会话参数。
     /// 乱序 idx 合法（BITMAP 差集补传天然乱序）；同偏移重写 = 覆写幂等（C-4）。
     pub fn write_chunk(&mut self, idx: u32, chunk_size: u64, bytes: &[u8]) -> io::Result<()> {
         let offset = u64::from(idx) * chunk_size;
         self.file.seek(SeekFrom::Start(offset))?;
         self.file.write_all(bytes)?;
-        self.file.flush()
+        // File::flush 对文件是文档化 no-op——ACK 前置的 .part 半边必须真 fsync；
+        // sync_data 不追元数据，每分片一次的代价相对 SQLite commit 可忽略
+        self.file.sync_data()
     }
 
     /// 转正（C-4：全文件 VERIFY ok 后）——同目录 rename .part → final_name。
@@ -74,11 +78,11 @@ impl PartFile {
     /// 事实续判，单向安全。final_name 来自 HELLO files[].name，wire decode 已挡
     /// `/` `\` NUL（C-3），同目录拼接无路径穿越面。
     pub fn finalize(self, final_name: &str) -> io::Result<()> {
-        let Self {
-            mut file,
-            part_path,
-        } = self;
-        file.flush()?; // rename 前兜底冲刷（write_chunk 已逐片 flush，此保 finalize 单独调用亦完整）
+        let Self { file, part_path } = self;
+        // rename 前钉数据块（断电序：rename 元数据若先落而数据页未落，最终文件被
+        // verified 判真却是撕裂内容）；write_chunk 已逐片 sync_data，此保 finalize
+        // 单独调用亦完整
+        file.sync_data()?;
         drop(file); // 先关 handle 再 rename：Windows 持打开句柄 rename 依赖 share-delete 放行，关后跨平台最稳
         let target = part_path
             .parent()

@@ -33,7 +33,7 @@ use crate::error::RecvError;
 use crate::event::{RecvEvent, RecvEventSink};
 use crate::partfile::PartFile;
 use crate::report::RecvReport;
-use crate::store::{sanitize_session, FileRow, RecvStore};
+use crate::store::{FileRow, RecvStore};
 
 /// CRC-32/Castagnoli（契约 C-4：crc crate CRC_32_ISCSI；镜像 send crc32c 单源——禁
 /// crc32fast IEEE 多项式静默分叉）。
@@ -75,15 +75,13 @@ where
             return Err(RecvError::Protocol("session_id mismatch with hint"));
         }
     }
-    // 恢复判定表（C-5 彩排 F5）：db 存在 → 载 meta+files 与 HELLO 三元组比对（全符 =
-    // 恢复态，任一不符 = StateCorrupt）；否则（db 不存在，或 db 在而 meta 不全的半初始化
-    // 库）一律 init_files 新态——init_files 单事务全清，脏行无叠加面。
+    // 恢复判定表（C-5 彩排 F5）：载 meta+files 与 HELLO 三元组比对（全符 = 恢复态，
+    // 任一不符 = StateCorrupt）；meta 缺一律 init_files 新态——open 即建库（Connection::open
+    // 建文件），db 文件存在性不构成分支（U-R-01 终审删恒真守卫），分支面 = meta 有无：
+    // 首会话库 / init 前崩溃的半初始化库均走 init_files 单事务全清，脏行无叠加面。
     // store 依 HELLO 自带 session_id 定位（接收端无先验身份，目录键只能锚对端宣称值）。
-    let db_path = root
-        .join(sanitize_session(&hello.session_id)?)
-        .join("recv.db");
     let mut store = RecvStore::open(&root, &hello.session_id)?;
-    let resumed = db_path.exists() && reconcile(&hello, &store)?;
+    let resumed = reconcile(&hello, &store)?;
     if !resumed {
         store.init_files(&hello.files, hello.chunk_size)?;
     }
@@ -252,7 +250,7 @@ impl<K: RecvEventSink> RecvCore<K> {
             ));
             return Ok(());
         }
-        // 新分片写穿透三步（C-4 落盘序，ACK 前置 = .part flush + SQLite commit 双落）：
+        // 新分片写穿透三步（C-4 落盘序，ACK 前置 = .part sync_data + SQLite commit 双落）：
         // commit 返回才可入批——崩溃窗口任一点断电，失步方向单向安全（FR-6.8 对偶）
         let part =
             self.parts[fid].get_or_insert(PartFile::open(&self.root, &self.sid, hdr.file_id)?);
@@ -306,6 +304,12 @@ impl<K: RecvEventSink> RecvCore<K> {
         fid: u8,
         wr: &mut W,
     ) -> Result<(), RecvError> {
+        // verified 幂等卫（U-R-01 终审 P3）：非合规对端对已完结文件重发 DONE 时不得二次
+        // complete_file——双扣 remaining 会令环提前收口漏收余件、Finish 计数失真；
+        // 已 verified 者静默吞帧（对端重发本身违 C-8 恰一对，容错不扩权、零帧回）
+        if self.verified[fid as usize] {
+            return Ok(());
+        }
         // F3：VERIFY 前先冲尾部残批（<batch_n 的积累必须先于裁决落线——ACK 是分片事实，
         // VERIFY 是整文件裁决，裁决不得先于事实）
         self.flush_acks(wr).await?;
@@ -478,7 +482,9 @@ impl<K: RecvEventSink> RecvCore<K> {
 
     /// 会话结算（C-6 SessionDone + F10 report 口径）：计数全按本 run_recv 生命周期累计。
     fn finish(mut self) -> RecvReport {
-        let files_verified = self.files.len();
+        // verified 位实数而非 files.len() 硬编码——硬编码会把「环提前收口/少收」伪装成
+        // 全成，报告必须如实反映本会话完结面（U-R-01 终审 P3 钉死）
+        let files_verified = self.verified.iter().filter(|v| **v).count();
         let bytes_total = self.bytes_total;
         self.sink.on_event(RecvEvent::SessionDone {
             files_verified,
@@ -495,8 +501,9 @@ impl<K: RecvEventSink> RecvCore<K> {
 
 /// 恢复判定表（C-5 彩排 F5；镜像契约 C-10 三元组比对）。返 true = 恢复态（BITMAP 从
 /// chunks 表出）；false = 新态。任一身份不符 = StateCorrupt 禁静默（处置权在调用方：
-/// 清库重开或放弃，C-10 对偶）。meta 不全（load 返 None = open 后 init 前崩溃的半初始化
-/// 库）非错，按新态重 init——init_files 单事务全清脏行，store 层已钉定无叠加面。
+/// 清库重开或放弃，C-10 对偶）。meta 缺（load 返 None = 首会话库——open 即建文件而无
+/// meta，或 init 前崩溃的半初始化库）非错，按新态重 init——init_files 单事务全清脏行，
+/// store 层已钉定无叠加面。
 /// session_id 分支在本 crate 写入面下不可达（db 路径即按 san(session_id) 键控 + open
 /// 幂等回写同值），保留为防御分支：open 回写语义若变更，此处先炸而非静默错配。
 fn reconcile(hello: &Hello, store: &RecvStore) -> Result<bool, RecvError> {
@@ -1783,6 +1790,79 @@ mod tests {
             std::fs::read(session_dir(&root).join("f0.bin")).unwrap(),
             good,
             "verified=1 且 .part 已失：跳过 rename，终盘原样"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// verified 幂等卫（U-R-01 终审 P3，脚本 sender 形态）：file0 verified 后、file1
+    /// 未完时（remaining>0 环仍在读帧）非合规对端重发 DONE{0}——不二次 complete_file
+    /// （双扣 remaining 会令环提前收口漏收 file1）、恰一对 ACK→VERIFY 零多余裁决帧、
+    /// 报告 files_verified 按 verified 位实数。
+    #[tokio::test]
+    async fn resend_done_after_verified_is_idempotent() {
+        let root = temp_dir("done-dup");
+        let c0: Vec<u8> = (0..100u8).collect();
+        let c1: Vec<u8> = (100..200u8).collect();
+        let h = hello_for(&[&c0, &c1], CS);
+        let (mut client, server) = duplex_pair();
+        client.write_all(&hello_frame(&h)).await.unwrap();
+        client.write_all(&chunk_frame(0, 0, &c0)).await.unwrap();
+        client.write_all(&done_frame(0)).await.unwrap();
+        // 重发 DONE{0} 必须此刻入队：file0 已 verified 而 file1 未到——卫缺席时此帧
+        // 触发二次 complete_file，remaining 提前归零、file1 数据被弃
+        client.write_all(&done_frame(0)).await.unwrap();
+        client.write_all(&chunk_frame(1, 0, &c1)).await.unwrap();
+        client.write_all(&done_frame(1)).await.unwrap();
+        let sink = SharedSink::default();
+        let report = run_recv(
+            server,
+            root.clone(),
+            None,
+            RecvConfig::default(),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            RecvReport {
+                files_verified: 2,
+                bytes_total: 200,
+                chunks_acked: 2,
+                retransmits_seen: 0,
+            },
+            "remaining 不双扣：file1 照常收口，files_verified 按 verified 位实数"
+        );
+        let (t, _) = next_frame(&mut client).await;
+        assert_eq!(t, FrameType::Bitmap);
+        let (t, _) = next_frame(&mut client).await;
+        assert_eq!(t, FrameType::Bitmap);
+        let (t, p) = next_frame(&mut client).await;
+        assert_eq!(t, FrameType::Ack);
+        assert_eq!(decode_ack(&p).unwrap().acks, vec![(0, 0)]);
+        let (t, p) = next_frame(&mut client).await;
+        assert_eq!(t, FrameType::Verify);
+        assert_eq!(decode_verify(&p).unwrap().file_id, 0);
+        // 卫缺席时此处 = 第二帧 VERIFY(0)（分支一补裁决）而非 file1 的尾批 ACK
+        let (t, p) = next_frame(&mut client).await;
+        assert_eq!(t, FrameType::Ack);
+        assert_eq!(decode_ack(&p).unwrap().acks, vec![(1, 0)]);
+        let (t, p) = next_frame(&mut client).await;
+        assert_eq!(t, FrameType::Verify);
+        assert_eq!(decode_verify(&p).unwrap().file_id, 1);
+        assert!(
+            matches!(read_frame(&mut client, &mut Vec::new()).await, Ok(None)),
+            "重发 DONE 零帧回（静默吞），线上无多余裁决帧"
+        );
+        assert_eq!(
+            sink.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|ev| matches!(ev, RecvEvent::FileVerified { file_id: 0 }))
+                .count(),
+            1,
+            "重发 DONE 不得二次 complete_file（FileVerified{{0}} 恰一次）"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
