@@ -377,6 +377,44 @@ pub fn send_status(session_id: String) -> String {
     crate::send_engine::send_status(&session_id).to_string()
 }
 
+// ---- U-R-02 T1（C-2/C-4）：接收应答命令两薄壳 ----
+
+/// answer_start 薄壳（C-2/C-4 逐字段）：recv_root 用 C-2 default_recv_root（env
+/// AEROFOLD_RECV_DIR/app_data/recv 三分支）；组装逻辑全在 recv_answer（壳/核切分
+/// 同 send_start 判例，本壳零逻辑）。probe_counts 归 T2（plan §5-T2）。
+#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字，禁为 lint 凑结构体改签名
+#[tauri::command]
+pub async fn answer_start(
+    app: tauri::AppHandle,
+    session_id: String,
+    ticket: String,
+    relay_urls: Vec<String>,
+    sid: String,
+    rate_hint: Option<u16>,
+    strict: bool,
+    stun_servers: Vec<String>,
+) -> Result<(), CmdError> {
+    let recv_root = crate::recv_answer::default_recv_root(&app);
+    crate::recv_answer::answer_start(
+        app,
+        session_id,
+        ticket,
+        relay_urls,
+        sid,
+        rate_hint,
+        strict,
+        stun_servers,
+        recv_root,
+    )
+    .await
+}
+
+/// answer_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
+#[tauri::command]
+pub fn answer_cancel(session_id: String) -> bool {
+    crate::recv_answer::cancel_answer(&session_id)
+}
+
 // ---- presence 命令（T8）：状态镜像 + presence://status 事件广播 ----
 
 /// T8 壳：AppHandle 适配 EventSink（C-3 切分的壳侧半）——镜像状态供

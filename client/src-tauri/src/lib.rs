@@ -2,6 +2,8 @@ pub mod commands;
 pub mod identity;
 pub mod presence;
 pub mod rest;
+// U-R-02 T1（plan §5-T1/C-2）：接收应答引擎壳层组装模块；answer 两命令注册见 generate_handler
+pub mod recv_answer;
 // U-C-03 T1（plan §5-T1）：发送引擎壳层组装模块；命令注册在 T2（plan §5-T2）
 pub mod send_engine;
 // U-C-04 T1（C-1）：设置持久化（严格直连开关单一源）；命令注册见 generate_handler
@@ -16,6 +18,7 @@ pub fn run() {
         // 四命令全列（C-3/T8 步骤 3b）+ U-C-03 T2 五命令（C-4：发送三薄壳+身份/基址两只读）
         // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）+ U-C-04 T1 两命令（C-1 设置面）
         // + U-C-04 T2 一命令（C-4：connect.candidates 帧转发 pending 表）
+        // + U-R-02 T1 两命令（C-2/C-4：接收应答起跑/取消；probe_counts 归 T2）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -29,7 +32,9 @@ pub fn run() {
             commands::sign_ws_nonce,
             commands::get_settings,
             commands::set_settings,
-            commands::punch_peer_candidates
+            commands::punch_peer_candidates,
+            commands::answer_start,
+            commands::answer_cancel
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

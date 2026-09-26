@@ -201,3 +201,60 @@ export function setSettings(strictDirect: boolean): Promise<Settings> {
 export function punchPeerCandidates(sessionId: string, candidates: unknown): Promise<void> {
   return invoke<void>("punch_peer_candidates", { sessionId, candidates });
 }
+
+/* ---- U-R-02 T1（C-2/C-4）：接收应答命令面 + recv-event 订阅 ---- */
+
+/** answer_start 入参（C-2 逐字段）：guest 侧 acceptSession 后起跑；rate_hint 为
+    relay offer 的 rate_hint，null = 引擎默认；strict = 严格直连开关（弹窗 accept
+    时自 getSettings 读取）+ stun_servers = offer 逐字透传（strict 面消费）。 */
+export interface AnswerStartArgs {
+  session_id: string;
+  ticket: string;
+  relay_urls: string[];
+  sid: string;
+  rate_hint: number | null;
+  strict: boolean;
+  stun_servers: string[];
+}
+
+/** 组装接收应答会话（Rust 壳全包建连/strict 七步流/run_recv 全环；recv_root 壳内
+    三分支派生，前端零路径面）。 */
+export function answerStart(args: AnswerStartArgs): Promise<void> {
+  // Tauri 桥参数面默认 camelCase（sendStart 同判例）——入参接口保持 snake_case 与
+  // store offer 同形，大小写映射收口在本薄层
+  return invoke<void>("answer_start", {
+    sessionId: args.session_id,
+    ticket: args.ticket,
+    relayUrls: args.relay_urls,
+    sid: args.sid,
+    rateHint: args.rate_hint,
+    strict: args.strict,
+    stunServers: args.stun_servers,
+  });
+}
+
+/** 取消运行中接收会话；返回是否确有会话被取消（幂等：无在册 false）。 */
+export function answerCancel(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("answer_cancel", { sessionId });
+}
+
+/** recv-event 载荷（C-2/F8 RecvSafePayload 镜像；映射表同源逐字——Rust 侧改表必
+    同步此处。G4：永不含完整 session_id/ticket/绝对路径/token）。 */
+export type RecvEventPayload =
+  | { type: "session-started"; files: number; total_bytes: number }
+  | {
+      type: "file-progress";
+      file_id: number;
+      acked_in_file: number;
+      total_in_file: number;
+    }
+  | { type: "file-verified"; file_id: number }
+  | { type: "protocol-note"; note: string }
+  | { type: "session-done"; files_verified: number; bytes_total: number }
+  | { type: "recv-report"; result: "ok"; files_verified: number; bytes_total: number }
+  | { type: "recv-report"; result: "error"; error_code: string };
+
+/** 订阅 recv-event（Rust 壳 RecvEvent 桥；终态 recv-report 同名事件，T3 状态机消费）。 */
+export function onRecvEvent(handler: (p: RecvEventPayload) => void): Promise<UnlistenFn> {
+  return listen<RecvEventPayload>("recv-event", (e) => handler(e.payload));
+}

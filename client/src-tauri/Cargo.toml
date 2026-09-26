@@ -36,4 +36,6 @@ aerofold-transport-relay = { path = "../../crates/aerofold-transport-relay" }
 # U-C-04 T0（plan §5-T0）：strict 直连策略层 FPX codec/QUIC 确立面；path 依赖禁写版本字段（同上判例）
 aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }
 aerofold-send = { path = "../../crates/aerofold-send" }
+# U-R-02 T1（plan C-2 前置）：接收应答引擎 run_recv/RecvEvent 面接入；path 依赖禁写版本字段（同上判例）
+aerofold-recv = { path = "../../crates/aerofold-recv" }
 aerofold-wire = { path = "../../crates/aerofold-wire" }
