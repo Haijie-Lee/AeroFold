@@ -21,16 +21,16 @@
 - fail-open 纪律：PG 不可用 → 配额判定放行 + warn + 计数（限额是成本闸非安全闸）；上报/查询路径如实 503（fail-open 只保护判定路径）。
 - rate_hint：mint 时纯函数策略（relayoffer 包），默认关/unlimited → 恒 0；四钉语义见 wire-contract-relay.md C.12。
 
-## 覆盖面（含 WS 盲区明示）
+## 覆盖面（WS 推送面 D-15 裁定，原盲区已收口）
 
 | 面 | 配额闸 | rate_hint |
 |---|---|---|
 | server REST `GET relay-offer` | 429（U-M2-06 T2） | 策略填充（U-M2-06 T3） |
 | relay-usage 上报/查询（REST） | 记账+余量面（T1） | 不适用 |
 | m2relay `/pair` WS 升级前 | breaker 503（T4） | 不适用 |
-| **WS 自动推送面（`connect.session_offer`）** | **盲区，挂 U-M2-08** | **盲区（推送载荷恒 0），挂 U-M2-08** |
+| **WS 自动推送面（`connect.session_offer`）** | **配额不前置执法——执法点维持三处（pair accept/relay-offer GET/relay-usage 记账），D-15 裁定** | **rate_hint 已填充（U-M2-08）** |
 
-> WS 推送面盲区诚实登记：闸面设计随客户端 relay-usage 上报闭环一并裁定（单侧闸=半覆盖语义，R2-A9）；详见 plan §0 挂起表与 C.12 覆盖面注记。
+> WS 推送面裁定（2026-09-26 U-M2-08，D-15）：推送面已补 rate_hint 填充；配额不前置执法——执法点维持 pair accept / relay-offer GET / relay-usage 记账三处。
 
 ## env 表
 
@@ -56,8 +56,8 @@ D20 探针时长实测裁决（5s vs 30s）挂起（触发器 = 中继通道可�
 | D20 探针时长实测裁决（5s vs 30s） | 中继通道可用性恢复（KI-018 触发；测量程序已钉 U-M1-07 plan v3.1）——**【2026-09-25 勾销→ADR-0009：维持 5s】** |
 | rx 8MiB/s 中继限速裁决 | 同上（shaper 默认参数本单元不动）——**【2026-09-25 U-M2-07 终裁：维持（三网实测 4.19Mbps≪67Mbps）】** |
 | 客户端 relay-usage 上报发送侧（Rust） | U-M2-08 真链路集成（Scope Change 已裁定） |
-| **WS 自动推送面（connect.session_offer）的配额闸** | 本单元执行点=server REST GET relay-offer（429）+m2relay /pair 升级前 breaker；WS 推送面（server httpapi pushSessionOffers，有 DB 可查账）的配额闸挂 U-M2-08——闸面设计随客户端上报闭环一并裁定（单侧闸=半覆盖语义，R2-A9）；本单元证据诚实登记此残余口径 |
-| **WS 自动推送面的 rate_hint**（推送载荷恒 0 无策略面，R1-F12） | 同上——hint 仅 REST GET 策略面生效；推送面闸随 U-M2-08 闸面重评一并（理由同配额行 R2-A9） |
+| **WS 自动推送面（connect.session_offer）的配额闸** | ——**【2026-09-26 U-M2-08 T7 终裁：配额不前置执法（D-15）——执法点维持 pair accept / relay-offer GET / relay-usage 记账三处】** |
+| **WS 自动推送面的 rate_hint**（原推送载荷恒 0，R1-F12） | ——**【2026-09-26 U-M2-08 T7 已填充：推送面消费同一 Hint 闭包（与 GET relay-offer 同源同短路）；默认部署 hint 关=0】** |
 | m2relay per-sid 权威计量导出 | 配额规避行为/审计需求出现 |
 | breaker 降速模式（throttle） | 拒斥式熔断生产实证过钝 |
 | m2relay 多实例化 | 单实例拓扑假设失效（进程内 breaker 需重设计） |

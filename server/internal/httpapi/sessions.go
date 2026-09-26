@@ -272,8 +272,9 @@ func acceptSessionHandler(d sessionDeps) http.HandlerFunc {
 			slog.Warn("session event delivered to 0 connections", "event", eventPairAccepted, "session_id", rec.ID)
 		}
 		// connect.session_offer 双推（U-M2-03 T2；C.12 时机「插入点 = pair.accepted
-		// 发出后」逐字）。RelayOffer 缺席/key 未配在此内部跳过，不影响 accept 200 主面
-		pushSessionOffers(d, rec)
+		// 发出后」逐字）。RelayOffer 缺席/key 未配在此内部跳过，不影响 accept 200 主面；
+		// r.Context() 透传 = rate_hint 的 EvaluatePair 与 GET 面同源（U-M2-08 T7）
+		pushSessionOffers(r.Context(), d, rec)
 		writeJSON(w, http.StatusOK, struct{}{})
 	}
 }

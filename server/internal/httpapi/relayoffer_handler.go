@@ -12,6 +12,7 @@ package httpapi
 // auth.Middleware 承载；GET 不限流（sessions 组既有 GET 同口径）。
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"math"
@@ -65,7 +66,13 @@ func relayRoleOf(rec session.Record, deviceID string) string {
 // 当前连接集（Hub 无离线缓冲，晚建连走 GET 兜底），0 投递记 warn（hub 注释承诺）。
 // RelayOffer 缺席静默跳过（nil 容忍判例）；key 未配跳过+计数+首次 warn——offer
 // 是信令增强面，任何失败不阻断 accept 200 主面（plan §3.7 降级语义）。
-func pushSessionOffers(d sessionDeps, rec session.Record) {
+//
+// rate_hint 填充（U-M2-08 T7；D-15 裁定推送不执法）：verdict 为 pair 级，循环外
+// 单次评估双角色共享（与 GET relay-offer 面同源 EvaluatePair，缺省=放行形态逐字
+// 同款）；EvaluatePair 失败已在 Evaluate 内收口为 Degraded 放行 Verdict → 短路
+// 恒 0 且不阻断推送——推送=通知面，永不因配额查询失败停推（429 语义不进推送通道，
+// 执法点维持 pair accept + relay-offer GET + relay-usage 记账三处）。
+func pushSessionOffers(ctx context.Context, d sessionDeps, rec session.Record) {
 	if d.RelayOffer == nil {
 		return
 	}
@@ -73,12 +80,24 @@ func pushSessionOffers(d sessionDeps, rec session.Record) {
 		warnTicketKeyOnce()
 		return
 	}
+	// 与 GET 面 :119-126 逐字同款的缺省/评估形态；err 显式弃用（同 GET 面——
+	// Evaluate 收口后 Degraded 位即失败证据）
+	v := relayquota.Verdict{Allowed: true, Unlimited: true, Left: math.MaxInt64}
+	if d.RelayQuota != nil {
+		v, _ = d.RelayQuota.EvaluatePair(ctx, rec.SenderDeviceID, rec.ReceiverDeviceID, time.Now().UTC())
+	}
 	for _, deviceID := range []string{rec.SenderDeviceID, rec.ReceiverDeviceID} {
 		p, err := d.RelayOffer.Payload(rec.ID, relayRoleOf(rec, deviceID))
 		if err != nil {
 			// RoleMapping 冻结正确时 ErrBadRole 不可达；防御性留痕不阻断主面
 			slog.Warn("session offer assemble failed", "session_id", rec.ID, "err", err)
 			continue
+		}
+		// rate_hint 策略填充（U-M2-08 T7）：三短路与 GET 面逐字同款（Degraded /
+		// nil quota / nil Hint → 保持 Payload 字面 0）；入参 = verdict 透传，
+		// 禁二次查账（R1-F3 同源）
+		if !v.Degraded && d.RelayQuota != nil && d.RelayOffer.Hint != nil {
+			p.RateHint = d.RelayOffer.Hint(v.Left, v.Unlimited)
 		}
 		obs.CountRelayOffer("minted")
 		if n := d.Hub.Send(deviceID, eventConnectSessionOffer, p); n == 0 {
