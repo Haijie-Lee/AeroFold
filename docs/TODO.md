@@ -20,3 +20,5 @@
 | 2026-09-26 | cache_root 生命周期治理挂起（C-13：容量上限/LRU/过期清扫——abandoned 与 SourceLost/CacheLowSpace/StateCorrupt 例外路径镜像残留无引擎内清理路径；归属=壳层）【2026-09-26 U-C-03 报备：接线批已到未做实现，触发改写顺延】 | U-C-03 已接线，实现面归接收端程序/壳层后续批 | open |
 | 2026-09-26 | 全仓 rustfmt style_edition 漂移（T3 实证：aerofold-wire lib.rs 131 行/aerofold-report 169 行 rustfmt --check diff，toolchain 1.98.1 规则变迁所致既往面，GC5 fmt 闸已收窄为新代码面） | toolchain 对齐批/下一次 rust crate 大改——届时整仓重排单批落地 | open |
 | 2026-09-26 | controller_consumed_prefix_reported flake 观察行（U-C-02 收尾全 workspace 首跑红：transport-quic controller.rs Promoted 断言失败于并发负载；隔离 3/3 绿+全量复跑绿+Cargo.lock vs main 纯增量零既有包变动佐证与本单元无关；GC8 分诊=flake 第 1 次，两次独立复现才升级处置） | 下次全 workspace 跑再红时（第二次复现即按 flake 升级：锁单测串行或修时序依赖） | open |
+| 2026-09-26 | 严格模式 FPX 信道信任模型注记：FPX 经 relay 控制信道交换（U-C-04 裁定 D-C2a）与架构页 p2p-direct-path.md 信任模型节一致性已核——信道=Noise-E2E 中继信道，strict 复用控制面不违「禁中继兜底」数据面语义 | p2p-direct-path.md 修订或安全复审时批补注 strict 分支 | open |
+| 2026-09-26 | punch.rs while_let_loop workspace clippy 存量债 1 条（75b9bb1 前已存在，transport-quic 非触碰面——U-C-04 实证） | 下次 crates 批 | open |
