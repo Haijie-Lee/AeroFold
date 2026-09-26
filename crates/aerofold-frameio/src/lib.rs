@@ -1,43 +1,82 @@
 //! 帧信封异步 I/O 助手（契约 C-1 的流读写面）。
 //!
-//! C-13 边界：本版驻 aerofold-send，aerofold-recv 收编时提取共用（挂起项，禁现在抽 crate）。
+//! **U-R-01 收编自 aerofold-send（2026-09-26），双 crate 共用（U-C-02 TODO 触发）**：
+//! send/recv 两引擎同吃本 crate 的帧读写面；收编时做错误型重构——原 read_frame/FrameReader
+//! 返 `SendError`（frameio 禁依赖 send，逐字平移编译不可能），改返本 crate 自有
+//! [`FrameError`]（`Io`/`Protocol(TransferError)`），会话层静态串映射归各引擎（send 侧落
+//! aerofold-send error.rs 的 `From<FrameError>`）。
 //! EOF 判定口径：帧头前 0 字节干净收尾 = 会话正常终结（`Ok(None)`）；头/body 中途断 =
-//! `SendError::Io(UnexpectedEof)`——两义必须分开，前者是对端合法收尾，后者是线被掐断。
+//! `FrameError::Io(UnexpectedEof)`——两义必须分开，前者是对端合法收尾，后者是线被掐断。
 
 use std::io;
 
 use aerofold_wire::transfer::{self, FrameType, TransferError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::error::SendError;
+/// 帧信封 I/O 错误集（U-R-01 收编重构新设；send 侧 SendError 经 From 集中映射）。
+/// 不派生 PartialEq：`Io` 内嵌的 `std::io::Error` 无 PartialEq——测试断言用 `matches!`。
+#[derive(Debug)]
+pub enum FrameError {
+    /// 流 I/O 错（含头/body 中途断的 UnexpectedEof）。
+    Io(io::Error),
+    /// 帧层协议违例，携带类型化 codec 错（TransferError 透传不吞，新增变体编译期兜底）。
+    Protocol(TransferError),
+}
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Display 委托源错：本层只透传一字面（上下文归会话层映射后补充）
+        match self {
+            FrameError::Io(e) => e.fmt(f),
+            FrameError::Protocol(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FrameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // 两变体皆透传源错：Display 只一行，定位细节靠 source 链
+        match self {
+            FrameError::Io(e) => Some(e),
+            FrameError::Protocol(e) => Some(e),
+        }
+    }
+}
+
+impl From<io::Error> for FrameError {
+    fn from(e: io::Error) -> Self {
+        FrameError::Io(e)
+    }
+}
 
 /// 信封头长（C-1：`[len:u32 BE][type:u8]` 恰 5 字节）。
 const HEADER_LEN: usize = 5;
 
-/// 写一帧（plan T6 逐字签名）：encode_frame + write_all + flush。
-/// encode 失败属编程错误面（len 上界由调用方载荷决定），折成 `InvalidInput` io 错上抛。
+/// 写一帧：encode_frame + write_all + flush。
+/// encode 失败属协议面（收编重构：原折成 InvalidInput io 错，现直接携带类型化
+/// TransferError——错误分类更准，行为等价仍为 Err 不吞）。
 pub async fn write_frame<W: AsyncWrite + Unpin>(
     w: &mut W,
     frame_type: FrameType,
     payload: &[u8],
-) -> io::Result<()> {
-    let frame = transfer::encode_frame(frame_type, payload)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+) -> Result<(), FrameError> {
+    let frame = transfer::encode_frame(frame_type, payload).map_err(FrameError::Protocol)?;
     w.write_all(&frame).await?;
-    w.flush().await
+    w.flush().await?;
+    Ok(())
 }
 
-/// 读一帧（plan T6 逐字签名）：5 字节头 + len−1 body。
+/// 读一帧：5 字节头 + len−1 body。
 ///
 /// `buf` = 调用方跨帧复用的载荷暂存：调用后内容恰为本帧 payload（len−1 字节），可与返回值
-/// 互为借用解码面（T7 读环每帧复用同一 buf 免反复扩容）；返回 Vec 为载荷所有权副本。
-/// EOF 于头前 = `Ok(None)`；头/body 中途 EOF = `SendError::Io(UnexpectedEof)`（read_exact 语义）；
-/// len=0 / len>MAX_FRAME_LEN / 表外 type = `SendError::Protocol` 静态串（SendError 无
-/// LenZero 变体，C-1 双下上界映射进 Protocol，串值钉死 `len=0` / `frame too large`）。
+/// 互为借用解码面（读环每帧复用同一 buf 免反复扩容）；返回 Vec 为载荷所有权副本。
+/// EOF 于头前 = `Ok(None)`；头/body 中途 EOF = `FrameError::Io(UnexpectedEof)`（read_exact
+/// 语义）；len=0 / len>MAX_FRAME_LEN / 表外 type = `FrameError::Protocol` 类型化变体
+/// （收编重构：原为 send 侧 Protocol 静态串，现携带 TransferError 原始变体）。
 pub async fn read_frame<R: AsyncRead + Unpin>(
     r: &mut R,
     buf: &mut Vec<u8>,
-) -> Result<Option<(FrameType, Vec<u8>)>, SendError> {
+) -> Result<Option<(FrameType, Vec<u8>)>, FrameError> {
     let mut header = [0u8; HEADER_LEN];
     // 首字节独立读以分叉 EOF 两义：整头 read_exact 无法区分「头前干净收尾」与「头中途断」
     let first = r.read(&mut header[..1]).await?;
@@ -45,7 +84,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
         return Ok(None);
     }
     r.read_exact(&mut header[1..]).await?;
-    let (len, frame_type) = transfer::decode_frame_header(&header).map_err(header_codec_err)?;
+    let (len, frame_type) = transfer::decode_frame_header(&header).map_err(FrameError::Protocol)?;
     let body_len = (len - 1) as usize;
     buf.clear();
     buf.resize(body_len, 0);
@@ -53,35 +92,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
     Ok(Some((frame_type, buf.clone())))
 }
 
-/// 帧头解码错的引擎层映射：C-1 两界按 coordinator 钉死串直译，其余落总映射。
-fn header_codec_err(e: TransferError) -> SendError {
-    match &e {
-        // SendError 无 LenZero 变体（C-11），len=0 / len>MAX 一律 Protocol 静态串
-        TransferError::LenZero => SendError::Protocol("len=0"),
-        TransferError::FrameTooLarge { .. } => SendError::Protocol("frame too large"),
-        _ => codec_err(&e),
-    }
-}
-
-/// codec 层 `TransferError` → 会话层 `Protocol` 静态串（穷尽总映射；codec 错透传不吞，
-/// 新增变体由 match 穷尽性在编译期兜底）。
-pub(crate) fn codec_err(e: &TransferError) -> SendError {
-    let why: &'static str = match e {
-        TransferError::FrameTooLarge { .. } => "frame too large",
-        TransferError::LenZero => "len=0",
-        TransferError::UnknownType(_) => "unknown frame type",
-        TransferError::BadVersion(_) => "bad version",
-        TransferError::Json(_) => "control frame json error",
-        TransferError::BadChunkHeader => "bad chunk header",
-        TransferError::BadManifest(_) => "bad manifest",
-        TransferError::IndexOutOfRange => "index out of range",
-        TransferError::DuplicateIndex => "duplicate bitmap index",
-        TransferError::MissingField(_) => "missing field",
-    };
-    SendError::Protocol(why)
-}
-
-/// 帧读取状态机（T7 取消安全读面）：半截帧进度驻本体——单任务 select! 每轮重建的
+/// 帧读取状态机（取消安全读面）：半截帧进度驻本体——单任务 select! 每轮重建的
 /// [`FrameReader::next_frame`] fut 被其他臂抢先取消时，已消费字节安全留存于内部缓冲，
 /// 下次调用自断点续读。与 [`read_frame`] 的分工：read_frame 不可取消（多段 await 被丢
 /// 即丢字节撕裂帧界），供对账段 await 直驱；next_frame 供推送环 select 臂。
@@ -108,7 +119,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     }
 
     /// 读下一完整帧；中途任意 await 点被取消均安全（进度在 self，重入即续）。
-    pub async fn next_frame(&mut self) -> Result<Option<(FrameType, Vec<u8>)>, SendError> {
+    pub async fn next_frame(&mut self) -> Result<Option<(FrameType, Vec<u8>)>, FrameError> {
         if self.header.is_none() {
             while self.hdr_pos < HEADER_LEN {
                 let n = self.r.read(&mut self.hdr[self.hdr_pos..]).await?;
@@ -127,7 +138,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                 self.hdr_pos += n;
             }
             let (len, frame_type) =
-                transfer::decode_frame_header(&self.hdr).map_err(header_codec_err)?;
+                transfer::decode_frame_header(&self.hdr).map_err(FrameError::Protocol)?;
             self.header = Some(frame_type);
             self.body = vec![0u8; (len - 1) as usize];
             self.body_pos = 0;
@@ -190,6 +201,8 @@ mod tests {
     }
 
     /// 头中途断（3/5 字节）= Io UnexpectedEof。
+    // 断言语义等价改写（U-R-01）：原 SendError::Io(e) → FrameError::Io(e)，变体形状与
+    // ErrorKind 判定不变，仅错误宿主换 crate 自有型。
     #[tokio::test]
     async fn truncated_header_is_io_unexpected_eof() {
         let (mut a, mut b) = duplex(64);
@@ -197,7 +210,7 @@ mod tests {
         drop(a);
         let mut buf = Vec::new();
         match read_frame(&mut b, &mut buf).await {
-            Err(SendError::Io(e)) => {
+            Err(FrameError::Io(e)) => {
                 assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
             }
             other => panic!("want Io(UnexpectedEof), got {other:?}"),
@@ -205,6 +218,7 @@ mod tests {
     }
 
     /// body 中途断 = Io UnexpectedEof（头合法声明 4 字节 body，只到 2 字节即收尾）。
+    // 断言语义等价改写（U-R-01）：SendError::Io(e) → FrameError::Io(e)，同上。
     #[tokio::test]
     async fn truncated_body_is_io_unexpected_eof() {
         let (mut a, mut b) = duplex(64);
@@ -215,14 +229,17 @@ mod tests {
         drop(a);
         let mut buf = Vec::new();
         match read_frame(&mut b, &mut buf).await {
-            Err(SendError::Io(e)) => {
+            Err(FrameError::Io(e)) => {
                 assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
             }
             other => panic!("want Io(UnexpectedEof), got {other:?}"),
         }
     }
 
-    /// len=0 → Protocol("len=0")（C-1 下界；头 5 字节即判，body 不读）。
+    /// len=0 → Protocol(LenZero)（C-1 下界；头 5 字节即判，body 不读）。
+    // 断言语义等价改写（U-R-01）：原 SendError::Protocol("len=0") 静态串 →
+    // FrameError::Protocol(TransferError::LenZero) 类型化变体；"len=0" 串即 LenZero 的
+    // send 侧映射（见 error.rs codec_err），两侧同源 C-1 语义。
     #[tokio::test]
     async fn len_zero_is_protocol_len_zero() {
         let (mut a, mut b) = duplex(64);
@@ -230,11 +247,14 @@ mod tests {
         let mut buf = Vec::new();
         assert!(matches!(
             read_frame(&mut b, &mut buf).await,
-            Err(SendError::Protocol("len=0"))
+            Err(FrameError::Protocol(TransferError::LenZero))
         ));
     }
 
-    /// len = MAX+1 → Protocol("frame too large")（C-1 上界恰等合法/+1 拒的读侧形态）。
+    /// len = MAX+1 → Protocol(FrameTooLarge)（C-1 上界恰等合法/+1 拒的读侧形态）。
+    // 断言语义等价改写（U-R-01）：原 SendError::Protocol("frame too large") 静态串 →
+    // FrameError::Protocol(TransferError::FrameTooLarge { .. })；"frame too large" 串即
+    // FrameTooLarge 的 send 侧映射（error.rs codec_err），越界值语义由 len 字段承载。
     #[tokio::test]
     async fn len_over_max_is_protocol_too_large() {
         let (mut a, mut b) = duplex(64);
@@ -244,7 +264,7 @@ mod tests {
         let mut buf = Vec::new();
         assert!(matches!(
             read_frame(&mut b, &mut buf).await,
-            Err(SendError::Protocol("frame too large"))
+            Err(FrameError::Protocol(TransferError::FrameTooLarge { .. }))
         ));
     }
 
@@ -285,7 +305,7 @@ mod tests {
         assert!(matches!(r.next_frame().await, Ok(None)), "clean EOF");
     }
 
-    /// 取消安全（T7 select! 依赖面）：next_frame 消费 2 字节头后被取消，进度必须驻
+    /// 取消安全（select! 依赖面）：next_frame 消费 2 字节头后被取消，进度必须驻
     /// 状态机——重入自断点续读，同帧完整复原而非撕裂。
     #[tokio::test]
     async fn next_frame_survives_cancelled_poll() {
@@ -321,6 +341,7 @@ mod tests {
 
     /// FrameReader EOF 双义与 read_frame 同口径：头前干净收尾 = Ok(None)；头/body 中途断 =
     /// Io(UnexpectedEof)。
+    // 断言语义等价改写（U-R-01）：SendError::Io(e) → FrameError::Io(e)，ErrorKind 判定不变。
     #[tokio::test]
     async fn frame_reader_eof_semantics_match_read_frame() {
         // 头前干净收尾
@@ -334,7 +355,7 @@ mod tests {
         drop(a);
         let mut r = FrameReader::new(b);
         let err = r.next_frame().await.unwrap_err();
-        assert!(matches!(err, SendError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(matches!(err, FrameError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
         // body 中途断（len=10 声明 9B body，只到 1B 即收尾）
         let (mut a, b) = duplex(8);
         a.write_all(&[0x00, 0x00, 0x00, 0x0A, 0x03, 0x01])
@@ -343,6 +364,6 @@ mod tests {
         drop(a);
         let mut r = FrameReader::new(b);
         let err = r.next_frame().await.unwrap_err();
-        assert!(matches!(err, SendError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(matches!(err, FrameError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
     }
 }

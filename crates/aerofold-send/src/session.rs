@@ -28,6 +28,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
+use aerofold_frameio::{read_frame, write_frame, FrameReader};
 use aerofold_wire::transfer::{
     decode_ack, decode_bitmap, decode_verify, encode_chunk, encode_done, encode_hello, AckBatch,
     Bitmap, ChunkHeader, Done, FrameType, Hello, HelloFile, Verify,
@@ -38,9 +39,10 @@ use tokio::time::Instant;
 
 use crate::cache::MirrorCache;
 use crate::config::SendConfig;
-use crate::error::SendError;
+// codec_err = U-R-01 收编后自 frame_io.rs 迁址 error.rs；FrameError→SendError 映射集中
+// 走 error.rs 的 From impl（plan §4 C-2），本文件 `?`/`into()` 调用点零散映射禁新增。
+use crate::error::{codec_err, SendError};
 use crate::event::{EventSink, SendEvent};
-use crate::frame_io::{codec_err, read_frame, write_frame, FrameReader};
 use crate::manifest::FileEntry;
 use crate::report::SendReport;
 use crate::state::{hex_lower, FileState, SessionState};
@@ -290,8 +292,8 @@ impl SendSession {
                         "stream closed before all bitmaps received",
                     ));
                 }
-                // codec/IO 错透传（read_frame 已映射；不吞不改写）
-                Err(e) => return Err(e),
+                // codec/IO 错透传（FrameError 经 error.rs From 映射为 SendError；不吞不改写）
+                Err(e) => return Err(e.into()),
             };
             if frame_type != FrameType::Bitmap {
                 self.sink.on_event(SendEvent::ProtocolNote(

@@ -13,6 +13,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aerofold-frameio"
+version = "0.1.0"
+dependencies = [
+ "aerofold-wire",
+ "tokio",
+]
+
+[[package]]
 name = "aerofold-report"
 version = "0.1.0"
 dependencies = [
@@ -25,6 +33,7 @@ dependencies = [
 name = "aerofold-send"
 version = "0.1.0"
 dependencies = [
+ "aerofold-frameio",
  "aerofold-wire",
  "blake3",
  "crc",

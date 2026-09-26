@@ -2,6 +2,12 @@
 //!
 //! 全部会话错 = run_send 返回 Err 且流被关闭/放弃；引擎不重连（重连 = 调用方以同
 //! session_id 重新 run_send）。手写 Display/Error（零新 dep，thiserror 不在钉版表）。
+//! U-R-01 T0：`codec_err` 自 frame_io.rs 迁址至此 + `From<FrameError> for SendError`
+//! 集中映射落位点（plan §4 C-2）——session.rs 各 frameio 调用点经 `?`/`into()` 走本
+//! 映射，对外 `Protocol(&'static str)` 串值行为等价。
+
+use aerofold_frameio::FrameError;
+use aerofold_wire::transfer::TransferError;
 
 /// 发送引擎会话错误集（C-11 逐字；变体声明顺序与 C-11 文本一致）。
 /// 不派生 PartialEq：`Io`/`CacheIo` 内嵌的 `std::io::Error` 无 PartialEq——测试断言用 `matches!`。
@@ -72,6 +78,43 @@ impl std::error::Error for SendError {
 impl From<std::io::Error> for SendError {
     fn from(e: std::io::Error) -> Self {
         SendError::Io(e)
+    }
+}
+
+/// FrameError → SendError 的映射唯一落位点（U-R-01 T0，plan §4 C-2）：session.rs 所有
+/// frameio 调用点（write_frame/read_frame/FrameReader::next_frame）经 `?` 自动走此 impl。
+/// Io→Io 直传；Protocol(t) → `Protocol(protocol_str(&t))` 静态串——含原 header_codec_err
+/// 特例（LenZero→"len=0"、FrameTooLarge→"frame too large"，串表前两行同值），
+/// 对外 C-11 串值行为与收编前逐点等价。
+impl From<FrameError> for SendError {
+    fn from(e: FrameError) -> Self {
+        match e {
+            FrameError::Io(io) => SendError::Io(io),
+            FrameError::Protocol(t) => SendError::Protocol(protocol_str(&t)),
+        }
+    }
+}
+
+/// codec 层 `TransferError` → 会话层 `Protocol` 静态串（穷尽总映射；codec 错透传不吞，
+/// 新增变体由 match 穷尽性在编译期兜底）。U-R-01 T0 自 frame_io.rs 迁址至此（原
+/// header_codec_err 与其前两行同值特例，随 FrameError 携带类型化错而并入本表）。
+pub(crate) fn codec_err(e: &TransferError) -> SendError {
+    SendError::Protocol(protocol_str(e))
+}
+
+/// 串表本体（codec_err 与 `From<FrameError>` 共用，两处禁各写一份防漂移）。
+fn protocol_str(e: &TransferError) -> &'static str {
+    match e {
+        TransferError::FrameTooLarge { .. } => "frame too large",
+        TransferError::LenZero => "len=0",
+        TransferError::UnknownType(_) => "unknown frame type",
+        TransferError::BadVersion(_) => "bad version",
+        TransferError::Json(_) => "control frame json error",
+        TransferError::BadChunkHeader => "bad chunk header",
+        TransferError::BadManifest(_) => "bad manifest",
+        TransferError::IndexOutOfRange => "index out of range",
+        TransferError::DuplicateIndex => "duplicate bitmap index",
+        TransferError::MissingField(_) => "missing field",
     }
 }
 

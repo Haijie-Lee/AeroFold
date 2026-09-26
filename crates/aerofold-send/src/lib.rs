@@ -13,24 +13,24 @@
 //! - [`cache`]：MirrorCache 镜像缓存（C-9）
 //! - [`session`]：SendSession/run_send 会话核心（C-8 阶段序全环：对账→窗口化推送→写穿透
 //!   ACK→指数退避重传→DONE/VERIFY 终局环）
-//! - [`frame_io`]：C-1 帧信封异步读写助手
+//! - C-1 帧信封异步读写助手 = `aerofold_frameio` crate（U-R-01 收编自本 crate，双 crate
+//!   共用；本 crate 经下方 pub use 转出口保持既有符号路径不变）
 //! - [`report`]：SendReport 会话结算
 
 pub mod cache;
 pub mod config;
 pub mod error;
 pub mod event;
-pub mod frame_io;
 pub mod manifest;
 pub mod report;
 pub mod session;
 pub mod state;
 
+pub use aerofold_frameio::{read_frame, write_frame};
 pub use cache::MirrorCache;
 pub use config::SendConfig;
 pub use error::SendError;
 pub use event::{EventSink, SendEvent, VecSink};
-pub use frame_io::{read_frame, write_frame};
 pub use manifest::{build_manifest, FileEntry};
 pub use report::SendReport;
 pub use session::{run_send, SendSession};
