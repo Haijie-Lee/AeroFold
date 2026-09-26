@@ -1,0 +1,439 @@
+//! Tauri 命令面（U-C-01 T7，C-3）：**壳/核切分**——`*_command` 壳只解 dir（C-10
+//! 解析序）+ 调内核；`*_core` 内核为纯逻辑（&reqwest::Client + &Path 注入），单测
+//! 与 T10 live smoke 直调内核，不经 tauri 壳。
+//!
+//! CONVENTIONS（C-4 错误映射落点，集中此处禁散落）：`CmdError.code` 取码优先级——
+//! 1. 服务端错误信封 `error` 字段**原样采用**（契约 §2.2 码唯一权威在服务端，禁本地改写）；
+//! 2. 信封不可解析时的兜底表（仅传输面降级场景可达）：
+//!    400→VALIDATION_FAILED / 401→DEVICE_AUTH_FAILED / 404→SESSION_NOT_FOUND /
+//!    429→RATE_LIMITED / 其余（含 5xx 与非标码）→INTERNAL_ERROR。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::identity::{self, IdentityError};
+use crate::rest::{self, RestClient, RestError};
+
+/// C-4 逐字：`DeviceInfo{device_id, created}`（serde 字段名=JSON 形态）。
+#[derive(Serialize, Debug)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub created: bool,
+}
+
+/// C-4 逐字：`CmdError{code, message}`（Serialize；前端消费 error.code 分支）。
+#[derive(Serialize, Debug)]
+pub struct CmdError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CmdError {
+    pub fn internal(message: impl Into<String>) -> Self {
+        CmdError {
+            code: "INTERNAL_ERROR".to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<IdentityError> for CmdError {
+    fn from(e: IdentityError) -> Self {
+        // 身份损坏（Corrupt）按 C-10 必须显式上抛为可辨识错误——前端不得静默重注册
+        match e {
+            IdentityError::Corrupt(why) => CmdError {
+                code: "IDENTITY_CORRUPT".to_string(),
+                message: format!("identity file corrupt: {why}"),
+            },
+            other => CmdError::internal(other.to_string()),
+        }
+    }
+}
+
+// ---- C-1 请求/响应体（端点表逐字键名） ----
+
+#[derive(Serialize)]
+struct RegisterRequest {
+    public_key: String,
+    platform: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterResponse {
+    device_id: String,
+    #[serde(default)]
+    #[allow(dead_code)] // server_nonce 仅注册响应留痕；T7 链用 challenge 换新鲜 nonce（C-1：独立 challenge）
+    server_nonce: String,
+}
+
+#[derive(Serialize)]
+struct ChallengeRequest<'a> {
+    device_id: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ChallengeResponse {
+    nonce: String,
+}
+
+#[derive(Serialize)]
+struct TokenRequest<'a> {
+    device_id: &'a str,
+    nonce: &'a str,
+    signature: &'a str,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    device_token: String,
+}
+
+/// 注册链内核（C-3 签名逐字）：已注册短路返回 `created:false`（零出站）；否则走
+/// C-1 全链 generate→register→challenge→sign→token→持久化→`created:true`。
+/// 持久化 token = C-1 换票所得 device_token（C-10 identity.json 的 token 字段）。
+pub async fn register_device_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+) -> Result<DeviceInfo, CmdError> {
+    if let Some(existing) = identity::load_or_none(dir)? {
+        return Ok(DeviceInfo {
+            device_id: existing.device_id,
+            created: false,
+        });
+    }
+    let rest = RestClient::new(client.clone(), server);
+    let mut id = identity::generate();
+    // platform/name：OS 常量派生（≤64/≤128 合约内；幂等重注册同值覆盖无害）
+    let reg: RegisterResponse = rest
+        .post_json(
+            "/api/v1/devices/register",
+            &RegisterRequest {
+                public_key: id.public_key_b64(),
+                platform: std::env::consts::OS.to_string(),
+                name: format!("aerofold-{}", std::env::consts::OS),
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    let ch: ChallengeResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/challenge",
+            &ChallengeRequest {
+                device_id: &reg.device_id,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    // C-1 字节序：签名串 = prefix + nonce 的 UTF-8（前缀常量单源 rest.rs，nonce.go:26 镜像）
+    let signature = rest::sign_nonce(&id.secret_key, &ch.nonce);
+    let tok: TokenResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/token",
+            &TokenRequest {
+                device_id: &reg.device_id,
+                nonce: &ch.nonce,
+                signature: &signature,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    id.device_id = reg.device_id;
+    id.token = tok.device_token;
+    id.server = server.to_string();
+    id.save(dir)?;
+    Ok(DeviceInfo {
+        device_id: id.device_id,
+        created: true,
+    })
+}
+
+/// C-10 dir 解析序（壳层专用）：`AEROFOLD_IDENTITY_DIR` env 优先（单测/T10 live
+/// smoke 注入通道）→ `{app_data_dir}/aerofold`。
+fn resolve_identity_dir(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
+    if let Ok(dir) = std::env::var("AEROFOLD_IDENTITY_DIR") {
+        if !dir.is_empty() {
+            return Ok(PathBuf::from(dir));
+        }
+    }
+    use tauri::Manager;
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(base.join("aerofold"))
+}
+
+/// 注册命令壳（C-3 签名逐字；app 为框架注入参）。
+#[tauri::command]
+pub async fn register_device(
+    server: String,
+    app: tauri::AppHandle,
+) -> Result<DeviceInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    register_device_core(&client, &dir, &server).await
+}
+
+fn to_cmd_error(e: RestError) -> CmdError {
+    match e {
+        RestError::Status {
+            status,
+            code,
+            message,
+        } => CmdError {
+            code: code.unwrap_or_else(|| fallback_code(status).to_string()),
+            message: message.unwrap_or_else(|| format!("http {status}")),
+        },
+        RestError::Transport(m) => CmdError::internal(m),
+    }
+}
+
+fn fallback_code(status: u16) -> &'static str {
+    match status {
+        400 => "VALIDATION_FAILED",
+        401 => "DEVICE_AUTH_FAILED",
+        404 => "SESSION_NOT_FOUND",
+        429 => "RATE_LIMITED",
+        _ => "INTERNAL_ERROR",
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_http {
+    //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
+    //! （按 responses 序，耗尽即停收）；recorded.len() = 已 accept 连接数（零出站
+    //! 负向断言的计数面）。T8 presence 测试复用（challenge 腿）。
+
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[derive(Debug, Clone)]
+    pub struct Recorded {
+        pub path: String,
+        pub body: String,
+    }
+
+    pub type Log = Arc<Mutex<Vec<Recorded>>>;
+
+    pub async fn spawn_server(responses: Vec<(u16, String)>) -> (String, Log) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn(serve(listener, responses, log.clone()));
+        (format!("http://{addr}"), log)
+    }
+
+    async fn serve(listener: TcpListener, responses: Vec<(u16, String)>, log: Log) {
+        for (status, body) in responses {
+            let (mut stream, _) = match listener.accept().await {
+                Ok(x) => x,
+                Err(_) => return,
+            };
+            // accept 即计数（连接本身即「出站」证据；读失败时占位保留）
+            log.lock().unwrap().push(Recorded {
+                path: "<connect>".to_string(),
+                body: String::new(),
+            });
+            if let Some(req) = read_request(&mut stream).await {
+                let mut guard = log.lock().unwrap();
+                *guard.last_mut().unwrap() = req;
+            }
+            write_response(&mut stream, status, &body).await;
+        }
+    }
+
+    async fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end;
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = pos;
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let path = head
+            .lines()
+            .next()?
+            .split_whitespace()
+            .nth(1)?
+            .to_string();
+        let content_len: usize = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        let want = header_end + 4 + content_len;
+        while buf.len() < want {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
+        Some(Recorded { path, body })
+    }
+
+    async fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
+        let reason = match status {
+            200 => "OK",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            _ => "Error",
+        };
+        let out = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(out.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rest::http_client_test;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "aerofold-cmd-test-{tag}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// ① 注册+换票成功路径：三请求体形态逐一断言 + token 落盘 + created=true；
+    /// 签名用 identity 内种子公钥可验证（字节序 prefix+nonce）。
+    #[tokio::test]
+    async fn register_full_chain_success() {
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"device_id":"dev_0123456789abcdefghij","server_nonce":"srv-nonce"}"#
+                    .to_string(),
+            ),
+            (
+                200,
+                r#"{"nonce":"abc-nonce","expires_at":"2026-01-01T00:00:00Z"}"#.to_string(),
+            ),
+            (
+                200,
+                r#"{"device_token":"tok-xyz","token_type":"Bearer","expires_at":"2026-01-01T00:00:00Z"}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("chain");
+        let info = register_device_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert!(info.created, "首注册 created=true");
+        assert_eq!(info.device_id, "dev_0123456789abcdefghij");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 3, "恰三请求 register/challenge/token");
+        assert_eq!(rec[0].path, "/api/v1/devices/register");
+        let reg: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(reg["public_key"].as_str().unwrap().len(), 44, "公钥 base64std 44 字符");
+        assert!(!reg["platform"].as_str().unwrap().is_empty());
+        assert_eq!(rec[1].path, "/api/v1/devices/auth/challenge");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rec[1].body).unwrap()["device_id"],
+            "dev_0123456789abcdefghij"
+        );
+        assert_eq!(rec[2].path, "/api/v1/devices/auth/token");
+        let tok: serde_json::Value = serde_json::from_str(&rec[2].body).unwrap();
+        assert_eq!(tok["nonce"], "abc-nonce");
+        assert_eq!(tok["signature"].as_str().unwrap().len(), 88, "签名 base64std 88 字符");
+
+        // token 落盘 + 身份可回载 + 签名可验证（ed25519 面自洽）
+        let id = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(id.token, "tok-xyz");
+        assert_eq!(id.server, base);
+        let sig = B64.decode(tok["signature"].as_str().unwrap()).unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&id.secret_key);
+        let msg = format!("{}abc-nonce", crate::rest::CANONICAL_NONCE_PREFIX);
+        let sig64: [u8; 64] = sig.try_into().unwrap();
+        signing
+            .verifying_key()
+            .verify_strict(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&sig64),
+            )
+            .expect("签名必须对 prefix+nonce 可验");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ② 已注册短路：created=false 且零出站（负向锚：应答器收到 0 连接）。
+    #[tokio::test]
+    async fn registered_short_circuit_zero_outbound() {
+        let (base, log) = test_http::spawn_server(vec![]).await;
+        let dir = temp_dir("shortcircuit");
+        let mut id = identity::generate();
+        id.device_id = "dev_alreadyregistered00".to_string();
+        id.token = "tok-keep".to_string();
+        id.server = base.clone();
+        id.save(&dir).unwrap();
+
+        let info = register_device_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert!(!info.created, "已注册 created=false");
+        assert_eq!(info.device_id, "dev_alreadyregistered00");
+        assert_eq!(log.lock().unwrap().len(), 0, "零出站（负向锚）");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ③ 换票 401 → CmdError.code 映射正确（服务端信封 error 原样透传——CONVENTIONS 优先级 1）。
+    #[tokio::test]
+    async fn challenge_401_maps_code() {
+        let (base, _log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"device_id":"dev_0123456789abcdefghij","server_nonce":"srv-nonce"}"#
+                    .to_string(),
+            ),
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"device not found or revoked"}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("e401");
+        let err = register_device_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "DEVICE_AUTH_FAILED");
+        assert_eq!(err.message, "device not found or revoked");
+        // 失败链不落盘（半态身份禁止残留——generate 态空 device_id 一旦落盘即 Corrupt 自锁）
+        assert!(matches!(identity::load_or_none(&dir).unwrap(), None));
+        fs::remove_dir_all(&dir).ok();
+    }
+}
