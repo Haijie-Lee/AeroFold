@@ -1,0 +1,22 @@
+[package]
+name = "aerofold-send"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AeroFold 发送传输引擎：HELLO→位图对账→窗口化分片推送→写穿透 ACK→指数退避重试→FR-6.17 镜像缓存（U-C-02）"
+
+[dependencies]
+# 依赖恰七件（plan T0：禁预铺 aerofold-transport/futures——C-13 反过度设计，run_send 吃泛型
+# AsyncRead+AsyncWrite 不 import transport；split/select! 全在 tokio 内）。
+# 钉版一律经根 [workspace.dependencies] workspace = true 引用（GC2）。
+aerofold-wire = { path = "../aerofold-wire" }
+tokio = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+crc = { workspace = true }
+fs2 = { workspace = true }
+
+[dev-dependencies]
+# T6 虚拟时钟（tokio::time::pause/advance）所需 test-util 特性（plan T0 明示恰一行）。
+tokio = { workspace = true, features = ["test-util"] }

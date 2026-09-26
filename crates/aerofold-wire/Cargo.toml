@@ -6,10 +6,11 @@ publish = false
 description = "AeroFold relay wire 契约 Rust 侧编解码：CREDIT 帧 + close code 注册表（U-M2-02 T6）"
 
 [dependencies]
-# 本 crate 运行时零依赖：编解码是纯字节操作，Go 侧同构实现也不引依赖（G2 对齐）
+# relay 面（U-M2-02 T6）本 crate 运行时零依赖：编解码是纯字节操作，Go 侧同构实现也不引依赖（G2 对齐）。
+# U-C-02 T0 起 transfer 面（docs/plans/2026-09-26-u-c-02-send-engine-plan.md T0）需要
+# 控制帧 JSON 编解码，serde(derive)/serde_json 进运行时——钉版唯一出处 = 根 [workspace.dependencies]（GC2）。
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 
 [dev-dependencies]
-# 共享向量 wire/vectors/*.json 的解析（V1 向量双吃 Rust 侧）。
-# 版本自钉 = crates.io 当前最新 stable（2026-09-23 cargo search 实测 1.0.151）；
-# plan G2 只限 Go 侧，Rust 新增此依赖为任务书明示豁免项，仅入 dev-dependencies 不进运行时。
-serde_json = "1.0.151"
+# 既有 serde_json dev 行已移除（U-C-02 T0：升级进 [dependencies] 后 dev 行重复）。
