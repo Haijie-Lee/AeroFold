@@ -11,7 +11,8 @@
 //! - [`manifest`]：FileEntry/build_manifest 源文件清单快照（C-3 发送侧）
 //! - [`state`]：SessionState/state.json 持久化（C-10）
 //! - [`cache`]：MirrorCache 镜像缓存（C-9）
-//! - [`session`]：SendSession/run_send 会话核心（C-8 阶段序；T6 对账段，推送环 T7）
+//! - [`session`]：SendSession/run_send 会话核心（C-8 阶段序全环：对账→窗口化推送→写穿透
+//!   ACK→指数退避重传→DONE/VERIFY 终局环）
 //! - [`frame_io`]：C-1 帧信封异步读写助手
 //! - [`report`]：SendReport 会话结算
 

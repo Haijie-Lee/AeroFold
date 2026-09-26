@@ -81,11 +81,82 @@ pub(crate) fn codec_err(e: &TransferError) -> SendError {
     SendError::Protocol(why)
 }
 
+/// 帧读取状态机（T7 取消安全读面）：半截帧进度驻本体——单任务 select! 每轮重建的
+/// [`FrameReader::next_frame`] fut 被其他臂抢先取消时，已消费字节安全留存于内部缓冲，
+/// 下次调用自断点续读。与 [`read_frame`] 的分工：read_frame 不可取消（多段 await 被丢
+/// 即丢字节撕裂帧界），供对账段 await 直驱；next_frame 供推送环 select 臂。
+/// EOF 口径与 read_frame 一致：帧头前干净收尾 = `Ok(None)`；头/body 中途断 = UnexpectedEof。
+pub struct FrameReader<R> {
+    r: R,
+    hdr: [u8; HEADER_LEN],
+    hdr_pos: usize,
+    body: Vec<u8>,
+    body_pos: usize,
+    header: Option<FrameType>,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    pub fn new(r: R) -> Self {
+        FrameReader {
+            r,
+            hdr: [0u8; HEADER_LEN],
+            hdr_pos: 0,
+            body: Vec::new(),
+            body_pos: 0,
+            header: None,
+        }
+    }
+
+    /// 读下一完整帧；中途任意 await 点被取消均安全（进度在 self，重入即续）。
+    pub async fn next_frame(&mut self) -> Result<Option<(FrameType, Vec<u8>)>, SendError> {
+        if self.header.is_none() {
+            while self.hdr_pos < HEADER_LEN {
+                let n = self.r.read(&mut self.hdr[self.hdr_pos..]).await?;
+                if n == 0 {
+                    // 头前干净收尾 = 对端合法收尾；头中途断 = 线被掐断（两义分叉）
+                    return if self.hdr_pos == 0 {
+                        Ok(None)
+                    } else {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "frame header truncated",
+                        )
+                        .into())
+                    };
+                }
+                self.hdr_pos += n;
+            }
+            let (len, frame_type) =
+                transfer::decode_frame_header(&self.hdr).map_err(header_codec_err)?;
+            self.header = Some(frame_type);
+            self.body = vec![0u8; (len - 1) as usize];
+            self.body_pos = 0;
+        }
+        while self.body_pos < self.body.len() {
+            let n = self.r.read(&mut self.body[self.body_pos..]).await?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "frame body truncated",
+                )
+                .into());
+            }
+            self.body_pos += n;
+        }
+        let frame_type = self.header.take().expect("header parsed before body");
+        self.hdr_pos = 0;
+        Ok(Some((frame_type, std::mem::take(&mut self.body))))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aerofold_wire::transfer::MAX_FRAME_LEN;
-    use tokio::io::duplex;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    use tokio::io::{duplex, ReadBuf};
 
     const CHUNK_PAYLOAD: &[u8] = b"payload-bytes";
 
@@ -175,5 +246,103 @@ mod tests {
             read_frame(&mut b, &mut buf).await,
             Err(SendError::Protocol("frame too large"))
         ));
+    }
+
+    /// 慢读者：每次 poll 恰吐 1 字节（逼出状态机跨多次 await 的半截重组路径）。
+    struct SlowReader {
+        bytes: Vec<u8>,
+        pos: usize,
+    }
+
+    impl AsyncRead for SlowReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            if this.pos >= this.bytes.len() {
+                return Poll::Ready(Ok(()));
+            }
+            let n = 1.min(buf.remaining());
+            buf.put_slice(&this.bytes[this.pos..this.pos + n]);
+            this.pos += n;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// 逐字节喂入：FrameReader 半截头/半截 body 断点重组出完整帧；帧后 EOF = Ok(None)。
+    #[tokio::test]
+    async fn frame_reader_reassembles_across_one_byte_reads() {
+        let frame = transfer::encode_frame(FrameType::Chunk, CHUNK_PAYLOAD).unwrap();
+        let mut r = FrameReader::new(SlowReader {
+            bytes: frame,
+            pos: 0,
+        });
+        let (t, payload) = r.next_frame().await.unwrap().unwrap();
+        assert_eq!(t, FrameType::Chunk);
+        assert_eq!(payload, CHUNK_PAYLOAD);
+        assert!(matches!(r.next_frame().await, Ok(None)), "clean EOF");
+    }
+
+    /// 取消安全（T7 select! 依赖面）：next_frame 消费 2 字节头后被取消，进度必须驻
+    /// 状态机——重入自断点续读，同帧完整复原而非撕裂。
+    #[tokio::test]
+    async fn next_frame_survives_cancelled_poll() {
+        // 手动 poll 用无操作 waker（零依赖手写，wake 不重排）
+        fn noop_waker() -> Waker {
+            fn raw() -> RawWaker {
+                fn clone(_: *const ()) -> RawWaker {
+                    raw()
+                }
+                static VT: RawWakerVTable = RawWakerVTable::new(clone, |_| {}, |_| {}, |_| {});
+                RawWaker::new(std::ptr::null(), &VT)
+            }
+            unsafe { Waker::from_raw(raw()) }
+        }
+        let (mut a, b) = duplex(64);
+        let mut reader = FrameReader::new(b);
+        let frame = transfer::encode_frame(FrameType::Chunk, CHUNK_PAYLOAD).unwrap();
+        a.write_all(&frame[..2]).await.unwrap();
+        {
+            let mut fut = Box::pin(reader.next_frame());
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            assert!(
+                matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+                "half header must not complete"
+            );
+        } // fut 在此被取消
+        a.write_all(&frame[2..]).await.unwrap();
+        let (t, payload) = reader.next_frame().await.unwrap().unwrap();
+        assert_eq!(t, FrameType::Chunk);
+        assert_eq!(payload, CHUNK_PAYLOAD, "resumed read must yield same frame");
+    }
+
+    /// FrameReader EOF 双义与 read_frame 同口径：头前干净收尾 = Ok(None)；头/body 中途断 =
+    /// Io(UnexpectedEof)。
+    #[tokio::test]
+    async fn frame_reader_eof_semantics_match_read_frame() {
+        // 头前干净收尾
+        let (a, b) = duplex(8);
+        drop(a);
+        let mut r = FrameReader::new(b);
+        assert!(matches!(r.next_frame().await, Ok(None)));
+        // 头中途断
+        let (mut a, b) = duplex(8);
+        a.write_all(&[0x00, 0x00]).await.unwrap();
+        drop(a);
+        let mut r = FrameReader::new(b);
+        let err = r.next_frame().await.unwrap_err();
+        assert!(matches!(err, SendError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+        // body 中途断（len=10 声明 9B body，只到 1B 即收尾）
+        let (mut a, b) = duplex(8);
+        a.write_all(&[0x00, 0x00, 0x00, 0x0A, 0x03, 0x01])
+            .await
+            .unwrap();
+        drop(a);
+        let mut r = FrameReader::new(b);
+        let err = r.next_frame().await.unwrap_err();
+        assert!(matches!(err, SendError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
     }
 }
