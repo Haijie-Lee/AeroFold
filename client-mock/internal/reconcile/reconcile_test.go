@@ -162,9 +162,9 @@ func countWS(reg []wsEntry) (impl, excl int) {
 // 缺失计数用中文表述，杜绝计数污染。
 func renderReport(idx contractIndex, rest, ws []rowVerdict) string {
 	var b strings.Builder
-	b.WriteString("# U-UI-02 Mock 服务端 × 契约 v1.0 行级对账\n\n")
+	b.WriteString("# U-UI-02 Mock 服务端 × 契约 v1.1 行级对账\n\n")
 	b.WriteString("> 生成时间：" + time.Now().UTC().Format(time.RFC3339) + "（证据件；.campaign/ 已 gitignore 不入 git）\n")
-	b.WriteString("> 契约权威：docs/api/contract-v1.md v1.0（只读；漂移登记见 docs/api/DRIFT-LOG.md）\n")
+	b.WriteString("> 契约权威：docs/api/contract-v1.md v1.1（只读；漂移登记见 docs/api/DRIFT-LOG.md）\n")
 	b.WriteString("> mock 实现：client-mock/（U-UI-02 T1–T4；module `github.com/Haijie-Lee/AeroFold/client-mock`）\n")
 	b.WriteString("> 统计：REST IMPL 14 + EXCLUDED 18；WS IMPL 21 + EXCLUDED 10；缺失 0\n\n")
 
@@ -193,7 +193,7 @@ func renderReport(idx contractIndex, rest, ws []rowVerdict) string {
 
 	b.WriteString("\n## ⑤ 契约内部一致性备注\n\n")
 	b.WriteString("- §4.2 叙述称「全量 30 事件」但事件表实列 31 行（多出 key.rotated 或叙述漏计）；以表格为准，mock 按 31 行对账（已录 DRIFT-LOG 2026-09-25 行）\n")
-	b.WriteString("- §3.6 / §4.2 带【在途扩展】标注（U-M2-03 会合面在途）；本 mock 按 v1.0 快照原样实现（对齐快照挂起②）\n")
+	b.WriteString("- §3.6 / §4.2【在途扩展】标注已随 U-M2-08 解除（契约 v1.1，DRIFT 两条 resolved）；本 mock 表行集合与 v1.1 对账一致（对齐快照挂起②已清算）\n")
 
 	b.WriteString("\n## ⑥ 复跑命令\n\n")
 	b.WriteString("```sh\ncd client-mock && MOCK_RECONCILE_OUT=../.campaign/evidence/ui/u02-mock-contract-reconcile.md go test ./internal/reconcile -run TestContractReconcile -v\n```\n")

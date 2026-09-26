@@ -1,6 +1,6 @@
 // client-mock — AeroFold 发送端 UI 的 Mock 服务端（U-UI-02）。
 //
-// 对 docs/api/contract-v1.md v1.0 快照实现**发送端所需 REST/WS 子集**：
+// 对 docs/api/contract-v1.md v1.1 实现**发送端所需 REST/WS 子集**：
 //   - REST 子集 14 端点（health/devices×3/pair×2/sessions×8）+ mock 控制面 /__mock/*×4；
 //   - WS /api/v1/ws：首帧 device.auth（Ed25519 挑战-响应），失败关 4401（契约 §4.1）；
 //   - 错误信封/错误码逐字守契约 §2.1/§2.2；漂移只写 docs/api/DRIFT-LOG.md，契约文件只读。
