@@ -21,6 +21,16 @@ const PHASE_TEXT: Partial<Record<string, string>> = {
   awaiting_consent: "直连未达标，等待降级确认",
 };
 
+/* 严格直连三分类码中文映射（U-C-04 T5/C-6）：码面 = FR-10.9 逐字闭集（Rust
+   strict_direct.rs CODE_* 单源镜像，经 CmdError.code 到 lastReason）；原因措辞对齐
+   FR-8.8「NAT 类型 / UDP 被拦截」原文语气。命中即换「直连失败（原因）——提示」，
+   未命中码不走此表（ws 层 reason / 引擎变体码保持原样直显）。 */
+const STRICT_CODE_TEXT: Record<string, string> = {
+  nat_symmetric_bilateral: "对称型 NAT 无法打洞",
+  udp_blocked: "UDP 被网络拦截",
+  punch_timeout: "打洞超时（对端无响应）",
+};
+
 function fmtSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
@@ -160,6 +170,13 @@ export default function SessionCard() {
             {state === "failed" && lastReason === "strict_mode_blocked" && (
               <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
                 已按你的严格直连选择终止：无法建立直连（strict_mode_blocked）
+              </div>
+            )}
+            {/* U-C-04 T5（C-6）：strict start_send reject 落的三分类码 → 中文原因 +
+                FR-10.9 提示语；未命中码不进此臂（lastReason 原样面归下方既有呈现） */}
+            {state === "failed" && lastReason !== null && STRICT_CODE_TEXT[lastReason] && (
+              <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
+                直连失败（{STRICT_CODE_TEXT[lastReason]}）——可关闭严格模式以启用中继兜底
               </div>
             )}
             {state !== "completed" && lastReason && state !== "failed" && (

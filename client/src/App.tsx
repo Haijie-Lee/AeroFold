@@ -231,7 +231,7 @@ function SendBridge(): null {
         // U-C-04 T4（C-5/F9）：触发时读壳内持久化 strict_direct 并透传 start_send
         // （本闸内必为 Tauri 形态；读恒成功——settings 容错回退 Default）。
         // strict=true 且建连失败时 send_start 即 reject（FR-10.9 三分类码），走下方
-        // catch 落 lastReason——错误呈现位由 T5 接文案。
+        // catch 落 lastReason——SessionCard 按 STRICT_CODE_TEXT 映射呈现（U-C-04 T5）。
         const strict = (await getSettings()).strict_direct;
         const status = await sendStatus(sessionId);
         if (status !== "idle") return;

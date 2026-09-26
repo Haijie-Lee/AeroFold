@@ -277,6 +277,10 @@ export function SettingsScreen() {
                 </tbody>
               </table>
             </div>
+            {/* U-C-04 T5（C-6）：严格模式开关释义行——FR-8.8 语义一句话落位 */}
+            <div className="af-annot">
+              严格模式：禁用中继兜底，直连失败即停止（并给出原因与「可关闭严格模式」提示）。
+            </div>
             <div className="af-annot">
               保活双阈值：探测 15 s / 判死 30 s（RFC 7675）；建链总预算 10 s。
             </div>
