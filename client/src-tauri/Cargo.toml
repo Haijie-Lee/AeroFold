@@ -35,5 +35,8 @@ aerofold-transport = { path = "../../crates/aerofold-transport" }
 aerofold-transport-relay = { path = "../../crates/aerofold-transport-relay" }
 # U-C-04 T0（plan §5-T0）：strict 直连策略层 FPX codec/QUIC 确立面；path 依赖禁写版本字段（同上判例）
 aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }
+# U-C-04 T3（C-2 步⑥）：decide_connect 驱动 endpoint accept/connect 需 quinn 类型面；
+# 版本/特性 = 根 workspace 同值（0.11 rustls+ring，aws-lc 零——T0 tree 闸延续）
+quinn = { version = "0.11", default-features = false, features = ["rustls", "ring", "runtime-tokio", "log"] }
 aerofold-send = { path = "../../crates/aerofold-send" }
 aerofold-wire = { path = "../../crates/aerofold-wire" }
