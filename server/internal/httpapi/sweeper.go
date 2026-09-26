@@ -84,14 +84,16 @@ func sweepOnce(ctx context.Context, d sessionDeps, now time.Time) {
 	}
 }
 
-// dropTerminalCandidates §7 时序 5 落点：Sweep 三桶结果并集逐会话 Drop。独立成
+// dropTerminalCandidates §7 时序 5 落点：Sweep 四桶结果并集逐会话 Drop。独立成
 // 函数仅为可测性（candidates.Store 真实例直注免 DB——sweeper_test.go）；调用方
 // 唯一（sweepOnce），错误面不存在（Store.Drop 无返回值，幂等 no-op 契约）。
+// ConnectTimeout 并入（U-C-01 T2/C-6）：滞留 connecting 会话候选缓存不 Drop 即
+// TODO 2026-09-22 行危害原文，第四桶终态同享清理。
 func dropTerminalCandidates(d sessionDeps, res session.SweepResult) {
 	if d.Candidates == nil {
 		return
 	}
-	for _, bucket := range [...][]string{res.ConfirmExpired, res.IdleExpired, res.Abandoned} {
+	for _, bucket := range [...][]string{res.ConfirmExpired, res.IdleExpired, res.Abandoned, res.ConnectTimeout} {
 		for _, id := range bucket {
 			d.Candidates.Drop(id)
 		}

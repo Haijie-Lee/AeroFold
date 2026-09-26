@@ -309,18 +309,19 @@ func (s *Service) PauseByPeerOffline(ctx context.Context, receiverDeviceID strin
 	return out, nil
 }
 
-// SweepResult 为三桶清扫结果：各桶返回被迁移的 session_id 列表（Task 6 sweeper
-// 据此推送 pair.timeout——仅 ConfirmExpired 桶有出站事件，另两桶只迁移）。
+// SweepResult 为四桶清扫结果：各桶返回被迁移的 session_id 列表（Task 6 sweeper
+// 据此推送 pair.timeout——仅 ConfirmExpired 桶有出站事件，另三桶只迁移）。
 type SweepResult struct {
 	ConfirmExpired []string // pending → expired（确认超时）
 	IdleExpired    []string // transferring → expired（空闲超时）
 	Abandoned      []string // paused → abandoned（超保留期）
+	ConnectTimeout []string // connecting → failed（建链滞留，U-C-01 T2/C-6）
 }
 
-// Sweep 三桶批量清扫（plan §6 ①②③）：全部条件 UPDATE（state 谓词即乐观锁，
-// 与并发 Transition 竞争安全），严格大于边界——`列 < now-阈值` 恰等不迁移
-// （brief ⑤ 钉死）；每迁移行同事务落事件；注入 now。三桶状态互斥，单事务内
-// 互不干扰；已终态行不再满足谓词，Sweep 天然幂等。
+// Sweep 四桶批量清扫（plan §6 ①②③ + U-C-01 T2 ④）：全部条件 UPDATE（state 谓词
+// 即乐观锁，与并发 Transition 竞争安全），严格大于边界——`列 < now-阈值` 恰等
+// 不迁移（brief ⑤ 钉死）；每迁移行同事务落事件；注入 now。四桶状态互斥，单事务
+// 内互不干扰；已终态行不再满足谓词，Sweep 天然幂等。
 func (s *Service) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -344,6 +345,14 @@ func (s *Service) Sweep(ctx context.Context, now time.Time) (SweepResult, error)
 	// ③ paused 超保留期（图 18 行）：now-last_activity_at > AbandonedRetention
 	res.Abandoned, err = sweepBucket(ctx, tx, StatePaused, StateAbandoned,
 		`state = $1 AND last_activity_at < $3`, "abandoned_retention", now.Add(-AbandonedRetention), now)
+	if err != nil {
+		return SweepResult{}, err
+	}
+	// ④ connecting 滞留（U-C-01 T2/C-6）：now-last_activity_at > ConnectingSweepTimeout
+	// → failed（边已存在 state.go 邻接表）；reason=connect_timeout 走既有 session.state
+	// 审计事件（无 fail_reason 列，无 schema 迁移）；无出站 WS 事件（镜像①-③口径）
+	res.ConnectTimeout, err = sweepBucket(ctx, tx, StateConnecting, StateFailed,
+		`state = $1 AND last_activity_at < $3`, "connect_timeout", now.Add(-ConnectingSweepTimeout), now)
 	if err != nil {
 		return SweepResult{}, err
 	}
