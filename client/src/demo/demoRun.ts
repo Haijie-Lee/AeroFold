@@ -1,4 +1,5 @@
 /* demo 驱动器 — 仅 ?demo=N 时由 main.tsx 动态 import；非 demo 路径零自动动作。
+   mock 剧本，生产传输链见 send-event（U-C-03 C-6 退场闸：生产路径零 mock 调用）。
    定位一律走 [data-demo=...]；断言失败 = throw（录证以 DEMO:FAIL 标题 + console 可见）。
    剧本：1=happy 2=degraded 知情三选(continue) 3=负路径（>9 整批拒 + 目录拒）。
    依据 U-UI-01 R8：OS 级合成输入对 WebView2 失效 → 页内合成 DataTransfer drop 走真实 handler。 */

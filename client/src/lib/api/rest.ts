@@ -242,6 +242,7 @@ export async function rejectSession(sessionId: string, reason: string): Promise<
 
 /* /__mock 控制面（MOCK-ONLY，免鉴权） */
 
+/** @internal demo-only——生产路径禁用（U-C-03 退场闸） */
 export async function mockReceiverOnline(online: boolean): Promise<void> {
   const res = await fetch("/__mock/receiver/online", {
     method: "POST",
@@ -251,6 +252,7 @@ export async function mockReceiverOnline(online: boolean): Promise<void> {
   if (!res.ok) throw new Error(`receiver/online failed: HTTP ${res.status}`);
 }
 
+/** @internal demo-only——生产路径禁用（U-C-03 退场闸） */
 export async function runScenario(name: string, sessionId?: string): Promise<void> {
   const res = await fetch("/__mock/scenario", {
     method: "POST",
