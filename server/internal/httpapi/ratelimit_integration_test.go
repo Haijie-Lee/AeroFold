@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -192,4 +193,166 @@ func TestIPLimitTriggers429(t *testing.T) {
 	// 其他 IP 主体不受该桶影响：postJSON 自动注入另一唯一主体，挑战照常 200
 	code, body = postJSON(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID})
 	expectCode(t, code, http.StatusOK, body)
+}
+
+// ─── KI-008 关闭断言（U-C-01 T1）：验签前 401 四分支计 IP 维 ───
+// 计数推导（四处共用）：challenge 走 postJSON 进程内唯一 XFF（计数落各自唯一桶，
+// 不污染固定主体）；固定桶每轮恰得 1 条 Record(false)。N=20（= ratelimit.IPLimit）
+// 次 401 后，第 21 次请求 Check 窗口计数 20 ≥ 20 → 429 RATE_LIMITED——与
+// TestIPLimitTriggers429 同构，只是每次响应为 401（修复前 401 不留痕，21 次后仍 401）。
+// F-11：每轮先 challenge 取新鲜 nonce（nonce 单次即烧）；message 逐字断言防分支混打。
+
+// TestChallenge401CountsTowardIPLimit challenge 401 分支（device 查无/revoked）。
+func TestChallenge401CountsTowardIPLimit(t *testing.T) {
+	if os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ts, pool := newIntegrationServer(t)
+
+	const ip = "203.0.113.70"
+	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
+	for i := 0; i < 20; i++ {
+		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge",
+			map[string]any{"device_id": "dev_doesnotexist0000000000"}, ip)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("challenge #%d status = %d, want 401 (body: %v)", i+1, code, body)
+		}
+		if body["message"] != "device not found or revoked" {
+			t.Fatalf("challenge #%d message = %v, want exact branch message", i+1, body["message"])
+		}
+	}
+	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge",
+		map[string]any{"device_id": "dev_doesnotexist0000000000"}, ip)
+	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
+		t.Fatalf("21st challenge = %d %v, want 429 RATE_LIMITED", code, body)
+	}
+}
+
+// TestTokenNonceInvalidCountsTowardIPLimit token 分支①「nonce invalid or consumed」
+// （Consume 失败，验签前）：乱数 nonce 每轮唯一，逐轮真实落本分支。
+func TestTokenNonceInvalidCountsTowardIPLimit(t *testing.T) {
+	if os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+
+	code, reg := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": key.pubB64, "platform": "windows", "name": "ki008-nonce",
+	})
+	expectCode(t, code, http.StatusOK, reg)
+	deviceID := reg["device_id"].(string)
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
+
+	const ip = "203.0.113.71"
+	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
+	for i := 0; i < 20; i++ {
+		_ = challenge(t, ts, deviceID) // F-11：每轮必取（本分支虽不需要，保持三 token 用例同构防漂移）
+		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
+			"device_id": deviceID,
+			"nonce":     "ki008-bogus-" + strconv.Itoa(i),
+			"signature": wrongSig(t, key, "ki008"),
+		}, ip)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("token #%d status = %d, want 401 (body: %v)", i+1, code, body)
+		}
+		if body["message"] != "nonce invalid or consumed" {
+			t.Fatalf("token #%d message = %v, want nonce invalid or consumed", i+1, body["message"])
+		}
+	}
+	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
+		"device_id": deviceID, "nonce": "ki008-bogus-final", "signature": wrongSig(t, key, "ki008"),
+	}, ip)
+	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
+		t.Fatalf("21st token = %d %v, want 429 RATE_LIMITED", code, body)
+	}
+}
+
+// TestTokenDeviceNotFoundCountsTowardIPLimit token 分支②「device not found or revoked」：
+// 真实 nonce（A 换得）+ 不存在 device_id——Consume 成功烧 nonce 后查无设备。
+func TestTokenDeviceNotFoundCountsTowardIPLimit(t *testing.T) {
+	if os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+
+	code, reg := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": key.pubB64, "platform": "windows", "name": "ki008-nodev",
+	})
+	expectCode(t, code, http.StatusOK, reg)
+	deviceID := reg["device_id"].(string)
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
+
+	const ip = "203.0.113.72"
+	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
+	for i := 0; i < 20; i++ {
+		nonce := challenge(t, ts, deviceID) // F-11：nonce 单次即烧，逐轮取新
+		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
+			"device_id": "dev_doesnotexist0000000000", "nonce": nonce,
+			"signature": key.signNonce(t, nonce),
+		}, ip)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("token #%d status = %d, want 401 (body: %v)", i+1, code, body)
+		}
+		if body["message"] != "device not found or revoked" {
+			t.Fatalf("token #%d message = %v, want device not found or revoked", i+1, body["message"])
+		}
+	}
+	nonce := challenge(t, ts, deviceID)
+	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
+		"device_id": "dev_doesnotexist0000000000", "nonce": nonce,
+		"signature": key.signNonce(t, nonce),
+	}, ip)
+	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
+		t.Fatalf("21st token = %d %v, want 429 RATE_LIMITED", code, body)
+	}
+}
+
+// TestTokenNonceOwnerMismatchCountsTowardIPLimit token 分支③「nonce does not belong
+// to device」：A 换 nonce、以 B 的 device_id 提交——归属交叉核对 401。
+func TestTokenNonceOwnerMismatchCountsTowardIPLimit(t *testing.T) {
+	if os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ts, pool := newIntegrationServer(t)
+	keyA := newDeviceKey(t)
+	keyB := newDeviceKey(t)
+
+	code, reg := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": keyA.pubB64, "platform": "windows", "name": "ki008-owner-a",
+	})
+	expectCode(t, code, http.StatusOK, reg)
+	deviceA := reg["device_id"].(string)
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceA) })
+	code, reg = postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": keyB.pubB64, "platform": "windows", "name": "ki008-owner-b",
+	})
+	expectCode(t, code, http.StatusOK, reg)
+	deviceB := reg["device_id"].(string)
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceB) })
+
+	const ip = "203.0.113.73"
+	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
+	for i := 0; i < 20; i++ {
+		nonce := challenge(t, ts, deviceA) // F-11：nonce owner 恒 A，逐轮取新
+		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
+			"device_id": deviceB, "nonce": nonce,
+			"signature": keyA.signNonce(t, nonce),
+		}, ip)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("token #%d status = %d, want 401 (body: %v)", i+1, code, body)
+		}
+		if body["message"] != "nonce does not belong to device" {
+			t.Fatalf("token #%d message = %v, want nonce does not belong to device", i+1, body["message"])
+		}
+	}
+	nonce := challenge(t, ts, deviceA)
+	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
+		"device_id": deviceB, "nonce": nonce,
+		"signature": keyA.signNonce(t, nonce),
+	}, ip)
+	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
+		t.Fatalf("21st token = %d %v, want 429 RATE_LIMITED", code, body)
+	}
 }
