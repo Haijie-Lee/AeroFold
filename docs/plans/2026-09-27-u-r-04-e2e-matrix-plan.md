@@ -117,3 +117,9 @@ T0（TDD loop 自测）/T1-T2（verification-before-completion 真链三态）/T
 | 17 | §4 C-1 receiver | 「轮询 keys 至 consumed 发现 pair」不可行（keys 行无 session_id、无 sessions 列表端点；state 词表=used） | receiver 补 `--session-id` flag+stdin 兜底；key 消费复核留 accept 后 | T0 漂移#2 |
 | 18 | §4 C-1 组装配方 | run_send 写作 `&manifest, &mut cache` | 实际 owned `Vec<FileEntry>`+`MirrorCache`+泛型 sink（session.rs:858-871） | T0 漂移#3 |
 | 19 | §4 C-1 | sender/receiver 参数表未列 --mode | 跨机档 `--mode relay\|strict` 二态保留 | T0 报备 |
+| 20 | §4 C-2 步骤 2 | clone URL 写 hardy-li/aerofold | 实际 origin=Haijie-Lee/AeroFold（私有库，macmini 匿名 clone 拒；其 ssh key 已授权，走 git@github.com:Haijie-Lee/AeroFold.git） | T1b 实测 |
+| 21 | §4 C-1/§4 C-4 | sender 写 `--files PATH...` | 实现为位置参数文件列表，无 --files 旗标；--size-mib 不适用于 sender（自备真实文件） | T3 核对 |
+| 22 | §4 C-4 | 「同 session_id 重跑=断点续传」处方 | e2e 件上结构不可达（每进程新设备身份/temp key 一次性/非当事方 404）——runbook 改「引擎态留存审计+完整重跑可证+续传子项登记」，产品面续传归 UI 双端（U-R-02 已证） | T3 三证据 |
+| 23 | §4 C-1 | receiver --session-id 假设可发现 pair | 新身份非当事方 404，实际无可用场景；交接时序=stdin 粘贴（runbook §3 按此写） | T3 核对 |
+| 24 | §1/§4 C-2 | macmini=家宽网假设 | 实测 macmini 与 Win 同 LAN 同出口（ssh 192.168.5.21 直达）；且 macmini 本地挂 Clash TUN（DNS Fake-IP 198.18.x 实证）——「家宽档」当前不存在，档 C 实为同网对照 | T1b 实测 |
+| 25 | §4 C-2/§7 R-2 | R-2 预设「macmini 家宽对 ECS 形态未知」 | 已实测收敛：ECS 服务器健康（阿里云外部视角 443 全通）；**ClientHello 指纹键控过滤**（同机直连对照：openssl TLS1.3 握手过、schannel/LibreSSL 切；换 SNI 同切、80 端口 308 通）——KI-018b 口径确认+扩容（LibreSSL 形态新证）；macmini Clash TUN Fake-IP 为叠加层非根因 | T1b+编排者四方探针（2026-09-28） |

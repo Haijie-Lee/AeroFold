@@ -23,7 +23,7 @@
 | 2026-09-26 | 严格模式 FPX 信道信任模型注记：FPX 经 relay 控制信道交换（U-C-04 裁定 D-C2a）与架构页 p2p-direct-path.md 信任模型节一致性已核——信道=Noise-E2E 中继信道，strict 复用控制面不违「禁中继兜底」数据面语义 | p2p-direct-path.md 修订或安全复审时批补注 strict 分支 | open |
 | 2026-09-26 | punch.rs while_let_loop workspace clippy 存量债 1 条（75b9bb1 前已存在，transport-quic 非触碰面——U-C-04 实证） | 下次 crates 批 | open |
 | 2026-09-26 | rusqlite bundled 编译 16.05s 基线（libsqlite3-sys cc） | CI 时长劣化或 toolchain 变更时复核 | open |
-| 2026-09-26 | WAL+synchronous=FULL 的 8MiB 分片级 commit 吞吐实测未做 | U-R-04 e2e 性能档（延期决策档） | open |
+| 2026-09-26 | WAL+synchronous=FULL 的 8MiB 分片级 commit 吞吐实测未做 | 热点档跑 `e2e selfloop --mode relay --size-mib 64` 取 mbps（U-R-04 双墙环境下无真链数据；memory pair 回环基准 29.2Mbps 非本行口径） | open |
 | 2026-09-27 | Layer B 探针发起侧未实现（接收侧 probe_responder 已落 punch 帧回显+计数；发起侧逐候选探测 reachable/rtt_ms/punch_time_ms 与 FR-9.5「40B×N」量级对齐——来源 U-R-02 T2/C-3 doc 钉） | 链路体检批（Layer A/C 同批） | open |
 | 2026-09-27 | Layer A 本机画像/Layer C 双向带宽实测/体检报告 UI/档位/冷却期实现挂起（FR-9.1-9.14 全量面——来源 U-R-02 本面未触及） | U-R-03 UI 批或独立体检批裁定 | open |
 | 2026-09-27 | transport-quic 真 UDP punch 测试 workspace 并行负载 flake（第二次目击即升格：U-R-02 T4 coder 报告一次 + U-R-02 收尾闸一次，均为 transport-quic lib punch 系测试在 workspace 并行时偶发红；隔离 3/3 绿+全量复跑绿；与 2026-09-26 controller_consumed_prefix_reported 行同型但不同测试） | 第三次目击即修（锁单测串行或修真 UDP 时序依赖）；CI 若引入 Rust job 则 -p 1 预防同款 | open |
