@@ -1,0 +1,8 @@
+[
+  {"name":"done-normal","frame_type":5,"payload_json":"{\"v\":1,\"file_id\":0}","expect":"accept","note":"DONE"},
+  {"name":"verify-ok-true","frame_type":6,"payload_json":"{\"v\":1,\"file_id\":0,\"ok\":true}","expect":"accept","note":"VERIFY 通过"},
+  {"name":"verify-ok-false","frame_type":6,"payload_json":"{\"v\":1,\"file_id\":2,\"ok\":false}","expect":"accept","note":"VERIFY 失败（后随 BITMAP，C-7）"},
+  {"name":"verify-key-order-tolerant","frame_type":6,"payload_json":"{\"ok\":true,\"file_id\":1,\"v\":1}","expect":"accept","note":"键序乱序容忍（C-2 公共约定）"},
+  {"name":"verify-bad-version-2","frame_type":6,"payload_json":"{\"v\":2,\"file_id\":0,\"ok\":true}","expect":"reject","note":"BadVersion"},
+  {"name":"verify-missing-ok","frame_type":6,"payload_json":"{\"v\":1,\"file_id\":0}","expect":"reject","note":"按 VERIFY 解析缺 ok = 形态违例（DONE 与 VERIFY 由帧 type 区分：本向量钉 type=0x06 时 ok 必填）"}
+]

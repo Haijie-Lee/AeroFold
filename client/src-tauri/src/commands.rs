@@ -1,0 +1,1000 @@
+//! Tauri 命令面（U-C-01 T7，C-3）：**壳/核切分**——`*_command` 壳只解 dir（C-10
+//! 解析序）+ 调内核；`*_core` 内核为纯逻辑（&reqwest::Client + &Path 注入），单测
+//! 与 T10 live smoke 直调内核，不经 tauri 壳。
+//!
+//! CONVENTIONS（C-4 错误映射落点，集中此处禁散落）：`CmdError.code` 取码优先级——
+//! 1. 服务端错误信封 `error` 字段**原样采用**（契约 §2.2 码唯一权威在服务端，禁本地改写）；
+//! 2. 信封不可解析时的兜底表（仅传输面降级场景可达）：
+//!    400→VALIDATION_FAILED / 401→DEVICE_AUTH_FAILED / 404→SESSION_NOT_FOUND /
+//!    429→RATE_LIMITED / 其余（含 5xx 与非标码）→INTERNAL_ERROR。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::identity::{self, IdentityError};
+use crate::rest::{self, RestClient, RestError};
+
+/// C-4 逐字：`DeviceInfo{device_id, created}`（serde 字段名=JSON 形态）。
+#[derive(Serialize, Debug)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub created: bool,
+}
+
+/// C-4 逐字：`CmdError{code, message}`（Serialize；前端消费 error.code 分支）。
+#[derive(Serialize, Debug)]
+pub struct CmdError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CmdError {
+    pub fn internal(message: impl Into<String>) -> Self {
+        CmdError {
+            code: "INTERNAL_ERROR".to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<IdentityError> for CmdError {
+    fn from(e: IdentityError) -> Self {
+        // 身份损坏（Corrupt）按 C-10 必须显式上抛为可辨识错误——前端不得静默重注册
+        match e {
+            IdentityError::Corrupt(why) => CmdError {
+                code: "IDENTITY_CORRUPT".to_string(),
+                message: format!("identity file corrupt: {why}"),
+            },
+            other => CmdError::internal(other.to_string()),
+        }
+    }
+}
+
+// ---- C-1 请求/响应体（端点表逐字键名） ----
+
+#[derive(Serialize)]
+struct RegisterRequest {
+    public_key: String,
+    platform: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterResponse {
+    device_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    // server_nonce 仅注册响应留痕；T7 链用 challenge 换新鲜 nonce（C-1：独立 challenge）
+    server_nonce: String,
+}
+
+#[derive(Serialize)]
+struct ChallengeRequest<'a> {
+    device_id: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ChallengeResponse {
+    nonce: String,
+}
+
+#[derive(Serialize)]
+struct TokenRequest<'a> {
+    device_id: &'a str,
+    nonce: &'a str,
+    signature: &'a str,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    device_token: String,
+}
+
+/// 注册链内核（C-3 签名逐字）：已注册短路返回 `created:false`（零出站）；否则走
+/// C-1 全链 generate→register→challenge→sign→token→持久化→`created:true`。
+/// 持久化 token = C-1 换票所得 device_token（C-10 identity.json 的 token 字段）。
+pub async fn register_device_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+) -> Result<DeviceInfo, CmdError> {
+    if let Some(existing) = identity::load_or_none(dir)? {
+        return Ok(DeviceInfo {
+            device_id: existing.device_id,
+            created: false,
+        });
+    }
+    let rest = RestClient::new(client.clone(), server);
+    let mut id = identity::generate();
+    // platform/name：OS 常量派生（≤64/≤128 合约内；幂等重注册同值覆盖无害）
+    let reg: RegisterResponse = rest
+        .post_json(
+            "/api/v1/devices/register",
+            &RegisterRequest {
+                public_key: id.public_key_b64(),
+                platform: std::env::consts::OS.to_string(),
+                name: format!("aerofold-{}", std::env::consts::OS),
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    let ch: ChallengeResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/challenge",
+            &ChallengeRequest {
+                device_id: &reg.device_id,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    // C-1 字节序：签名串 = prefix + nonce 的 UTF-8（前缀常量单源 rest.rs，nonce.go:26 镜像）
+    let signature = rest::sign_nonce(&id.secret_key, &ch.nonce);
+    let tok: TokenResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/token",
+            &TokenRequest {
+                device_id: &reg.device_id,
+                nonce: &ch.nonce,
+                signature: &signature,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    id.device_id = reg.device_id;
+    id.token = tok.device_token;
+    id.server = server.to_string();
+    id.save(dir)?;
+    Ok(DeviceInfo {
+        device_id: id.device_id,
+        created: true,
+    })
+}
+
+/// C-4 逐字：SessionInfo 字段镜像 server `sessionResponse` json tag
+/// （server/internal/httpapi/sessions.go `type sessionResponse struct`，契约锚 C-4）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SessionInfo {
+    pub session_id: String,
+    pub state: String,
+    pub key_type: String,
+    pub total_bytes: i64,
+    pub transferred_bytes: i64,
+    pub pause_reason: Option<String>,
+    pub reject_reason: Option<String>,
+    pub created_at: String,
+    pub accepted_at: Option<String>,
+    pub ended_at: Option<String>,
+}
+
+/// session_get 内核（T8 步骤 3b）：加载身份取 device_token → REST GET（Bearer）。
+pub async fn session_get_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+) -> Result<SessionInfo, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    rest.get_json(&format!("/api/v1/sessions/{session_id}"), &id.token)
+        .await
+        .map_err(to_cmd_error)
+}
+
+/// session_get 壳（C-3 签名逐字）：需 app 解 dir 得 device_token。
+#[tauri::command]
+pub async fn session_get(
+    server: String,
+    session_id: String,
+    app: tauri::AppHandle,
+) -> Result<SessionInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    session_get_core(&client, &dir, &server, &session_id).await
+}
+
+/// C-10 dir 解析序（壳层专用）：`AEROFOLD_IDENTITY_DIR` env 优先（单测/T10 live
+/// smoke 注入通道）→ `{app_data_dir}/aerofold`。
+fn resolve_identity_dir(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
+    if let Ok(dir) = std::env::var("AEROFOLD_IDENTITY_DIR") {
+        if !dir.is_empty() {
+            return Ok(PathBuf::from(dir));
+        }
+    }
+    use tauri::Manager;
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(base.join("aerofold"))
+}
+
+/// 注册命令壳（C-3 签名逐字；app 为框架注入参）。
+#[tauri::command]
+pub async fn register_device(
+    server: String,
+    app: tauri::AppHandle,
+) -> Result<DeviceInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    register_device_core(&client, &dir, &server).await
+}
+
+/// RestError → CmdError（协议码映射唯一入口，审查 P3 修：presence.rs 复用本函数，
+/// 禁他处再建 status→code 表）。
+pub(crate) fn to_cmd_error(e: RestError) -> CmdError {
+    match e {
+        RestError::Status {
+            status,
+            code,
+            message,
+        } => CmdError {
+            code: code.unwrap_or_else(|| fallback_code(status).to_string()),
+            message: message.unwrap_or_else(|| format!("http {status}")),
+        },
+        RestError::Transport(m) => CmdError::internal(m),
+    }
+}
+
+fn fallback_code(status: u16) -> &'static str {
+    match status {
+        400 => "VALIDATION_FAILED",
+        401 => "DEVICE_AUTH_FAILED",
+        404 => "SESSION_NOT_FOUND",
+        429 => "RATE_LIMITED",
+        _ => "INTERNAL_ERROR",
+    }
+}
+
+pub(crate) fn identity_or_missing(dir: &Path) -> Result<crate::identity::Identity, CmdError> {
+    match identity::load_or_none(dir)? {
+        Some(id) => Ok(id),
+        None => Err(CmdError {
+            // 本地态码（非契约码）：未注册即调 presence/session 的可辨识错误面
+            code: "IDENTITY_MISSING".to_string(),
+            message: "device not registered; call register_device first".to_string(),
+        }),
+    }
+}
+
+// ---- U-C-03 T2（C-4）：发送命令三薄壳 + 身份/基址两只读命令 ----
+
+/// 基址单源常量（C-4① 逐字）：Tauri 壳默认服务端；env `AEROFOLD_SERVER_URL` 可覆盖。
+/// relay-usage 上报（send_engine C-5）同消费本解析——上报与前端同基址源。
+pub const TAURI_DEFAULT_SERVER: &str = "https://203-0-113-10.sslip.io";
+
+/// 基址解析单源（C-4①）：env 非空优先，回退常量。
+pub fn server_base() -> String {
+    server_base_from(std::env::var("AEROFOLD_SERVER_URL").ok())
+}
+
+/// env 输入分离出的纯函数：std::env 是全进程态，并行测试下 set_var 会互踩——
+/// 只测纯函数，薄壳不测。
+fn server_base_from(env_value: Option<String>) -> String {
+    match env_value {
+        Some(v) if !v.is_empty() => v,
+        _ => TAURI_DEFAULT_SERVER.to_string(),
+    }
+}
+
+/// get_server_base 壳（C-4①）：前端 rest.ts/ws.ts 基址归一的唯一 invoke 消费点。
+#[tauri::command]
+pub fn get_server_base() -> String {
+    server_base()
+}
+
+/// token 读取面（C-4② 归一单源）：identity.json 既有加载（三分支语义，缺失/损坏
+/// 显式报错，禁静默重建）。relay-usage 上报（C-5）与 get_device_token 命令同消费。
+pub(crate) fn device_token(app: &tauri::AppHandle) -> Result<String, CmdError> {
+    let dir = resolve_identity_dir(app)?;
+    Ok(identity_or_missing(&dir)?.token)
+}
+
+/// get_device_token 壳（C-4②）：未注册 → IDENTITY_MISSING 可辨识错误，禁回退空
+/// token——空 Bearer 只会在服务端劣化成 401，排障链断。
+#[tauri::command]
+pub fn get_device_token(app: tauri::AppHandle) -> Result<String, CmdError> {
+    device_token(&app)
+}
+
+// ---- U-C-03 T3（§9-2 裁定①）：WS 鉴权腿闭合 ----
+
+/// WS 鉴权签名内核（§9-2 裁定①）：identity 私钥 ed25519 签名，前缀/编码**逐字复用
+/// rest::sign_nonce 单源**——server httpapi/ws.go:186 验签串 = `CanonicalNoncePrefix+nonce`
+/// 与 REST token 面同串、:137 base64.StdEncoding 与 B64 带填充同码（实文对照零漂移，
+/// rest.rs/presence.rs 零改动；presence.rs challenge 签名本就同源）。
+/// device_id 归属核对对齐 ws.go:183（nonceOwner != deviceID 即 4401）：前端误传他端
+/// id 时在此显式拒绝，禁出「错主签名」让失败延迟到服务端 4401 才显形。
+pub fn sign_ws_nonce_core(dir: &Path, device_id: &str, nonce: &str) -> Result<String, CmdError> {
+    let id = identity_or_missing(dir)?;
+    if device_id != id.device_id {
+        return Err(CmdError {
+            // 本地态码（非契约码）：与 IDENTITY_MISSING/IDENTITY_CORRUPT 同族
+            code: "IDENTITY_MISMATCH".to_string(),
+            message: "device_id does not match local identity".to_string(),
+        });
+    }
+    Ok(rest::sign_nonce(&id.secret_key, nonce))
+}
+
+/// sign_ws_nonce 壳（§9-2 裁定①）：ws.ts Tauri 分支鉴权帧签名唯一入口；浏览器分支
+/// 保留 TS crypto.subtle 现状（client-mock 专形，demo 线零改动）。
+#[tauri::command]
+pub fn sign_ws_nonce(
+    device_id: String,
+    nonce: String,
+    app: tauri::AppHandle,
+) -> Result<String, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    sign_ws_nonce_core(&dir, &device_id, &nonce)
+}
+
+/// send_start 薄壳（C-4 逐字段 + C-5 T4 增 strict/stun_servers；参数经 Tauri 桥
+/// camelCase↔snake_case）：cache_root 用 C-9 default_cache_root（与身份目录同 base
+/// 派生）；组装逻辑全在 send_engine（壳/核切分同 U-C-01 判例，本壳零逻辑）。
+#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字 + C-5 T4 增两参，禁为 lint 凑结构体改签名
+#[tauri::command]
+pub async fn send_start(
+    app: tauri::AppHandle,
+    session_id: String,
+    ticket: String,
+    relay_urls: Vec<String>,
+    sid: String,
+    rate_hint: Option<u16>,
+    file_paths: Vec<String>,
+    strict: bool,
+    stun_servers: Vec<String>,
+) -> Result<(), CmdError> {
+    let cache_root = crate::send_engine::default_cache_root(&app);
+    crate::send_engine::start_send(
+        app,
+        session_id,
+        ticket,
+        relay_urls,
+        sid,
+        rate_hint,
+        file_paths,
+        cache_root,
+        strict,
+        stun_servers,
+    )
+    .await
+}
+
+/// send_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
+#[tauri::command]
+pub fn send_cancel(session_id: String) -> bool {
+    crate::send_engine::cancel_send(&session_id)
+}
+
+/// send_status 薄壳（C-4）：idle|running|done——C-4 触发闸幂等判据，T3 消费。
+#[tauri::command]
+pub fn send_status(session_id: String) -> String {
+    crate::send_engine::send_status(&session_id).to_string()
+}
+
+// ---- U-R-02 T1（C-2/C-4）：接收应答命令两薄壳 ----
+
+/// answer_start 薄壳（C-2/C-4 逐字段）：recv_root 用 C-2 default_recv_root（优先级
+/// 链 env AEROFOLD_RECV_DIR > settings.recv_dir > 默认，T4/C-5 钉序）；组装逻辑全在
+/// recv_answer（壳/核切分同 send_start 判例，本壳零逻辑）。
+#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字，禁为 lint 凑结构体改签名
+#[tauri::command]
+pub async fn answer_start(
+    app: tauri::AppHandle,
+    session_id: String,
+    ticket: String,
+    relay_urls: Vec<String>,
+    sid: String,
+    rate_hint: Option<u16>,
+    strict: bool,
+    stun_servers: Vec<String>,
+) -> Result<(), CmdError> {
+    let recv_root = crate::recv_answer::default_recv_root(&app);
+    crate::recv_answer::answer_start(
+        app,
+        session_id,
+        ticket,
+        relay_urls,
+        sid,
+        rate_hint,
+        strict,
+        stun_servers,
+        recv_root,
+    )
+    .await
+}
+
+/// answer_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
+#[tauri::command]
+pub fn answer_cancel(session_id: String) -> bool {
+    crate::recv_answer::cancel_answer(&session_id)
+}
+
+/// probe_counts 薄壳（U-R-02 T2，C-4）：探针接收器全局计数表读取（无会话/未登记 0；
+/// shutdown 后条目保留——会话终态后仍可查终值，见 probe_responder registry 注）。
+#[tauri::command]
+pub fn probe_counts(session_id: String) -> u64 {
+    crate::probe_responder::counts(&session_id)
+}
+
+// ---- presence 命令（T8）：状态镜像 + presence://status 事件广播 ----
+
+/// T8 壳：AppHandle 适配 EventSink（C-3 切分的壳侧半）——镜像状态供
+/// presence_status 读取 + 广播 `presence://status`（payload = PresenceInfo，
+/// 前端 listen 同名；事件名字面量唯一出处在此适配壳）。
+struct StatusSink {
+    status: Arc<std::sync::Mutex<crate::presence::PresenceInfo>>,
+    app: tauri::AppHandle,
+}
+
+impl crate::presence::EventSink for StatusSink {
+    fn emit_status(&self, p: crate::presence::PresenceInfo) {
+        *self.status.lock().unwrap() = p.clone();
+        use tauri::Emitter;
+        let _ = self.app.emit("presence://status", &p);
+    }
+}
+
+struct PresenceHandle {
+    server: String,
+    abort: tokio::task::AbortHandle,
+    status: Arc<std::sync::Mutex<crate::presence::PresenceInfo>>,
+}
+
+fn presence_state() -> &'static tokio::sync::Mutex<Option<PresenceHandle>> {
+    static STATE: std::sync::OnceLock<tokio::sync::Mutex<Option<PresenceHandle>>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+/// presence_start 壳（C-3 签名逐字）：幂等——同 server 重入 Ok；异 server 换连接
+/// （abort 旧循环再启新）。循环体错误只记录不上抛（伴生循环口径，sweeper 同判例）。
+#[tauri::command]
+pub async fn presence_start(server: String, app: tauri::AppHandle) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    let state = presence_state();
+    let mut guard = state.lock().await;
+    if let Some(h) = guard.as_ref() {
+        if h.server == server {
+            return Ok(());
+        }
+        h.abort.abort();
+    }
+    let status = Arc::new(std::sync::Mutex::new(crate::presence::PresenceInfo {
+        online: false,
+        since_unix: 0,
+    }));
+    let sink = Arc::new(StatusSink {
+        status: status.clone(),
+        app,
+    });
+    let core = crate::presence::PresenceCore::new(sink, crate::presence::HEARTBEAT_PROD);
+    let server_for_task = server.clone();
+    let task = tokio::spawn(async move {
+        if let Err(e) = core.run(&client, &dir, &server_for_task).await {
+            eprintln!("presence loop ended: {e:?}");
+        }
+    });
+    *guard = Some(PresenceHandle {
+        server,
+        abort: task.abort_handle(),
+        status,
+    });
+    Ok(())
+}
+
+/// presence_status 壳（C-3 签名逐字）：纯内存态，无需 app；未启动 = 恒离线
+/// （since_unix 0 标记从未在线，区别于「曾在线后离线」）。
+#[tauri::command]
+pub async fn presence_status() -> Result<crate::presence::PresenceInfo, CmdError> {
+    let state = presence_state();
+    let guard = state.lock().await;
+    Ok(match guard.as_ref() {
+        Some(h) => h.status.lock().unwrap().clone(),
+        None => crate::presence::PresenceInfo {
+            online: false,
+            since_unix: 0,
+        },
+    })
+}
+
+// ---- U-C-04 T1（C-1）设置读写 + U-R-03 T4（C-5/F5）接收目录/TTL 扩容 ----
+// 写路径统一 load-modify-save（settings::update 单源）：每命令只覆写自己管的那一个
+// 字段，其余字段原样保档（彩排 F5 实害形态 = 全量覆写抹 recv_dir，已在核侧堵死）。
+
+/// get_settings 壳（C-1）：恒成功——settings 缺失/损坏静默回退 Default（容错语义
+/// 与 identity 显式报错分域，理由注记在 settings.rs 模块头，禁互串）。
+#[tauri::command]
+pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
+    crate::settings::load(&app)
+}
+
+/// set_settings 壳（C-1 + T4/F5）：签名保持只收 strict_direct（最小面），落盘改
+/// load-modify-save——翻开关不再抹 recv_dir/key_ttl_minutes；写失败 internal 上抛。
+#[tauri::command]
+pub fn set_settings(
+    app: tauri::AppHandle,
+    strict_direct: bool,
+) -> Result<crate::settings::Settings, CmdError> {
+    crate::settings::update(&app, |s| s.strict_direct = strict_direct)
+        .map_err(|e| CmdError::internal(e.to_string()))
+}
+
+/// get_recv_dir 壳（T4/C-5）：生效接收目录 = 优先级链解析（recv_answer
+/// default_recv_root 单源：env AEROFOLD_RECV_DIR > settings.recv_dir > 默认）+
+/// 惰性 create_dir_all（幂等，首次读取即建——「打开目录」与引擎落盘的前置面）；
+/// 创建失败不阻断路径返回（显示优先；消费侧 open_recv_dir validate/引擎落盘各自
+/// 显式报错，错误面在那里收口）。
+#[tauri::command]
+pub fn get_recv_dir(app: tauri::AppHandle) -> String {
+    let dir = crate::recv_answer::default_recv_root(&app);
+    let _ = std::fs::create_dir_all(&dir);
+    dir.to_string_lossy().into_owned()
+}
+
+/// set_recv_dir 壳（T4/C-5）：dialog 所选目录持久化；先校验存在且目录
+///（validate_recv_dir 单源——RECV_DIR_MISSING/NOT_DIR 可辨识码，dialog 只能选存在
+/// 目录，此处防御绕行面），再 load-modify-save 落档 recv_dir。
+#[tauri::command]
+pub fn set_recv_dir(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<crate::settings::Settings, CmdError> {
+    validate_recv_dir(Path::new(&path))?;
+    crate::settings::update(&app, |s| s.recv_dir = Some(path))
+        .map_err(|e| CmdError::internal(e.to_string()))
+}
+
+/// set_key_ttl 壳（T4/C-5）：TTL 分钟档持久化；钳 [1,60]（server create 校验面
+/// 60–3600s 的分钟域逐字换算，keys.go:70 同域——UI 下拉只出合法档，此处防御钳制）。
+#[tauri::command]
+pub fn set_key_ttl(
+    app: tauri::AppHandle,
+    minutes: u32,
+) -> Result<crate::settings::Settings, CmdError> {
+    crate::settings::update(&app, |s| s.key_ttl_minutes = Some(minutes.clamp(1, 60)))
+        .map_err(|e| CmdError::internal(e.to_string()))
+}
+
+// ---- U-R-03 T1（C-2）：密钥轮换三命令 ----
+
+/// key_rotate_now 壳（FR-3.6c 手动刷新）：fetch current → rotate immediate=true
+///（旧钥即刻 revoked）/无钥 create 自举；成功即更新内存明文缓存 + emit key-rotated
+///（与后台轮换同一事件面，前端密钥卡 listen 单源）。明文经事件与缓存走（G4：返回值
+/// 不带明文，复制面唯一入口 key_copy_current）。
+#[tauri::command]
+pub async fn key_rotate_now(app: tauri::AppHandle) -> Result<crate::keyring::KeyState, CmdError> {
+    let token = device_token(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    let base = server_base();
+    let current = crate::keyring::fetch_current(&client, &base, &token)
+        .await
+        .map_err(to_cmd_error)?;
+    let rotated = match &current {
+        Some(k) => crate::keyring::rotate_key(&client, &base, &token, &k.key_id, true).await,
+        None => {
+            // T4 接线（F5）：自举 create 的 TTL 与后台循环同源 settings.key_ttl_minutes
+            let ttl = crate::keyring::ttl_target_from_settings(
+                crate::settings::load(&app).key_ttl_minutes,
+            );
+            crate::keyring::create_key(&client, &base, &token, ttl).await
+        }
+    }
+    .map_err(to_cmd_error)?;
+    if let Some(payload) = crate::keyring::cache_and_payload(&rotated) {
+        use tauri::Emitter;
+        let _ = app.emit("key-rotated", &payload);
+    }
+    Ok(rotated)
+}
+
+/// key_copy_current 壳（FR-3.3 一键复制）：明文内存缓存单源读取（G4：不落盘不入
+/// 日志；无钥 None——前端按无钥态呈现）。
+#[tauri::command]
+pub fn key_copy_current() -> Option<String> {
+    crate::keyring::current_plaintext()
+}
+
+/// keyring_set_paused 壳（FR-3.6b 暂停桥）：App.tsx 在 incomingRequest/transferring
+/// 时 invoke true；AtomicBool 静态单源在 keyring（纯置位，幂等）。
+#[tauri::command]
+pub fn keyring_set_paused(paused: bool) {
+    crate::keyring::set_paused(paused);
+}
+
+// ---- U-R-03 T3（C-4/F9）：打开接收目录 ----
+
+/// 路径校验（F9：白名单校验=必须存在且目录，缺一即本地态码可辨识上抛——错误码族
+/// 与 IDENTITY_* 同列，非契约码）。message 含路径仅供诊断，前端只消费 code（G4 面
+/// 同口径：路径不入 UI 态）。
+pub(crate) fn validate_recv_dir(dir: &Path) -> Result<(), CmdError> {
+    if !dir.exists() {
+        return Err(CmdError {
+            code: "RECV_DIR_MISSING".to_string(),
+            message: format!("receive dir does not exist: {}", dir.display()),
+        });
+    }
+    if !dir.is_dir() {
+        return Err(CmdError {
+            code: "RECV_DIR_NOT_DIR".to_string(),
+            message: format!("receive dir is not a directory: {}", dir.display()),
+        });
+    }
+    Ok(())
+}
+
+/// 打开目录内核（F9）：校验通过后 explorer 拉起（#[cfg(windows)] 守卫——非
+/// windows 编译面保留校验腿，spawn 臂裁剪）。explorer 以异步 spawn 不等待：
+/// 资源管理器窗口生命周期与命令面解耦。
+pub fn open_recv_dir_core(dir: &Path) -> Result<(), CmdError> {
+    validate_recv_dir(dir)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| CmdError::internal(format!("explorer spawn failed: {e}")))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(CmdError::internal(
+            "open_recv_dir is only supported on windows",
+        ))
+    }
+}
+
+/// open_recv_dir 壳（C-4/F9 + T4/C-5 接线）：目录源 = recv 根优先级链（recv_answer
+/// default_recv_root：env AEROFOLD_RECV_DIR > settings.recv_dir > 默认——T4 起
+/// settings.recv_dir 已入链，原「T4 前临时口径」注记作废）。
+#[tauri::command]
+pub fn open_recv_dir(app: tauri::AppHandle) -> Result<(), CmdError> {
+    let dir = crate::recv_answer::default_recv_root(&app);
+    open_recv_dir_core(&dir)
+}
+
+// ---- U-C-04 T2（C-4）：WS connect.candidates 帧转发 ----
+
+/// punch_peer_candidates 壳（C-4）：ws.ts dispatch 的 connect.candidates 帧
+/// {session_id, candidates} 转发 strict_direct 候选缓冲（pending 表/mpsc 双结构，
+/// 路由语义在 strict_direct 模块头）；session_id 校验/批形状解析失败 internal 上抛
+/// （帧面无回执通道——ws 坏帧由调用方 console 归因，此处 Err 仅 Tauri 桥回执面）。
+#[tauri::command]
+pub fn punch_peer_candidates(
+    session_id: String,
+    candidates: serde_json::Value,
+) -> Result<(), CmdError> {
+    crate::strict_direct::push_peer_candidates(&session_id, candidates).map_err(CmdError::internal)
+}
+
+#[cfg(test)]
+pub(crate) mod test_http {
+    //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
+    //! （按 responses 序，耗尽即停收）；recorded.len() = 已 accept 连接数（零出站
+    //! 负向断言的计数面）。T8 presence 测试复用（challenge 腿）。
+
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[derive(Debug, Clone)]
+    pub struct Recorded {
+        pub path: String,
+        pub body: String,
+    }
+
+    pub type Log = Arc<Mutex<Vec<Recorded>>>;
+
+    pub async fn spawn_server(responses: Vec<(u16, String)>) -> (String, Log) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn(serve(listener, responses, log.clone()));
+        (format!("http://{addr}"), log)
+    }
+
+    async fn serve(listener: TcpListener, responses: Vec<(u16, String)>, log: Log) {
+        for (status, body) in responses {
+            let (mut stream, _) = match listener.accept().await {
+                Ok(x) => x,
+                Err(_) => return,
+            };
+            // accept 即计数（连接本身即「出站」证据；读失败时占位保留）
+            log.lock().unwrap().push(Recorded {
+                path: "<connect>".to_string(),
+                body: String::new(),
+            });
+            if let Some(req) = read_request(&mut stream).await {
+                let mut guard = log.lock().unwrap();
+                *guard.last_mut().unwrap() = req;
+            }
+            write_response(&mut stream, status, &body).await;
+        }
+    }
+
+    async fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end;
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = pos;
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let path = head.lines().next()?.split_whitespace().nth(1)?.to_string();
+        let content_len: usize = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        let want = header_end + 4 + content_len;
+        while buf.len() < want {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
+        Some(Recorded { path, body })
+    }
+
+    async fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
+        let reason = match status {
+            200 => "OK",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            _ => "Error",
+        };
+        let out = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(out.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rest::http_client_test;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "aerofold-cmd-test-{tag}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// ① 注册+换票成功路径：三请求体形态逐一断言 + token 落盘 + created=true；
+    /// 签名用 identity 内种子公钥可验证（字节序 prefix+nonce）。
+    #[tokio::test]
+    async fn register_full_chain_success() {
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"device_id":"dev_0123456789abcdefghij","server_nonce":"srv-nonce"}"#
+                    .to_string(),
+            ),
+            (
+                200,
+                r#"{"nonce":"abc-nonce","expires_at":"2026-01-01T00:00:00Z"}"#.to_string(),
+            ),
+            (
+                200,
+                r#"{"device_token":"tok-xyz","token_type":"Bearer","expires_at":"2026-01-01T00:00:00Z"}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("chain");
+        let info = register_device_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert!(info.created, "首注册 created=true");
+        assert_eq!(info.device_id, "dev_0123456789abcdefghij");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 3, "恰三请求 register/challenge/token");
+        assert_eq!(rec[0].path, "/api/v1/devices/register");
+        let reg: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(
+            reg["public_key"].as_str().unwrap().len(),
+            44,
+            "公钥 base64std 44 字符"
+        );
+        assert!(!reg["platform"].as_str().unwrap().is_empty());
+        assert_eq!(rec[1].path, "/api/v1/devices/auth/challenge");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rec[1].body).unwrap()["device_id"],
+            "dev_0123456789abcdefghij"
+        );
+        assert_eq!(rec[2].path, "/api/v1/devices/auth/token");
+        let tok: serde_json::Value = serde_json::from_str(&rec[2].body).unwrap();
+        assert_eq!(tok["nonce"], "abc-nonce");
+        assert_eq!(
+            tok["signature"].as_str().unwrap().len(),
+            88,
+            "签名 base64std 88 字符"
+        );
+
+        // token 落盘 + 身份可回载 + 签名可验证（ed25519 面自洽）
+        let id = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(id.token, "tok-xyz");
+        assert_eq!(id.server, base);
+        let sig = B64.decode(tok["signature"].as_str().unwrap()).unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&id.secret_key);
+        let msg = format!("{}abc-nonce", crate::rest::CANONICAL_NONCE_PREFIX);
+        let sig64: [u8; 64] = sig.try_into().unwrap();
+        signing
+            .verifying_key()
+            .verify_strict(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&sig64),
+            )
+            .expect("签名必须对 prefix+nonce 可验");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ② 已注册短路：created=false 且零出站（负向锚：应答器收到 0 连接）。
+    #[tokio::test]
+    async fn registered_short_circuit_zero_outbound() {
+        let (base, log) = test_http::spawn_server(vec![]).await;
+        let dir = temp_dir("shortcircuit");
+        let mut id = identity::generate();
+        id.device_id = "dev_alreadyregistered00".to_string();
+        id.token = "tok-keep".to_string();
+        id.server = base.clone();
+        id.save(&dir).unwrap();
+
+        let info = register_device_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert!(!info.created, "已注册 created=false");
+        assert_eq!(info.device_id, "dev_alreadyregistered00");
+        assert_eq!(log.lock().unwrap().len(), 0, "零出站（负向锚）");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ③ 换票 401 → CmdError.code 映射正确（服务端信封 error 原样透传——CONVENTIONS 优先级 1）。
+    #[tokio::test]
+    async fn challenge_401_maps_code() {
+        let (base, _log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"device_id":"dev_0123456789abcdefghij","server_nonce":"srv-nonce"}"#
+                    .to_string(),
+            ),
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"device not found or revoked"}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("e401");
+        let err = register_device_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "DEVICE_AUTH_FAILED");
+        assert_eq!(err.message, "device not found or revoked");
+        // 失败链不落盘（半态身份禁止残留——generate 态空 device_id 一旦落盘即 Corrupt 自锁）
+        assert!(identity::load_or_none(&dir).unwrap().is_none());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ④ 基址解析（C-4①）：env 非空覆盖 / 空与缺失回退常量（常量字面逐字钉死——
+    /// 漂移即全前端指向未知主机）。
+    #[test]
+    fn server_base_env_override() {
+        assert_eq!(server_base_from(None), "https://203-0-113-10.sslip.io");
+        assert_eq!(
+            server_base_from(Some(String::new())),
+            "https://203-0-113-10.sslip.io"
+        );
+        assert_eq!(
+            server_base_from(Some("http://127.0.0.1:8080".to_string())),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    /// ⑤ token 读取面（C-4②）：identity.json 在档 → token 原样可取；缺失 →
+    /// IDENTITY_MISSING（禁静默空 token，见 get_device_token 注记）。AppHandle 壳
+    /// 不入单测（需 Tauri 运行时），这里只锁 identity 层与错误分支。
+    #[test]
+    fn device_token_reads_identity_file() {
+        let dir = temp_dir("devtoken");
+        let mut id = identity::generate();
+        id.device_id = "dev_tokenreader0000000000".to_string();
+        id.token = "tok-readable".to_string();
+        id.save(&dir).unwrap();
+        let loaded = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(
+            loaded.token, "tok-readable",
+            "C-4 token 面直读 identity.json"
+        );
+        assert!(identity_or_missing(&dir).is_ok());
+        assert!(matches!(
+            identity_or_missing(&temp_dir("devtoken-missing")),
+            Err(CmdError { .. })
+        ));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑥ WS 鉴权腿（§9-2 裁定①）：签名对 rest.rs CANONICAL_NONCE_PREFIX+nonce 可验
+    /// （= server ws.go:186 验签串实文对照），base64std 88 字符（ws.go:137 StdEncoding
+    /// 口径）；device_id 不匹配显式 IDENTITY_MISMATCH（归属核对）；身份缺失 →
+    /// IDENTITY_MISSING。AppHandle 壳不入单测（同 ⑤ 判例）。
+    #[test]
+    fn sign_ws_nonce_verifiable_and_owner_checked() {
+        let dir = temp_dir("wssign");
+        let mut id = identity::generate();
+        id.device_id = "dev_wssign0123456789ab".to_string();
+        id.save(&dir).unwrap();
+
+        let sig = sign_ws_nonce_core(&dir, "dev_wssign0123456789ab", "ws-nonce-1").unwrap();
+        assert_eq!(sig.len(), 88, "签名 base64std 88 字符");
+        let loaded = identity::load_or_none(&dir).unwrap().unwrap();
+        let sig64: [u8; 64] = B64.decode(sig.as_bytes()).unwrap().try_into().unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&loaded.secret_key);
+        let msg = format!("{}ws-nonce-1", crate::rest::CANONICAL_NONCE_PREFIX);
+        signing
+            .verifying_key()
+            .verify_strict(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&sig64),
+            )
+            .expect("WS 签名必须对 prefix+nonce 可验");
+
+        let err = sign_ws_nonce_core(&dir, "dev_other0000000000000", "ws-nonce-1").unwrap_err();
+        assert_eq!(err.code, "IDENTITY_MISMATCH");
+        let missing = sign_ws_nonce_core(&temp_dir("wssign-none"), "dev_x", "n").unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑦ open_recv_dir 校验腿（U-R-03 T3，F9）：缺失 → RECV_DIR_MISSING；存在但非
+    /// 目录（文件）→ RECV_DIR_NOT_DIR；合法目录过校验。spawn 臂不入单测（真开
+    /// explorer 窗），AppHandle 壳同 ⑤ 判例不入测。
+    #[test]
+    fn open_recv_dir_validates_path() {
+        let dir = temp_dir("recvdir");
+        assert!(validate_recv_dir(&dir).is_ok(), "存在目录过校验");
+
+        let missing = dir.join("no-such-subdir");
+        let err = validate_recv_dir(&missing).unwrap_err();
+        assert_eq!(err.code, "RECV_DIR_MISSING");
+
+        let file = dir.join("plain.txt");
+        fs::write(&file, b"x").unwrap();
+        let err = validate_recv_dir(&file).unwrap_err();
+        assert_eq!(err.code, "RECV_DIR_NOT_DIR");
+        fs::remove_dir_all(&dir).ok();
+    }
+}

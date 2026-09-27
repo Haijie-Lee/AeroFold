@@ -1,0 +1,12 @@
+[package]
+name = "aerofold-frameio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AeroFold 帧信封异步读写助手（契约 C-1 流面）：send/recv 双 crate 共用（U-R-01 收编自 aerofold-send）"
+
+[dependencies]
+# 依赖恰两件（plan §4 C-1）；禁依赖 aerofold-send——收编方向单向（send 引 frameio，反向即环）。
+# 钉版一律经根 [workspace.dependencies] workspace = true 引用（GC2）。
+aerofold-wire = { path = "../aerofold-wire" }
+tokio = { workspace = true }

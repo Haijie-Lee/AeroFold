@@ -1,0 +1,325 @@
+/* Tauri invoke 消费面（U-C-01 T9，C-11）：Rust 四命令 + presence://status 事件的
+   唯一 TS 薄层。类型与 C-4 serde 输出逐字对应（Rust 字段本为 snake_case，serde
+   默认不重写——前端类型即其镜像，禁本地改名）。
+   身份双源注记（R-2）：本面走 Rust identity.json。rest.ts 的 localStorage 身份为
+   旧 TS 源——U-C-03 T2 已归一：Tauri 形态 apiFetch/ws 基址与 Authorization 均取
+   本面（get_server_base/get_device_token），浏览器形态仍走旧源（demo 线专用）。 */
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type { UnlistenFn };
+
+/** Tauri 壳内判定：浏览器 dev/demo 无 invoke 桥，订阅与调用必须短路（demo 路径零改动）。 */
+export function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** C-4 逐字：DeviceInfo{device_id, created} */
+export interface DeviceInfo {
+  device_id: string;
+  created: boolean;
+}
+
+/** C-4 逐字：PresenceInfo{online, since_unix} */
+export interface PresenceInfo {
+  online: boolean;
+  since_unix: number;
+}
+
+/** C-4 逐字：SessionInfo（镜像 server sessionResponse json tag 十字段） */
+export interface SessionInfo {
+  session_id: string;
+  state: string;
+  key_type: string;
+  total_bytes: number;
+  transferred_bytes: number;
+  pause_reason: string | null;
+  reject_reason: string | null;
+  created_at: string;
+  accepted_at: string | null;
+  ended_at: string | null;
+}
+
+/** CmdError{code, message}（Rust Serialize 面镜像；code=契约码或本地态码） */
+export interface CmdError {
+  code: string;
+  message: string;
+}
+
+/** C-1 注册链（Rust 内核）：已注册短路 created=false，零出站。 */
+export function registerDevice(server: string): Promise<DeviceInfo> {
+  return invoke<DeviceInfo>("register_device", { server });
+}
+
+/** presence 心跳循环启动（幂等：同 server 重入 resolve）。 */
+export function presenceStart(server: string): Promise<void> {
+  return invoke<void>("presence_start", { server });
+}
+
+/** 纯内存态读取（未启动 = online:false + since_unix:0）。 */
+export function presenceStatus(): Promise<PresenceInfo> {
+  return invoke<PresenceInfo>("presence_status");
+}
+
+/** 会话查询（Bearer 取自 identity.json 的 device_token）。 */
+export function sessionGet(server: string, sessionId: string): Promise<SessionInfo> {
+  return invoke<SessionInfo>("session_get", { server, sessionId });
+}
+
+/** 订阅 presence://status（Rust 壳 AppHandle 广播，payload = PresenceInfo）。 */
+export function onPresenceStatus(handler: (p: PresenceInfo) => void): Promise<UnlistenFn> {
+  return listen<PresenceInfo>("presence://status", (e) => handler(e.payload));
+}
+
+/* ---- U-C-03 T2（C-4/C-5）：发送命令面 + 身份/基址只读命令 + send-event 订阅 ---- */
+
+/** 基址单源（C-4①）：Rust TAURI_DEFAULT_SERVER / env AEROFOLD_SERVER_URL 解析结果，
+    覆盖逻辑在 Rust 侧单源，前端只读。 */
+export function getServerBase(): Promise<string> {
+  return invoke<string>("get_server_base");
+}
+
+/** 壳内身份 token（C-4②）：identity.json 既有读取面；未注册 reject（IDENTITY_MISSING
+    面调用方自理，Rust 侧禁回退空 Bearer）。 */
+export function getDeviceToken(): Promise<string> {
+  return invoke<string>("get_device_token");
+}
+
+/** WS 鉴权帧签名（U-C-03 T3，§9-2 裁定①）：Rust identity 私钥 ed25519 签
+    "aerofold:device-auth:"+nonce（rest.rs 前缀单源，server ws.go:186 验签同串）；
+    device_id 与壳内身份不符 reject IDENTITY_MISMATCH。ws.ts Tauri 分支消费。 */
+export function signWsNonce(deviceId: string, nonce: string): Promise<string> {
+  return invoke<string>("sign_ws_nonce", { deviceId, nonce });
+}
+
+/** send_start 入参（C-4 逐字段；file_paths = 绝对路径，T3 onDragDropEvent 载荷供给；
+    rate_hint 为 relay offer 的 rate_hint，null = 引擎默认。U-C-04 T4（C-5）增
+    strict = 严格直连开关（SendBridge 触发时自 getSettings 读取）+ stun_servers =
+    offer 逐字透传（strict 面消费，非严格不读）。 */
+export interface SendStartArgs {
+  session_id: string;
+  ticket: string;
+  relay_urls: string[];
+  sid: string;
+  rate_hint: number | null;
+  file_paths: string[];
+  strict: boolean;
+  stun_servers: string[];
+}
+
+/** 组装发送会话（Rust 壳全包 manifest/镜像缓存/建连/run_send 全环）。 */
+export function sendStart(args: SendStartArgs): Promise<void> {
+  // Tauri 桥参数面默认 camelCase（同既有 sessionGet 的 sessionId 形态）——入参接口
+  // 保持 snake_case 与 store RelayOffer 同形，大小写映射收口在本薄层
+  return invoke<void>("send_start", {
+    sessionId: args.session_id,
+    ticket: args.ticket,
+    relayUrls: args.relay_urls,
+    sid: args.sid,
+    rateHint: args.rate_hint,
+    filePaths: args.file_paths,
+    strict: args.strict,
+    stunServers: args.stun_servers,
+  });
+}
+
+/** 取消运行中会话；返回是否确有会话被取消（幂等：无在册 false）。 */
+export function sendCancel(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("send_cancel", { sessionId });
+}
+
+/** 会话发送状态三态（C-4 触发闸幂等判据：idle|running|done）。 */
+export function sendStatus(sessionId: string): Promise<"idle" | "running" | "done"> {
+  return invoke<"idle" | "running" | "done">("send_status", { sessionId });
+}
+
+/** send-event 载荷（C-3 SafePayload 镜像 + C-5 上报失败收口；G4：永不含完整
+    session_id/ticket/绝对路径/token）。 */
+export type SendEventPayload =
+  | { type: "session-started"; files: number; total_bytes: number }
+  | {
+      type: "chunk-confirmed";
+      file_id: number;
+      chunk_index: number;
+      acked_in_file: number;
+      total_in_file: number;
+    }
+  | { type: "file-done"; file_id: number }
+  | {
+      type: "retrying";
+      file_id: number;
+      chunk_index: number;
+      attempt: number;
+      delay_ms: number;
+    }
+  | { type: "resumed"; skipped_chunks: number }
+  | { type: "served-from-cache"; file_id: number; chunk_index: number }
+  | { type: "protocol-note"; note: string }
+  | { type: "terminal-cleaned"; kept_state: boolean }
+  | {
+      type: "send-report";
+      result: "ok";
+      files: number;
+      chunks_confirmed: number;
+      bytes_confirmed: number;
+      retransmits: number;
+      from_cache: number;
+      events_dropped: number;
+    }
+  | { type: "send-report"; result: "error"; error_code: string }
+  | { type: "usage-report-failed"; session_short: string };
+
+/** 订阅 send-event（Rust 壳 SendEvent 桥；终态 send-report 与 usage-report-failed
+    同名事件，T3 状态机消费）。 */
+export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<UnlistenFn> {
+  return listen<SendEventPayload>("send-event", (e) => handler(e.payload));
+}
+
+/* ---- U-C-04 T1（C-1）设置读写面 + U-R-03 T4（C-5/F5）接收目录/TTL 扩容 ---- */
+
+/** Settings（C-1 逐字：Rust serde snake_case 镜像，禁本地改名）。U-R-03 T4 增两
+    Option 字段（Rust Option → TS null；#[serde(default)] 存档缺字段亦读出 null）。
+    写面裁定（F5）：set_settings 只管 strict_direct，Rust 侧 load-modify-save 保档；
+    recv_dir/key_ttl_minutes 走独立命令（getRecvDir/setRecvDir/setKeyTtl）。 */
+export interface Settings {
+  strict_direct: boolean;
+  recv_dir: string | null;
+  key_ttl_minutes: number | null;
+}
+
+/** 读设置（恒成功：壳内缺失/损坏静默回退 Default，容错语义见 Rust settings.rs）。 */
+export function getSettings(): Promise<Settings> {
+  return invoke<Settings>("get_settings");
+}
+
+/** 写严格直连开关（Rust 侧 load-modify-save——只覆写 strict_direct，其余字段保档）；
+    写失败 reject（禁假成功）。 */
+export function setSettings(strictDirect: boolean): Promise<Settings> {
+  return invoke<Settings>("set_settings", { strictDirect });
+}
+
+/** 生效接收目录（T4/C-5）：优先级链 env AEROFOLD_RECV_DIR > settings.recv_dir >
+    默认 %USERPROFILE%\Downloads\AeroFold（Rust 侧单源解析）；惰性 create_dir_all
+    （幂等），返回绝对路径字符串。 */
+export function getRecvDir(): Promise<string> {
+  return invoke<string>("get_recv_dir");
+}
+
+/** 接收目录持久化（T4/C-5）：dialog open({directory:true}) 所选路径；Rust 侧校验
+    存在且目录（RECV_DIR_MISSING/RECV_DIR_NOT_DIR reject 面）。 */
+export function setRecvDir(path: string): Promise<Settings> {
+  return invoke<Settings>("set_recv_dir", { path });
+}
+
+/** 临时密钥 TTL 分钟档持久化（T4/C-5）：[1,60] 分钟域（server create 校验面
+    60–3600s 换算；Rust 侧防御钳制，UI 下拉只出合法档）。 */
+export function setKeyTtl(minutes: number): Promise<Settings> {
+  return invoke<Settings>("set_key_ttl", { minutes });
+}
+
+/* ---- U-C-04 T2（C-4）：WS connect.candidates 帧 → Rust 候选缓冲转发 ---- */
+
+/** 对端候选帧转发（punch_peer_candidates 落 strict_direct pending 表/mpsc 双结构）。
+    仅 Tauri 形态可调（浏览器无 invoke 桥，ws.ts dispatch 侧 isTauri 短路）；
+    candidates 为 server connect.candidates 载荷 kept 原文（四键数组），形状校验在
+    Rust 侧（服务端 shape 闸同口径），TS 零变换直传。 */
+export function punchPeerCandidates(sessionId: string, candidates: unknown): Promise<void> {
+  return invoke<void>("punch_peer_candidates", { sessionId, candidates });
+}
+
+/* ---- U-R-02 T1（C-2/C-4）：接收应答命令面 + recv-event 订阅 ---- */
+
+/** answer_start 入参（C-2 逐字段）：guest 侧 acceptSession 后起跑；rate_hint 为
+    relay offer 的 rate_hint，null = 引擎默认；strict = 严格直连开关（弹窗 accept
+    时自 getSettings 读取）+ stun_servers = offer 逐字透传（strict 面消费）。 */
+export interface AnswerStartArgs {
+  session_id: string;
+  ticket: string;
+  relay_urls: string[];
+  sid: string;
+  rate_hint: number | null;
+  strict: boolean;
+  stun_servers: string[];
+}
+
+/** 组装接收应答会话（Rust 壳全包建连/strict 七步流/run_recv 全环；recv_root 壳内
+    三分支派生，前端零路径面）。 */
+export function answerStart(args: AnswerStartArgs): Promise<void> {
+  // Tauri 桥参数面默认 camelCase（sendStart 同判例）——入参接口保持 snake_case 与
+  // store offer 同形，大小写映射收口在本薄层
+  return invoke<void>("answer_start", {
+    sessionId: args.session_id,
+    ticket: args.ticket,
+    relayUrls: args.relay_urls,
+    sid: args.sid,
+    rateHint: args.rate_hint,
+    strict: args.strict,
+    stunServers: args.stun_servers,
+  });
+}
+
+/** 取消运行中接收会话；返回是否确有会话被取消（幂等：无在册 false）。 */
+export function answerCancel(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("answer_cancel", { sessionId });
+}
+
+/** 探针接收计数（U-R-02 T2，C-4）：C7 Layer B 应答面本会话已回 ACK 数（punch 帧
+    1:1 回显）；无会话/未登记 0，会话终态后仍可查终值。 */
+export function probeCounts(sessionId: string): Promise<number> {
+  return invoke<number>("probe_counts", { sessionId });
+}
+
+/** recv-event 载荷（C-2/F8 RecvSafePayload 镜像；映射表同源逐字——Rust 侧改表必
+    同步此处。G4：永不含完整 session_id/ticket/绝对路径/token）。 */
+export type RecvEventPayload =
+  | { type: "session-started"; files: number; total_bytes: number }
+  | {
+      type: "file-progress";
+      file_id: number;
+      acked_in_file: number;
+      total_in_file: number;
+    }
+  | { type: "file-verified"; file_id: number }
+  | { type: "protocol-note"; note: string }
+  | { type: "session-done"; files_verified: number; bytes_total: number }
+  | { type: "recv-report"; result: "ok"; files_verified: number; bytes_total: number }
+  | { type: "recv-report"; result: "error"; error_code: string };
+
+/** 订阅 recv-event（Rust 壳 RecvEvent 桥；终态 recv-report 同名事件，T3 状态机消费）。 */
+export function onRecvEvent(handler: (p: RecvEventPayload) => void): Promise<UnlistenFn> {
+  return listen<RecvEventPayload>("recv-event", (e) => handler(e.payload));
+}
+
+/* ---- U-R-03 T3（C-4）：临时密钥卡事件/命令面 + 打开接收目录 ---- */
+
+/** key-rotated 载荷（keyring.rs RotatedPayload 逐字镜像；FR-3.6 展示三面）。
+    G4：plaintext 只随事件与壳内内存缓存走——禁入 store 长驻/日志/磁盘，消费方
+    仅限密钥卡组件态。 */
+export interface KeyRotatedPayload {
+  plaintext: string;
+  prefix: string;
+  expires_at: string;
+}
+
+/** 订阅 key-rotated（后台轮换与 key_rotate_now 手动刷新共用同一事件面）。 */
+export function onKeyRotated(handler: (p: KeyRotatedPayload) => void): Promise<UnlistenFn> {
+  return listen<KeyRotatedPayload>("key-rotated", (e) => handler(e.payload));
+}
+
+/** 手动刷新（FR-3.6c）：rotate immediate=true（旧钥即刻 revoked）；成功面经
+    key-rotated 事件回填密钥卡，返回值（KeyState 无明文——serde skip）此处不消费。 */
+export function keyRotateNow(): Promise<void> {
+  return invoke<void>("key_rotate_now");
+}
+
+/** 复制当前密钥（FR-3.3）：明文内存缓存读取（G4 唯一出口）；无钥/未轮换 null，
+    调用方按「密钥未就绪」呈现。 */
+export function keyCopyCurrent(): Promise<string | null> {
+  return invoke<string | null>("key_copy_current");
+}
+
+/** 打开接收目录（F9）：壳内 explorer 拉起（windows 面）；目录缺失/非目录 reject
+    RECV_DIR_MISSING/RECV_DIR_NOT_DIR。T4 前目录源 = recv 根默认解析（T4 换 settings）。 */
+export function openRecvDir(): Promise<void> {
+  return invoke<void>("open_recv_dir");
+}

@@ -1,5 +1,27 @@
 import { useEffect, useState, type ReactNode, type JSX } from "react";
-import { useAppStore, type EndId, type ViewId } from "./state/store";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
+import {
+  useAppStore,
+  useSenderStore,
+  useSessionStore,
+  type EndId,
+  type ViewId,
+} from "./state/store";
+import {
+  isTauri,
+  getSettings,
+  sendStart,
+  sendStatus,
+  onSendEvent,
+  onRecvEvent,
+  type SendEventPayload,
+  type RecvEventPayload,
+} from "./lib/api/invoke";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -13,6 +35,7 @@ import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { CloudScreen } from "./screens/CloudScreen";
 import StatusDot from "./components/ui/StatusDot";
 import Onboarding from "./components/ui/Onboarding";
+import PresenceIndicator from "./components/ui/PresenceIndicator";
 
 /* 三端壳（frontend-handoff §1 / hifi #end-* 结构）：
    header 端切换 tab 裁剪侧栏导航与信息盒；cloud 端无侧栏壳（整页看板）。 */
@@ -94,6 +117,344 @@ const SCREENS: Record<ViewId, () => JSX.Element> = {
   "cloud-dashboard": CloudScreen,
 };
 
+/* ---- U-C-03 T3（C-4 触发闸 + C-3 send-event→store 映射）----
+   SendBridge 挂 App 顶层常驻：触发闸跨视图切换存活；demo/浏览器形态零进（isTauri 闸
+   + 清单含 abs_path 闸，GC11 demo 依赖面不回归）。 */
+
+// chunk-confirmed 近似累计表（file_id → {acked, total}）：C-3 载荷无 bytes 字段（壳层
+// 字节累计表只供 relay-usage 上报，8924e1c 实形），UI 以 Σacked/Σtotal × total_bytes
+// 折算进度，send-report ok 以 bytes_confirmed 终值校正；session 起止即清防跨会话串扰。
+const ackedChunks = new Map<number, { acked: number; total: number }>();
+
+function onSendEventPayload(p: SendEventPayload): void {
+  const st = useSessionStore.getState();
+  switch (p.type) {
+    case "session-started":
+      ackedChunks.clear();
+      st.set({
+        state: "transferring",
+        progress: { bytes_sent: 0, total_bytes: p.total_bytes },
+        prev: null,
+        lastReason: null,
+        resumeHint: null,
+      });
+      break;
+    case "chunk-confirmed": {
+      ackedChunks.set(p.file_id, { acked: p.acked_in_file, total: p.total_in_file });
+      let ackedSum = 0;
+      let totalSum = 0;
+      for (const v of ackedChunks.values()) {
+        ackedSum += v.acked;
+        totalSum += v.total;
+      }
+      const cur = st.progress;
+      // 近似字节（载荷无 bytes 面，按分片占比折算；终值由 send-report 校正——store.ts 注记）
+      const approx =
+        cur.total_bytes > 0 && totalSum > 0
+          ? Math.round((ackedSum / totalSum) * cur.total_bytes)
+          : cur.bytes_sent;
+      // prev 差分基点沿用 ws.ts transfer.progress 机制（SessionCard Δbytes/Δt 出 mbps）
+      st.set({
+        progress: { ...cur, bytes_sent: approx },
+        prev: { bytes_sent: cur.bytes_sent, ts: Date.now() },
+      });
+      break;
+    }
+    case "retrying":
+      st.set({ lastReason: `重试中(#${p.attempt})` }); // C-3 表：lastReason="重试中(#attempt)"
+      break;
+    case "resumed":
+      st.set({ resumeHint: `已从镜像恢复：跳过 ${p.skipped_chunks} 个已确认分片` });
+      break;
+    case "protocol-note":
+      st.set({ lastEvent: { note: p.note } }); // C-3 表：lastEvent 调试位
+      break;
+    case "send-report":
+      ackedChunks.clear();
+      if (p.result === "ok") {
+        const cur = st.progress;
+        // 终值校正（C-3）：bytes_confirmed 为引擎权威口径
+        st.set({
+          state: "completed",
+          lastReason: null,
+          progress: {
+            bytes_sent: p.bytes_confirmed,
+            total_bytes: Math.max(cur.total_bytes, p.bytes_confirmed),
+          },
+        });
+      } else {
+        st.set({ state: "failed", lastReason: p.error_code }); // G4：变体名级错误码
+      }
+      break;
+    case "usage-report-failed":
+      st.set({ lastEvent: { note: `relay-usage 上报失败（${p.session_short}）` } });
+      break;
+    default:
+      break; // file-done / served-from-cache / terminal-cleaned：C-3 表「—」，无 store 动作
+  }
+}
+
+// 触发闸进行中集合（R-3 竞态面）：effect 重入（files/relayOffer 变更）在 await
+// sendStatus 窗口内的并发 start 去重；Rust start_send 再入防护为最后防线。
+const startingSends = new Set<string>();
+
+function SendBridge(): null {
+  const relayOffer = useSessionStore((s) => s.relayOffer);
+  const files = useSenderStore((s) => s.files);
+
+  // send-event 订阅（C-3 状态机映射）：挂载一次，卸载即 unlisten（含 resolve 竞态自弃）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void onSendEvent(onSendEventPayload).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // 触发闸（C-4/F1 版 + P1 角色卫）：connect.session_offer 到位（store.relayOffer）且
+  // role=host + 清单全量含 abs_path（Tauri 形态判据——浏览器/demo 清单恒无 abs_path，
+  // 闸恒关）+ send_status 幂等闸（done/running 不再触发，C-4「幂等闸」逐字）。
+  // 角色表（P1 终审，钉点 2/2，另一处在 AwaitingConsentDialog realOpen）：
+  // host = 发送端自动跑（此处起跑发送）/ guest = 弹窗（接收端 UI）——guest 票到达时
+  // 发送端不动，接收端确认链属接收端程序
+  useEffect(() => {
+    if (!isTauri() || relayOffer === null || relayOffer.role !== "host") return;
+    const paths: string[] = [];
+    for (const f of files) {
+      if (f.abs_path === undefined) return; // 混入无路径项（如壳内 file input 拾取）→ 整批不触发
+      paths.push(f.abs_path);
+    }
+    if (paths.length === 0) return;
+    const sessionId = relayOffer.session_id;
+    if (startingSends.has(sessionId)) return;
+    startingSends.add(sessionId);
+    void (async () => {
+      try {
+        // U-C-04 T4（C-5/F9）：触发时读壳内持久化 strict_direct 并透传 start_send
+        // （本闸内必为 Tauri 形态；读恒成功——settings 容错回退 Default）。
+        // strict=true 且建连失败时 send_start 即 reject（FR-10.9 三分类码），走下方
+        // catch 落 lastReason——SessionCard 按 STRICT_CODE_TEXT 映射呈现（U-C-04 T5）。
+        const strict = (await getSettings()).strict_direct;
+        const status = await sendStatus(sessionId);
+        if (status !== "idle") return;
+        await sendStart({
+          session_id: sessionId,
+          ticket: relayOffer.ticket,
+          relay_urls: relayOffer.relay_urls,
+          sid: relayOffer.sid,
+          // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
+          rate_hint: relayOffer.rate_hint > 0 ? relayOffer.rate_hint : null,
+          file_paths: paths,
+          strict,
+          stun_servers: relayOffer.stun_servers,
+        });
+      } catch (err) {
+        // 只取 CmdError.code 入 store（message 可能含路径——G4 面不入 UI 态）
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR";
+        useSessionStore.getState().set({ state: "failed", lastReason: code });
+      } finally {
+        startingSends.delete(sessionId);
+      }
+    })();
+  }, [relayOffer, files]);
+
+  return null;
+}
+
+/* ---- U-R-02 T3（F10 落点）：recv-event → recvProgress/状态映射 ----
+   RecvBridge 挂 App 顶层常驻（SendBridge 同形态）：接收端引擎事件驱动接收卡数据源
+   recvProgress + 会话状态（session-started→transferring、session-done/recv-report→
+   终态）；浏览器/demo 零进（isTauri 闸），发送线 recvProgress 恒 null 零回归。 */
+
+function onRecvEventPayload(p: RecvEventPayload): void {
+  const st = useSessionStore.getState();
+  switch (p.type) {
+    case "session-started":
+      st.set({
+        state: "transferring",
+        recvProgress: {
+          file_id: 0,
+          acked_in_file: 0,
+          total_in_file: 0,
+          files_verified: 0,
+          done: false,
+          bytes_total: 0, // 引擎无源期占 0：UI 侧 0=隐藏字节面（store.ts Fix-4 注记）
+          files: {}, // 单文件粒度面（T4/C-6）随会话起清——防跨会话串扰（SendBridge ackedChunks 同纪律）
+        },
+        lastReason: null,
+      });
+      break;
+    case "file-progress": {
+      // files 面写入（C-6/F14 三改动点①）：file_id 键覆写该文件计数；已 verified 文件
+      // 态保留（乱序防御——verified 后不应再有 progress 推进，防御引擎重复帧覆写翻 false）
+      const files = { ...(st.recvProgress?.files ?? {}) };
+      files[p.file_id] = {
+        acked_in_file: p.acked_in_file,
+        total_in_file: p.total_in_file,
+        verified: files[p.file_id]?.verified ?? false,
+      };
+      st.set({
+        recvProgress: {
+          file_id: p.file_id,
+          acked_in_file: p.acked_in_file,
+          total_in_file: p.total_in_file,
+          files_verified: st.recvProgress?.files_verified ?? 0,
+          done: false,
+          bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
+          files,
+        },
+      });
+      break;
+    }
+    case "file-verified": {
+      // files 面置 verified（三改动点②）：缺位兜底（乱序/首帧即 verified）零分片占位
+      const files = { ...(st.recvProgress?.files ?? {}) };
+      files[p.file_id] = {
+        acked_in_file: files[p.file_id]?.acked_in_file ?? 0,
+        total_in_file: files[p.file_id]?.total_in_file ?? 0,
+        verified: true,
+      };
+      st.set({
+        recvProgress: {
+          file_id: p.file_id,
+          acked_in_file: files[p.file_id].acked_in_file,
+          total_in_file: files[p.file_id].total_in_file,
+          files_verified: (st.recvProgress?.files_verified ?? 0) + 1,
+          done: false,
+          bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
+          files,
+        },
+      });
+      break;
+    }
+    case "session-done":
+      // 终态（三改动点③）：done 置位 + 终值校正；files 面保留（完成卡每文件行仍可读）
+      st.set({
+        state: "completed",
+        recvProgress: {
+          file_id: st.recvProgress?.file_id ?? 0,
+          acked_in_file: st.recvProgress?.acked_in_file ?? 0,
+          total_in_file: st.recvProgress?.total_in_file ?? 0,
+          files_verified: p.files_verified,
+          done: true,
+          // 接收总字节落档（终审 Fix-4）：SessionCard completed 字节面唯一 recv 源
+          bytes_total: p.bytes_total,
+          files: st.recvProgress?.files ?? {},
+        },
+      });
+      break;
+    case "recv-report":
+      // 终态载荷（run_recv 返回面）：ok 终值校正对齐 session-done，error 落 failed
+      //（G4：error_code 只给变体名，SessionCard 原样直显——send 线同判例）
+      if (p.result === "ok") {
+        st.set({ state: "completed", lastReason: null });
+      } else {
+        st.set({ state: "failed", lastReason: p.error_code });
+      }
+      break;
+    default:
+      break; // protocol-note：无 store 动作（C-2 F8 表「—」臂）
+  }
+}
+
+function RecvBridge(): null {
+  // recv-event 订阅（F10）：挂载一次，卸载即 unlisten（含 resolve 竞态自弃，SendBridge 同形）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void onRecvEvent(onRecvEventPayload).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+  return null;
+}
+
+/* ---- U-R-03 T1（C-2/F2）：密钥轮换暂停桥 ----
+   KeyringPauseBridge：Rust 后台循环读不到 TS store（跨语言态），此桥把「会话忙」
+   投影到壳内 AtomicBool——incomingRequest≠null（待确认弹窗在案）或 state=="transferring"
+   （会话进行中）时暂停自动轮换（FR-3.6b：轮换打断确认/传输 = 密钥换血拒收）；
+   浏览器/demo 零进（isTauri 闸）。 */
+function KeyringPauseBridge(): null {
+  const incomingRequest = useSessionStore((s) => s.incomingRequest);
+  const state = useSessionStore((s) => s.state);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const busy = incomingRequest !== null || state === "transferring";
+    void invoke("keyring_set_paused", { paused: busy }).catch(() => {
+      /* 壳内命令恒成功（纯置位）；catch 仅防未注册态 reject 冒泡 */
+    });
+  }, [incomingRequest, state]);
+  return null;
+}
+
+/* ---- U-R-03 T3（C-4/FR-5.1/FR-5.5）：系统通知桥 ----
+   NotificationBridge：pair.request（store.incomingRequest 位）→「{设备名} 请求发送 {n} 个
+   文件」；recv-event session-done →「接收完成：{files_verified} 个文件」。权限首启申请
+   （isPermissionGranted → requestPermission）。浏览器/demo 零进（isTauri 闸）。
+   通知点击聚焦（plan F8 目标）偏差报备：plugin-notification 2.5.0 实文（JS 导出面与
+   Rust crate 双核，2026-09-27 核对）无 onNotificationClicked，onAction 仅 mobile——桌面
+   点击事件无 API 面，本项不实现、挂 T5 登记批；capabilities 窗口三权限保留（T0 单源面）。 */
+
+// 权限授予态（模块级单窗面：mount 申请一次，incomingRequest 臂共用；store 不可入——
+// 通知权限非 UI 态）
+let notifyGranted = false;
+
+function NotificationBridge(): null {
+  const incomingRequest = useSessionStore((s) => s.incomingRequest);
+
+  // 权限首启申请 + session-done 完成通知订阅（mount 一次；onRecvEvent 多播——RecvBridge
+  // 同名订阅并存互不影响）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      let granted = await isPermissionGranted();
+      if (!granted) granted = (await requestPermission()) === "granted";
+      if (alive) notifyGranted = granted;
+    })();
+    void onRecvEvent((p) => {
+      if (p.type !== "session-done" || !notifyGranted) return;
+      sendNotification({ title: "接收完成", body: `已校验 ${p.files_verified} 个文件` });
+    }).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // pair.request 到达通知（FR-5.1）：弹窗本体由 AwaitingConsentDialog 承接，此桥只发
+  // 通知；name 缺失兜底 device_id（ws.ts 宽容解析可落空串）
+  useEffect(() => {
+    if (!isTauri() || incomingRequest === null || !notifyGranted) return;
+    const name = incomingRequest.sender.name || incomingRequest.sender.device_id;
+    sendNotification({
+      title: "AeroFold 接收请求",
+      body: `${name} 请求发送 ${incomingRequest.files.length} 个文件`,
+    });
+  }, [incomingRequest]);
+
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -128,6 +489,12 @@ export default function App() {
 
   return (
     <div>
+      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥 + 系统通知桥
+          （顶层常驻，无渲染输出） */}
+      <SendBridge />
+      <RecvBridge />
+      <KeyringPauseBridge />
+      <NotificationBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">
@@ -156,6 +523,9 @@ export default function App() {
             云端管理端
           </button>
         </nav>
+        {/* presence 指示（U-C-01 T9/C-11 最小视觉）：消费 presence://status；
+            非 Tauri 环境（浏览器 dev/demo）恒离线渲染，demo 路径零改动 */}
+        <PresenceIndicator />
         <div className="af-wfnote">
           <button
             className="af-btn af-btn-sm af-btn-ghost"

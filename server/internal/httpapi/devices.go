@@ -193,6 +193,13 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore, limiter *rateli
 			req.DeviceID).Scan(&ok)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// 401 而非 404：不向未认证方泄露 device_id 存在性（端点表无 404 行）
+			// KI-008（U-C-01 T1）：401 计入 IP 维（撤销「401 不计数」，堵无限打 DB 盲区）
+			if limiter != nil {
+				if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), false, now); err != nil {
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+					return
+				}
+			}
 			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "device not found or revoked", nil)
 			return
 		}
@@ -206,8 +213,9 @@ func challengeHandler(pool *store.Pool, nonces *auth.NonceStore, limiter *rateli
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
 		}
-		// IP 维 Record(ok=true)（接线点只定义成功路径留痕）：401/429 的挑战不计数
-		// U-M1-03 复议结论：维持不 Record，理由见 plan Q3
+		// IP 维 Record(ok=true)：挑战成功留痕；429（Check 拒绝）无 Record 点不计数。
+		// 401 分支自 U-C-01 T1 起计 Record(false)（KI-008 关闭，撤销 U-M1-03
+		// 「401 不计数」复议结论：垃圾请求不计锁可无限打 DB）
 		if limiter != nil {
 			if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), true, now); err != nil {
 				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
@@ -270,6 +278,13 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 		nonceOwner, err := nonces.Consume(req.Nonce, now)
 		if err != nil {
 			if errors.Is(err, auth.ErrNonce) {
+				// KI-008（U-C-01 T1）：验签前 401 三分支计 IP 维失败，防分支绕过计数
+				if limiter != nil {
+					if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), false, now); err != nil {
+						writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+						return
+					}
+				}
 				writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "nonce invalid or consumed", nil)
 				return
 			}
@@ -282,6 +297,12 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 			`SELECT public_key FROM devices WHERE device_id = $1 AND revoked_at IS NULL`,
 			req.DeviceID).Scan(&pub)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if limiter != nil {
+				if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), false, now); err != nil {
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+					return
+				}
+			}
 			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "device not found or revoked", nil)
 			return
 		}
@@ -291,6 +312,12 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 		}
 		// nonce 归属与请求 device_id 交叉核对：堵「A 的 nonce + B 的公钥」组合攻击
 		if nonceOwner != req.DeviceID {
+			if limiter != nil {
+				if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), false, now); err != nil {
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+					return
+				}
+			}
 			writeError(w, r, http.StatusUnauthorized, "DEVICE_AUTH_FAILED", "nonce does not belong to device", nil)
 			return
 		}

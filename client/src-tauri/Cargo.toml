@@ -14,4 +14,37 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# U-R-03 T0（C-1）：tray-icon feature 为托盘面（TrayIconBuilder 在 tauri::tray，feature-gated）
+tauri = { version = "2", features = ["tray-icon"] }
+# U-R-03 T0（C-1）：通知/对话框两插件；cargo 解析实测回填——notification 2.5.0 / dialog 2.8.0
+# （npm JS 面 @tauri-apps/plugin-{notification,dialog} 同版 2.5.0/2.8.0，对齐 tauri 2.12 同链）；
+# default-features 保持默认（无 aws-lc 面，T0 tree 闸核验）
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
+# C-9 钉版（plan §4）：serde_json/base64/futures 钉精确小版本，其余语义化钉版；
+# rustls 必须恰激活 ring provider（2026-09-24 learnings §3：default 会拉 aws-lc-rs，Windows 构建炸点）；
+# reqwest default-features=false 防 default-tls 拉回 native-tls/aws-lc 路径
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.151"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "io-util"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"] }
+futures = "0.3.34"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+rand = "0.8"
+base64 = "0.23.1"
+sha2 = "0.10"
+# U-R-03 T1（C-2）：expires_at RFC3339 解析（剩余 TTL 换算腿）；0.3.55 已在 lock
+# 传递依赖，零新下载面；default-features 关闭恰留 std+parsing（禁拉 macros/格式化面）
+time = { version = "0.3", default-features = false, features = ["std", "parsing"] }
+# U-C-03 C-1：跨 workspace path 依赖接入发送链四件；path 依赖禁写版本/特性字段（禁版本双源），
+# crates 侧 workspace=true 继承由根 workspace 解析（T0 cargo check 实证）
+aerofold-transport = { path = "../../crates/aerofold-transport" }
+aerofold-transport-relay = { path = "../../crates/aerofold-transport-relay" }
+# U-C-04 T0（plan §5-T0）：strict 直连策略层 FPX codec/QUIC 确立面；path 依赖禁写版本字段（同上判例）
+aerofold-transport-quic = { path = "../../crates/aerofold-transport-quic" }
+aerofold-send = { path = "../../crates/aerofold-send" }
+# U-R-02 T1（plan C-2 前置）：接收应答引擎 run_recv/RecvEvent 面接入；path 依赖禁写版本字段（同上判例）
+aerofold-recv = { path = "../../crates/aerofold-recv" }
+aerofold-wire = { path = "../../crates/aerofold-wire" }

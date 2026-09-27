@@ -1,6 +1,6 @@
-# AeroFold API 契约 v1.1（定版）
+# AeroFold API 契约 v1.2（定版）
 
-> 版本：v1.1（2026-09-26，U-M2-08 REVISION/MINOR：解除在途扩展标注/§4.2 事件数叙述修正/§3.9 peer_device_id 补载/Idempotency-Key 实施状态注记）
+> 版本：v1.2（2026-09-26，U-C-01 REVISION/MINOR：§2.2 新增 IDEMPOTENCY_CONFLICT/§2.4 Idempotency-Key 实施状态翻正/§3 /sessions/{id}/path measured_mbps 上界）
 > 基线：AeroFold SRS v0.7 §6.5 / §6.6 / §6.1 / §8.2；本文档为接口**规范源**，SRS §6.5/§6.6 降级为摘要——冲突以本契约为准（裁决 R-CONTRACT-1）。
 > 两态标记：直接来自 SRS 的条目不带标记；本契约新增/补全的条目带【新增·G2】（用户裁定 2026-09-21）或【假设·验证=待】。
 > 追溯：端点 → SRS ID 的映射见 §6 追溯矩阵。
@@ -54,6 +54,7 @@
 | `CONFIRM_TIMEOUT` | 409 | 临时密钥确认超时 | SRS §6.5 `confirm_timeout_seconds` |
 | `SESSION_NOT_FOUND` | 404 | 会话不存在或不属于本设备 | 通用 |
 | `SESSION_STATE_CONFLICT` | 409 | 当前会话状态不允许该操作（如已 completed 再 accept） | 通用 |
+| `IDEMPOTENCY_CONFLICT` | 409 | 同 Idempotency-Key 异请求体重放，或同 key 请求在途并发 | 通用（U-C-01） |
 | `TICKET_EXPIRED` | 401 | 会话票据过期，需凭设备签名换新 | SRS §6.1.3 |
 | `DEVICE_AUTH_FAILED` | 401 | 设备签名校验失败 | §1 |
 | `RATE_LIMITED` | 429 | 触发限流（见 §2.3），附 `retry_after_seconds` | SRS §6.1.2 限流 |
@@ -81,7 +82,7 @@
 | 时间 | RFC 3339 UTC（`2026-09-20T11:32:04Z`） |
 | 字节数 | 整数，单位 byte |
 | 速率 | `mbps` = 十进制兆比特每秒（10⁶ bit/s） |
-| 幂等 | 变更类 POST 支持 `Idempotency-Key` 头（24 h 内重放返回首次结果）；`/pair`、`/sessions/{id}/candidates`、`/diag/checks` 强制支持【新增·G2】**实施状态：服务端执法端点暂无（tracked：docs/TODO.md 2026-09-22 行）** |
+| 幂等 | 变更类 POST 支持 `Idempotency-Key` 头（24 h 内重放返回首次结果）；`/pair`、`/sessions/{id}/candidates`、`/diag/checks` 强制（缺头 400 VALIDATION_FAILED，details.fields[0]="Idempotency-Key"）【新增·G2】**实施状态：服务端已执法（2026-09-26 U-C-01：Redis SET NX EX 24h 快照重放/同 key 异体或在途并发 409 IDEMPOTENCY_CONFLICT）** |
 | 分页 | 列表接口（`/history`、`/receive/keys`、`/allowlist`）支持 `cursor` + `limit`（默认 50，上限 200）【新增·G2】 |
 
 ## 3. REST 接口（前缀 `/api/v1`）
@@ -135,7 +136,7 @@
 | `POST` | `/sessions/{id}/reject` | 接收端拒绝：`{reason}` |
 | `POST` | `/sessions/{id}/candidates` | 上报本端候选列表（C5）：`{candidates:[{type, ip, port, priority}]}`，`type ∈ lan\|ipv4_srflx\|ipv6\|relay`；**仅地址，不含密钥材料**（§4.1.3 安全约束）；`ipv6_enabled=false` 时不得含 `ipv6` 项（C6） |
 | `GET` | `/sessions/{id}/candidates` | 拉取对端候选列表 |
-| `POST` | `/sessions/{id}/path` | 建链结果上报（C5）：`{path_type, measured_mbps, rtt_ms}`，`path_type ∈ lan\|ipv6\|udp_punch\|tcp_punch\|relay`；用于成本归因/排障/配额 |
+| `POST` | `/sessions/{id}/path` | 建链结果上报（C5）：`{path_type, measured_mbps, rtt_ms}`，`path_type ∈ lan\|ipv6\|udp_punch\|tcp_punch\|relay`；`measured_mbps ∈ [0, 100000]`，违则 400 VALIDATION_FAILED（details.fields[0]="measured_mbps"）；用于成本归因/排障/配额 |
 | `POST` | `/sessions/{id}/resume-state` | 接收端上报续传状态：`{file_id, contiguous_offset, bitmap_ranges, verified_ok}`，云端转发发送端 |
 | `POST` | `/sessions/{id}/files` | 声明文件元数据 `{rel_path, size, hash}`；直连路径仅控制面登记，数据不经此接口 |
 | `GET` | `/stun/credentials` | （可选）自建 STUN 临时凭据；STUN 本身走标准协议不经业务网关 |
@@ -254,3 +255,5 @@
 > 2026-09-25 U-M2-06（REVISION/MINOR）：§2.2 `QUOTA_EXCEEDED` 语义扩为「体检（D17/C10）或单设备中继流量配额超限（FR-8.11）」；§3.6 新增 POST/GET `/sessions/{id}/relay-usage` 两端点；§6 追溯表加行。
 
 > 2026-09-26 U-M2-08（REVISION/MINOR）：解除 §3.6/§4.2【在途扩展】标注（U-M2-03 定版）；§4.2 标题事件数 30→31（以表体为准）；§3.9 diag checks 请求体补 `peer_device_id` 必填；§2.4 Idempotency-Key 行补实施状态注记。
+
+> 2026-09-26 U-C-01（REVISION/MINOR）：§2.2 新增 `IDEMPOTENCY_CONFLICT` 409；§2.4 Idempotency-Key 实施状态翻正（三端点执法已上线）；§3 `/sessions/{id}/path` 增 measured_mbps ∈ [0, 100000] 上界（KI-015）。

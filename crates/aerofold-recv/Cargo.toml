@@ -1,0 +1,24 @@
+[package]
+name = "aerofold-recv"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AeroFold 接收传输引擎：HELLO 消费→SQLite 位图→BITMAP 上报→CHUNK 写穿透 ACK→VERIFY 失败刷新环（U-R-01）"
+
+[dependencies]
+# 依赖恰七件（plan §4 C-1 逐字清单）；禁引 fs2（recv 无空间守门义务，F8 钉定）。
+# 钉版一律经根 [workspace.dependencies] workspace = true 引用（GC2）。
+aerofold-wire = { path = "../aerofold-wire" }
+aerofold-frameio = { path = "../aerofold-frameio" }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+crc = { workspace = true }
+rusqlite = { workspace = true }
+
+[dev-dependencies]
+# T6 虚拟时钟（tokio::time::pause/advance）所需 test-util 特性（镜像 aerofold-send dev-dep 形态）。
+tokio = { workspace = true, features = ["test-util"] }
+# T5 集成互喂（plan §4 C-9 场景①：真 run_send 喂真 run_recv，契约活体对账）——仅 tests/
+# 消费；[dependencies] 禁引 aerofold-send 的 C-1 反向依赖禁令不因本行松动。
+aerofold-send = { path = "../aerofold-send" }

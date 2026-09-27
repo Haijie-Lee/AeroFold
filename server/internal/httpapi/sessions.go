@@ -80,6 +80,11 @@ const eventResumeState = "resume.state"
 // 唯一出处；REVISION v1.3 A3——SRS 静默，B4 校验落点）。
 const MaxResumeBitmapRanges = 4096
 
+// maxMeasuredMbps path 上报吞吐上界（U-C-01 T4/KI-015 关闭）：NUMERIC(8,2) 列上限
+// 999999.99 的 1/10 安全边——≥10^6 原样入库即 500（安全失败无脏写，KI-015 原文），
+// 上界拦在 decode 后入库前转 400；100000 远超真实链路量级，正常上报不误伤。
+const maxMeasuredMbps = 100000.0
+
 // pathTypes / pathReasons POST path 枚举闭集：path_type 五值 = :1901 列注释 +
 // 0002 迁移列注释逐字（A5：SRS :2025 旧词 udp_punch 与 :1901 ipv4_punch 内部
 // 不一致，按已建迁移取 ipv4_punch）；selected_reason 五值 = §4 端点表逐字。
@@ -453,14 +458,15 @@ func pathHandler(d sessionDeps) http.HandlerFunc {
 		}
 		// 字段级校验按冒犯字段报 details.fields（修 M1，审查门 2026-09-22）：
 		// path_type 必填五值；selected_reason 携带时须 ∈ 5 值；measured_mbps 携带时
-		// 须非负（实测吞吐无负值，负向 400 防脏列）
+		// 须 ∈ [0, maxMeasuredMbps]（负值防脏列；上界防 NUMERIC(8,2) 撞列 500——
+		// KI-015 关闭，U-C-01 T4）
 		badField := ""
 		switch {
 		case !pathTypes[req.PathType]:
 			badField = "path_type"
 		case req.SelectedReason != nil && !pathReasons[*req.SelectedReason]:
 			badField = "selected_reason"
-		case req.MeasuredMbps != nil && *req.MeasuredMbps < 0:
+		case req.MeasuredMbps != nil && (*req.MeasuredMbps < 0 || *req.MeasuredMbps > maxMeasuredMbps):
 			badField = "measured_mbps"
 		}
 		if badField != "" {

@@ -10,11 +10,14 @@
     "lint": "eslint src",
     "format": "prettier --write src",
     "format:check": "prettier --check src",
+    "check:no-mock": "node scripts/check-no-mock.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.23",
     "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-dialog": "^2.8.0",
+    "@tauri-apps/plugin-notification": "^2.5.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "zustand": "^5.0.15"

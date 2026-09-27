@@ -1,0 +1,1127 @@
+//! 严格直连策略层（U-C-04，plan C-2/C-3/C-4）。
+//!
+//! **T2 骨架（C-4）**：WS `connect.candidates` 对端帧的壳内落点——invoke 命令
+//! `punch_peer_candidates` 转发入本模块的候选缓冲双结构；T3 填充 `decide_connect`
+//! 策略流（candidates 生成/STUN 最小探测/punch race/FPX/QUIC 确立/三分类码）。
+//!
+//! 候选缓冲**双结构 × 按 session 多路**语义（R-4 竞态免疫 + U-R-02 C-1 ③ 路由单例
+//! 解除——host/guest 各持各腿通道，互不窃帧）：
+//!
+//! - 模块级 pending 多路表（`Mutex<HashMap<String, Vec<CandEntry>>>`，按 session_id
+//!   键控）：该会话通道无存活接收端时到达的帧落此表（各会话各桶，互不可见）；
+//! - mpsc 通道多路表（`Mutex<HashMap<String, Gate>>`）：消费者经 [`take_rx`]（按
+//!   session_id 取腿）拿走本会话 rx 后，帧直投该会话通道由其缓冲。
+//!
+//! 两路必居其一、零丢失：[`push_peer_candidates`] 先试该会话 `tx.send`（rx 在场即
+//! 成功，帧缓冲在通道等消费），send 失败（rx 已被弃）把退回的条目落该会话 pending
+//! 桶；`decide_connect` 入场**先 drain 本会话 pending 桶再等通道增量**（plan C-2
+//! 逐字）。drain/take 均按 session_id 键控——跨会话帧结构性隔离（多路表各桶互不可
+//! 达，串扰不可能发生）；桶生命周期随会话 drain 收口，规模以活跃 strict 会话数为上界。
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket, QuicConn};
+use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE, HANDSHAKE_WINDOW};
+use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
+use aerofold_transport_quic::punch::{demux_tag, race, Role};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc::error::SendError;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
+/// 单条候选（server candidates.Candidate 镜像：type/ip/port/priority 四键）。
+/// type 闭集 = lan|ipv4_srflx|ipv6|relay，权威校验在服务端 shape 闸——壳内不重复
+/// 闭集校验（转发载荷为服务端 kept 原文，T3 peers 过滤按 allowlist 取用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cand {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub ip: String,
+    pub port: u16,
+    pub priority: u32,
+}
+
+/// pending 表条目：帧归属会话（UUID）+ 批内候选。session_id 匹配校验的挂点。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandEntry {
+    pub session_id: String,
+    pub cands: Vec<Cand>,
+}
+
+/// pending 多路表（按 session_id 键控，模块级单例）：该会话通道无存活接收端期间的
+/// 帧缓冲，decide_connect 入场 drain（U-R-02 C-1 ③：单例 → 多路表，host/guest 各
+/// 持各桶）。
+fn pendings() -> &'static Mutex<HashMap<String, Vec<CandEntry>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, Vec<CandEntry>>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 单会话 mpsc 门：tx 恒在（push 路由面），rx 槽位 = 尚未被消费者取走的接收端。
+/// 槽位结构挂在会话门下而非全局单例——各会话通道独立，互不窃帧（C-1 ③）。
+struct Gate {
+    tx: UnboundedSender<CandEntry>,
+    // rx 槽位 = 尚未被消费者取走的接收端；生产调用点 = send_engine/answer 组装
+    // decide_connect 入参时 take_rx，弃后 push 面 send-err 兜底回该会话 pending 桶
+    rx: Option<UnboundedReceiver<CandEntry>>,
+}
+
+impl Gate {
+    fn new() -> Gate {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Gate { tx, rx: Some(rx) }
+    }
+}
+
+/// 门多路表（按 session_id 键控，模块级单例）：取锁即短临界区（send/槽位换道均无
+/// await），std Mutex 足矣；push（gates→pendings 嵌套）是唯一双表同持点，drain/
+/// take 各只持一表，无锁序环。
+fn gates() -> &'static Mutex<HashMap<String, Gate>> {
+    static GATES: OnceLock<Mutex<HashMap<String, Gate>>> = OnceLock::new();
+    GATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// WS candidates 帧落点（invoke 命令 `punch_peer_candidates` 的壳内核）：session_id
+/// 非空校验 + 批形状解析（server kept 原文四键；任一条目形状非法整批拒——服务端
+/// shape 闸同口径）→ 按模块头「双结构 × 按 session 多路」路由。错误以 String 上抛
+///（命令壳折 CmdError）。
+pub fn push_peer_candidates(session_id: &str, cands: JsonValue) -> Result<(), String> {
+    if session_id.is_empty() {
+        return Err("empty session_id".to_string());
+    }
+    let cands: Vec<Cand> =
+        serde_json::from_value(cands).map_err(|e| format!("candidates shape rejected: {e}"))?;
+    let entry = CandEntry {
+        session_id: session_id.to_string(),
+        cands,
+    };
+    // 只取本会话门（无则懒建——通道+未取 rx 槽位，帧先行缓冲在通道）；rx 已弃时
+    // SendError 退回条目原样落本会话 pending 桶——UnboundedSender::send 的 Err(T)
+    // 携带原消息，零拷贝退回
+    let gate_tx = {
+        let mut gates = gates().lock().expect("gates poisoned");
+        gates
+            .entry(session_id.to_string())
+            .or_insert_with(Gate::new)
+            .tx
+            .clone()
+    };
+    if let Err(SendError(back)) = gate_tx.send(entry) {
+        pendings()
+            .lock()
+            .expect("pendings poisoned")
+            .entry(session_id.to_string())
+            .or_default()
+            .push(back);
+    }
+    Ok(())
+}
+
+/// 取走本会话通道接收端（send_engine/answer 组装 decide_connect 入参的消费面）：
+/// 首次取槽位值（含缓冲帧）；槽位空（先前消费者已取且弃）换新通道重接路由——调用方
+/// 持新 rx 期间的帧直投通道。pub = 回环集成测试（src-tauri/tests）同为消费面。
+pub fn take_rx(session_id: &str) -> UnboundedReceiver<CandEntry> {
+    let mut gates = gates().lock().expect("gates poisoned");
+    let gate = gates
+        .entry(session_id.to_string())
+        .or_insert_with(Gate::new);
+    if let Some(rx) = gate.rx.take() {
+        return rx;
+    }
+    // 换新通道重接路由（旧 tx 已死：死信已在退回时落 pending，零丢失）
+    let mut fresh = Gate::new();
+    let rx = fresh.rx.take().expect("fresh gate rx slot");
+    *gate = fresh;
+    rx
+}
+
+/// drain 本会话 pending 桶（decide_connect 入场「先 drain 已存帧」步，plan C-2 逐字）：
+/// 取走并清空**本会话**桶的候选并集。多路表各桶按 session_id 键控结构性隔离——
+/// 异会话帧不在本桶、不可达（跨会话串扰不可能；陈旧帧随本会话 drain 或进程终收口）。
+pub(crate) fn drain_pending(session_id: &str) -> Vec<Cand> {
+    pendings()
+        .lock()
+        .expect("pendings poisoned")
+        .remove(session_id)
+        .map(|entries| entries.into_iter().flat_map(|e| e.cands).collect())
+        .unwrap_or_default()
+}
+
+// ---------- T3（C-2/C-3）：严格策略层全量 ----------
+
+/// 三分类码（FR-10.9 字面闭集，C-3 逐字；禁发明第四码）。
+pub const CODE_UDP_BLOCKED: &str = "udp_blocked";
+pub const CODE_NAT_SYMMETRIC_BILATERAL: &str = "nat_symmetric_bilateral";
+pub const CODE_PUNCH_TIMEOUT: &str = "punch_timeout";
+/// C-3 逐字提示文案。
+pub const STRICT_HINT: &str = "可关闭严格模式以启用中继兜底";
+
+/// 候选 type 闭集（server candidates/store.go 同字面）与 C-2 priority 钉值。
+const KIND_LAN: &str = "lan";
+const KIND_SRFLX: &str = "ipv4_srflx";
+const KIND_RELAY: &str = "relay";
+const PRIORITY_LAN: u32 = 100;
+const PRIORITY_SRFLX: u32 = 110;
+
+/// STUN 最小实现常量（RFC 5389 子集，参照 server/internal/stunobs codec.go 只读
+/// 镜像——C.12 口径：Binding 请求 0x0001 / 成功响应 0x0101 / magic cookie
+/// 0x2112A442 / XOR-MAPPED-ADDRESS 0x0020 / family IPv4 0x01；壳内禁引新 dep）。
+const STUN_MAGIC: u32 = 0x2112A442;
+const STUN_BINDING_REQUEST: u16 = 0x0001;
+const STUN_BINDING_SUCCESS: u16 = 0x0101;
+const STUN_ATTR_XOR_MAPPED: u16 = 0x0020;
+const STUN_HEADER: usize = 20;
+/// 单 server 探测读超时（stunprobe probeReadTimeout=1s 判例）。
+const STUN_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// decide_connect 入参（C-2 签名中 offer 的拆解形态：REST 上报面 + punch 编排面
+/// 两组装配参数；T4 接 send_engine 时自 relay offer/identity 供给）。
+#[derive(Debug, Clone)]
+pub struct StrictOpts {
+    /// 会话 id（UUID，REST candidates 路径用）。
+    pub session_id: String,
+    /// relay 会话 id（双端同值，punch tag 派生域 = demux_tag(sid)）。
+    pub sid: String,
+    /// QUIC 角色：Host=server（accept）/Guest=client（connect）。
+    pub role: Role,
+    /// REST 上报基址（server base，同 server_base 单源）。
+    pub base_url: String,
+    /// REST Bearer（identity.json device_token）。
+    pub device_token: String,
+    /// STUN 服务器表（host:port 字面/域名两形态；解析失败项记弃因后弃——探测降级为 lan-only）。
+    pub stun_servers: Vec<String>,
+}
+
+/// 严格直连决策产物（C-2/F2 Decision 枚举；Relay 变体携带句柄回交——所有权形态：
+/// decide_connect 按值消费 relay，strict=false 与失败路径都必须交代句柄去向，
+/// GC-A 零变更要求默认路径原样续用既有连接）。
+pub enum Decision<C> {
+    /// 非严格路径：中继句柄原样交还调用方（T4 run_send 消费，零探测/零上报）。
+    Relay(C),
+    /// 直连确立：QUIC 连接（Unpin 已证，T4 直接进 run_send；relay 已关闭）。
+    Direct(QuicConn),
+}
+
+/// 严格直连失败（C-3 逐字三字段）：code ∈ 三分类码闭集；detail 载机器可读源错
+/// （G4 口径：不含 token/完整身份面）；hint 恒 = STRICT_HINT。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrictDirectError {
+    pub code: &'static str,
+    pub detail: String,
+    pub hint: &'static str,
+}
+
+fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
+    StrictDirectError {
+        code,
+        detail: detail.into(),
+        hint: STRICT_HINT,
+    }
+}
+
+impl std::fmt::Display for StrictDirectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "strict direct failed [{}]: {}", self.code, self.detail)
+    }
+}
+
+impl std::error::Error for StrictDirectError {}
+
+/// 严格直连决策入口（C-2 签名：strict / relay 控制信道句柄位 / offer 拆解 /
+/// peers 增量 rx / race 窗口可注入——生产传 PUNCH_WINDOW，测试毫秒短窗）。
+///
+/// - `strict=false` → Ok(Decision::Relay(relay))：句柄回交、零副作用（GC-A：默认
+///   路径与既有 relay 链逐字等价，本函数在非严格时不做任何探测/上报/race）；rx 随
+///   参弃置（非严格会话不消费候选帧，其缓冲帧一并释放；后续帧经 send-err 兜底回
+///   pending 表不丢路由）。
+/// - `strict=true` → 七步流（C-2 逐字，编排细节见 [`run_strict`]）：bind 失败即
+///   `udp_blocked`；后续失败按 C-3 判据映射表分类（失败路径 relay 已随栈 drop 关闭）。
+/// - 控制信道形态：C-2「RelayConn 或其拆分句柄」落码为泛型 `C`（AsyncRead+Write+
+///   Unpin+Send——RelayConn 满足；测试以 testutil DuplexConn 注入内存对端）。
+///
+/// 生产入口（punch socket 生产恒自绑）：等价于 [`decide_connect_with_sock`] 传
+/// `sock_override: None`；签名恒定（U-C-04 回环测试/真网路径编译面闸）。
+pub async fn decide_connect<C>(
+    strict: bool,
+    relay: C,
+    opts: StrictOpts,
+    peer_cands_rx: UnboundedReceiver<CandEntry>,
+    punch_window: Duration,
+    http: &reqwest::Client,
+) -> Result<Decision<C>, StrictDirectError>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    decide_connect_with_sock(strict, relay, opts, peer_cands_rx, punch_window, http, None).await
+}
+
+/// seam 版决策入口（U-R-02 C-1 ②）：`sock_override: Some` 跳过自绑直接用该 socket
+/// （测试注入 prebound punch socket——T4 引擎层互证 host/guest 双腿各自锚定已知
+/// 端口；生产传 None，自绑路径与 [`decide_connect`] 逐字同一条代码）。pub = 注入
+/// 消费面在 src-tauri/tests 集成测试（pub(crate) 对 tests/ 不可见）。
+#[allow(clippy::too_many_arguments)] // 决策入口七参 = decide_connect 六参 + seam 一参，禁为 lint 凑结构体改签名
+pub async fn decide_connect_with_sock<C>(
+    strict: bool,
+    relay: C,
+    opts: StrictOpts,
+    peer_cands_rx: UnboundedReceiver<CandEntry>,
+    punch_window: Duration,
+    http: &reqwest::Client,
+    sock_override: Option<std::net::UdpSocket>,
+) -> Result<Decision<C>, StrictDirectError>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    if !strict {
+        return Ok(Decision::Relay(relay));
+    }
+    // 步②前臵：UDP socket bind 0.0.0.0:0（C-2 逐字）；失败 = udp_blocked 判据。
+    // seam：Some 时跳过自绑（注入 socket 已绑——候选/进程/QUIC 全链用它）
+    let sock = match sock_override {
+        Some(s) => s,
+        None => std::net::UdpSocket::bind("0.0.0.0:0")
+            .map_err(|e| err(CODE_UDP_BLOCKED, format!("punch socket bind: {e}")))?,
+    };
+    match run_strict(sock, relay, opts, peer_cands_rx, punch_window, http).await {
+        Ok(qconn) => Ok(Decision::Direct(qconn)),
+        // run_strict 所有 Err 路径 relay 已随栈 drop（=关闭控制信道，C-2 ⑦）
+        Err(e) => Err(e),
+    }
+}
+
+/// 七步策略流（C-2 ②③④⑤⑥⑦ 编排；步① = relay 控制信道参数本身）。控制信道句柄
+/// 按值持有：任一 Err 返回点即 drop = 关闭 relay（C-2 ⑦），Ok(Direct) 前显式 drop
+/// （C-2 ⑥「数据面已直连」）。pub(crate) = U-R-02 C-1 ①（recv_answer guest 应答流
+/// 复用面——同一条七步代码承载 host/guest 双角色，壳内零协议复刻）。
+pub(crate) async fn run_strict<C>(
+    sock: std::net::UdpSocket,
+    relay: C,
+    opts: StrictOpts,
+    mut peer_cands_rx: UnboundedReceiver<CandEntry>,
+    punch_window: Duration,
+    http: &reqwest::Client,
+) -> Result<QuicConn, StrictDirectError>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let mut relay = relay;
+    // 步②：本端 candidates 生成（lan 项 + STUN srflx 项 + REST 上报）
+    let tokio_sock =
+        to_tokio_udp(sock).map_err(|e| err(CODE_UDP_BLOCKED, format!("socket convert: {e}")))?;
+    let stun = parse_stun_addrs(&opts.stun_servers).await;
+    let cands = generate_candidates(&tokio_sock, &stun).await?;
+    report_candidates(http, &opts, &cands).await?;
+
+    // 步③：peers 过滤——入场先 drain pending 表（候选先于 offer 竞态面）再并入
+    // 通道存量（异 session 条目在 drain/并入两处同口径拒收）
+    let mut collected = drain_pending(&opts.session_id);
+    while let Ok(entry) = peer_cands_rx.try_recv() {
+        if entry.session_id == opts.session_id {
+            collected.extend(entry.cands);
+        }
+    }
+    let mut peers = filter_peers(std::mem::take(&mut collected));
+    if peers.is_empty() {
+        // C-2「再等增量」：offer 先到/candidates 后到竞态补面——窗口内等首个匹配增量，
+        // 全程无匹配增量才按超时判据归并（race 无从发起）。while let 语义 = 窗口耗尽
+        // （Err）/通道关闭（Ok(None)）自然退出；匹配但全被滤的条目落入循环体续等
+        let deadline = tokio::time::Instant::now() + punch_window;
+        while let Ok(Some(entry)) = tokio::time::timeout_at(deadline, peer_cands_rx.recv()).await {
+            if entry.session_id == opts.session_id {
+                collected.extend(entry.cands);
+                peers = filter_peers(collected.clone());
+                if !peers.is_empty() {
+                    break;
+                }
+            }
+        }
+        if peers.is_empty() {
+            return Err(err(
+                CODE_PUNCH_TIMEOUT,
+                "no viable peer candidates after drain+wait",
+            ));
+        }
+    }
+
+    // 步④：punch race（window 可注入；C-3 映射表：PunchError 三变体 →
+    // punch_timeout，detail 载 Display 源错）
+    let tag = demux_tag(&opts.sid);
+    let raced = race(tokio_sock, tag, opts.role, &peers, punch_window)
+        .await
+        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("punch race: {e}")))?;
+
+    // 步⑤：FPX 指纹交换经 relay 控制信道（codec 复用 transport-quic pub 面，壳内
+    // 禁重写；先写本端 39B 再读对端 39B——R3-F1 禁先读后写，controller.rs 同序；
+    // 帧长自 fpx_encode 产物锚定 = 39B 单源，不引 pub(crate) 常量）
+    let identity = Identity::generate()
+        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("identity generate: {e}")))?;
+    let my_fp = identity.fingerprint();
+    let frame_len = fpx_encode(&my_fp).len();
+    relay
+        .write_all(&fpx_encode(&my_fp))
+        .await
+        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("fpx write: {e}")))?;
+    let mut frame = vec![0u8; frame_len];
+    let peer_fp: [u8; 32] =
+        match tokio::time::timeout(FPX_DEADLINE, relay.read_exact(&mut frame)).await {
+            Ok(Ok(_)) => {
+                fpx_decode(&frame).map_err(|_| err(CODE_PUNCH_TIMEOUT, "fpx decode failed"))?
+            }
+            _ => return Err(err(CODE_PUNCH_TIMEOUT, "fpx exchange timeout")),
+        };
+
+    // 步⑥：race 赢下的 socket 上建 QUIC（is_server = role==Host），全流程裹
+    // HANDSHAKE_WINDOW；endpoint 随栈 drop 不影响已确立连接（Connection 持驱动存活，
+    // controller.rs 晋升后 drop ep 同判例）
+    let is_server = opts.role == Role::Host;
+    let ep = endpoint_from_socket(raced.socket, is_server, peer_fp, &identity)
+        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("quic endpoint: {e}")))?;
+    let conn = if is_server {
+        tokio::time::timeout(HANDSHAKE_WINDOW, async {
+            let incoming = ep
+                .accept()
+                .await
+                .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
+            incoming.await.map_err(std::io::Error::other)
+        })
+        .await
+    } else {
+        tokio::time::timeout(HANDSHAKE_WINDOW, async {
+            let connecting = ep
+                .connect(raced.confirmed_addr, SERVER_NAME)
+                .map_err(std::io::Error::other)?;
+            connecting.await.map_err(std::io::Error::other)
+        })
+        .await
+    };
+    let conn = match conn {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return Err(err(CODE_PUNCH_TIMEOUT, format!("quic handshake: {e}"))),
+        Err(_) => return Err(err(CODE_PUNCH_TIMEOUT, "quic handshake window elapsed")),
+    };
+    let qconn = match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await
+    {
+        Ok(Ok(q)) => q,
+        Ok(Err(e)) => return Err(err(CODE_PUNCH_TIMEOUT, format!("quic stream: {e}"))),
+        Err(_) => return Err(err(CODE_PUNCH_TIMEOUT, "quic stream window elapsed")),
+    };
+    // 步⑥收束：数据面已直连，关闭 relay 控制信道（C-2 ⑥）；步⑦的失败分类已在
+    // 上述各 Err 出口完成（分类码 + 关 relay）
+    drop(relay);
+    Ok(qconn)
+}
+
+/// std→tokio UDP 转换（from_std 前必须置非阻塞，controller.rs 同序——否则 panic）。
+fn to_tokio_udp(s: std::net::UdpSocket) -> Result<tokio::net::UdpSocket, std::io::Error> {
+    s.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(s)
+}
+
+/// STUN 服务器表解析（host:port 字面/域名两形态）：逐项 `tokio::net::lookup_host`
+/// 取首个 IPv4 地址——relayoffer AssembleURLs 产出域名条目（如
+/// 203-0-113-10.sslip.io:3478），IP 字面 `parse::<SocketAddr>` 会整表静默弃
+/// （srflx 恒不产 + nat 判据结构性失效）；解析失败/仅 v6 记录弃因后弃（探测降级
+/// lan-only，honest degradation——坏配置不虚构 srflx 项，但不再静默）。
+async fn parse_stun_addrs(servers: &[String]) -> Vec<SocketAddr> {
+    let mut out = Vec::with_capacity(servers.len());
+    for s in servers {
+        match tokio::net::lookup_host(s.as_str()).await {
+            Ok(addrs) => match addrs.into_iter().find(|a| a.is_ipv4()) {
+                Some(a) => out.push(a),
+                // 仅 v6 解析 = 对 0.0.0.0 v4 punch socket 不可达：记弃因
+                None => eprintln!("stun entry dropped (no ipv4 resolved): {s}"),
+            },
+            // 单项解析失败不致命：记弃因（stderr 可观测面，live 冒烟 --nocapture 可见）
+            Err(e) => eprintln!("stun entry dropped (resolve failed): {s}: {e}"),
+        }
+    }
+    out
+}
+
+/// lan 项 IP 发现：独立 throwaway socket UDP connect 只做路由选路（不出数据包），
+/// local_addr 即出口接口 IP——punch socket 保持非连接形态（punch.rs 纪律禁 connect）。
+fn lan_ip_via_connect(dst: SocketAddr) -> Option<IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect(dst).ok()?;
+    Some(s.local_addr().ok()?.ip())
+}
+
+/// 本端 candidates 生成（C-2 ②）：lan 项（priority=100 钉值）+ STUN 反射 ipv4_srflx
+/// 项（priority=110 钉值）。STUN 探测内嵌 nat 判据（C-3）：两 server 反射地址不一致
+/// → 对称 NAT（本端双观测点判据——对端不可观测，架构「双侧」以本端 symmetric 观测
+/// 近似）→ fail fast 于 race 前（对称 NAT 打洞无望，不耗窗口）；样本 <2 不判据，
+/// 照常 race 由窗口耗尽兜底。pub(crate) = U-R-02 C-1 ① 复用面（recv_answer/T4 互证
+/// 经 run_strict 同链消费，另立实现即协议复刻违规）。
+pub(crate) async fn generate_candidates(
+    sock: &tokio::net::UdpSocket,
+    stun: &[SocketAddr],
+) -> Result<Vec<Cand>, StrictDirectError> {
+    let local = sock
+        .local_addr()
+        .map_err(|e| err(CODE_UDP_BLOCKED, format!("local_addr: {e}")))?;
+    // lan IP：STUN 首目标优先路由探测，回退公共路由探测，再回退本机绑定地址
+    // （0.0.0.0/127 段对端剔条无害——race 不可达照常超时分类）
+    let lan_ip = stun
+        .first()
+        .and_then(|s| lan_ip_via_connect(*s))
+        .or_else(|| lan_ip_via_connect(SocketAddr::from(([8, 8, 8, 8], 80))))
+        .unwrap_or(local.ip());
+    let mut cands = vec![Cand {
+        kind: KIND_LAN.to_string(),
+        ip: lan_ip.to_string(),
+        port: local.port(),
+        priority: PRIORITY_LAN,
+    }];
+    let mut mapped: Vec<SocketAddr> = Vec::new();
+    for srv in stun {
+        match stun_probe(sock, *srv).await {
+            Ok(Some(m)) => {
+                if !mapped.contains(&m) {
+                    mapped.push(m);
+                }
+            }
+            // 无响应/不可解析 = 无样本：不判据，探测降级
+            Ok(None) => {}
+            // 首包 send 失败 = udp_blocked（C-3 判据映射表逐字）
+            Err(e) => return Err(err(CODE_UDP_BLOCKED, format!("stun send: {e}"))),
+        }
+    }
+    if mapped.len() >= 2 && mapped.windows(2).any(|w| w[0] != w[1]) {
+        return Err(err(
+            CODE_NAT_SYMMETRIC_BILATERAL,
+            format!(
+                "reflexive mapping mismatch across {} observers",
+                mapped.len()
+            ),
+        ));
+    }
+    if let Some(m) = mapped.first() {
+        cands.push(Cand {
+            kind: KIND_SRFLX.to_string(),
+            ip: m.ip().to_string(),
+            port: m.port(),
+            priority: PRIORITY_SRFLX,
+        });
+    }
+    Ok(cands)
+}
+
+/// 单 server 一轮 Binding 探测：send_to 错误上抛（udp_blocked 判据）；读超时/非本
+/// 事务/不可解析 = Ok(None)（无样本）。
+async fn stun_probe(
+    sock: &tokio::net::UdpSocket,
+    server: SocketAddr,
+) -> Result<Option<SocketAddr>, std::io::Error> {
+    let mut txn = [0u8; 12];
+    use rand::RngCore;
+    rand::thread_rng().fill_bytes(&mut txn);
+    sock.send_to(&stun_binding_request(txn), server).await?;
+    let mut buf = [0u8; 1500];
+    match tokio::time::timeout(STUN_PROBE_TIMEOUT, sock.recv_from(&mut buf)).await {
+        Ok(Ok((n, _src))) => Ok(stun_parse_xor_mapped(&buf[..n], &txn)),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 构造 Binding 请求（20B 头，无属性——msg_len=0）。
+fn stun_binding_request(txn: [u8; 12]) -> [u8; STUN_HEADER] {
+    let mut m = [0u8; STUN_HEADER];
+    m[..2].copy_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
+    m[4..8].copy_from_slice(&STUN_MAGIC.to_be_bytes());
+    m[8..].copy_from_slice(&txn);
+    m
+}
+
+/// 解析 Binding 成功响应的 XOR-MAPPED-ADDRESS（IPv4 子集——family≠0x01 视同无样本，
+/// stunprobe classify ip4 强制族同口径）：长度/类型/cookie/事务任一不符 → None。
+fn stun_parse_xor_mapped(resp: &[u8], txn: &[u8; 12]) -> Option<SocketAddr> {
+    if resp.len() < STUN_HEADER
+        || u16::from_be_bytes([resp[0], resp[1]]) != STUN_BINDING_SUCCESS
+        || u32::from_be_bytes([resp[4], resp[5], resp[6], resp[7]]) != STUN_MAGIC
+        || resp[8..STUN_HEADER] != txn[..]
+        || STUN_HEADER + u16::from_be_bytes([resp[2], resp[3]]) as usize != resp.len()
+    {
+        return None;
+    }
+    let mut off = STUN_HEADER;
+    while off + 4 <= resp.len() {
+        let attr = u16::from_be_bytes([resp[off], resp[off + 1]]);
+        let attr_len = u16::from_be_bytes([resp[off + 2], resp[off + 3]]) as usize;
+        let val = off + 4;
+        if val + attr_len > resp.len() {
+            return None;
+        }
+        if attr == STUN_ATTR_XOR_MAPPED && attr_len >= 8 {
+            let v = &resp[val..val + attr_len];
+            if v[1] != 0x01 {
+                return None;
+            }
+            let port = u16::from_be_bytes([v[2], v[3]]) ^ (STUN_MAGIC >> 16) as u16;
+            let ip = u32::from_be_bytes([v[4], v[5], v[6], v[7]]) ^ STUN_MAGIC;
+            return Some(SocketAddr::from((std::net::Ipv4Addr::from(ip), port)));
+        }
+        off = val + ((attr_len + 3) & !3); // TLV 4B 对齐步进
+    }
+    None
+}
+
+/// candidates REST 上报（C-2 ②尾）：POST /api/v1/sessions/{id}/candidates，
+/// Bearer + **Idempotency-Key**（契约 §3.5 强制头，缺头 400——rest.ts pair 判例）。
+/// 失败归并 punch_timeout：三码闭集内上报失败 = 对端永无本端候选，直连必败，
+/// 超时口径同归并（detail 载源错；禁发明第四码）。pub(crate) = U-R-02 C-1 ① 复用面
+/// （同 generate_candidates——recv_answer/T4 经 run_strict 同链消费）。
+pub(crate) async fn report_candidates(
+    http: &reqwest::Client,
+    opts: &StrictOpts,
+    cands: &[Cand],
+) -> Result<(), StrictDirectError> {
+    let url = format!(
+        "{}/api/v1/sessions/{}/candidates",
+        opts.base_url.trim_end_matches('/'),
+        opts.session_id
+    );
+    let resp = http
+        .post(url)
+        .bearer_auth(&opts.device_token)
+        .header("Idempotency-Key", idem_key())
+        .json(&serde_json::json!({ "candidates": cands }))
+        .send()
+        .await
+        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("candidates report: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(err(
+            CODE_PUNCH_TIMEOUT,
+            format!("candidates report: http {}", resp.status().as_u16()),
+        ));
+    }
+    Ok(())
+}
+
+/// 幂等键：UUID v4 形态（rand 手卷——禁为此引 uuid dep；version/variant 位按 RFC
+/// 4122 置位）。
+fn idem_key() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(b));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// peers 过滤（C-2 ③）：type=relay 一律剔除（FR-10.9 不进中继候选池）→ socket 族
+/// 滤 ipv6（punch socket 为 0.0.0.0 v4，v6 条目不可达）→ lan/srflx allowlist →
+/// 去重。不可解析条目剔不拒批（Trickle 语义，server Filter 同口径）。
+fn filter_peers(cands: Vec<Cand>) -> Vec<SocketAddr> {
+    let mut out: Vec<SocketAddr> = Vec::new();
+    for c in cands {
+        if c.kind == KIND_RELAY {
+            continue;
+        }
+        let Ok(IpAddr::V4(ip)) = c.ip.parse::<IpAddr>() else {
+            continue;
+        };
+        if c.kind != KIND_LAN && c.kind != KIND_SRFLX {
+            continue;
+        }
+        let addr = SocketAddr::from((ip, c.port));
+        if !out.contains(&addr) {
+            out.push(addr);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+    use tokio::sync::Mutex as AsyncMutex;
+
+    /// 全局静态（pending/gate）跨测试共享且测试默认并行——串行锁防互踩。用 tokio
+    /// Mutex 而非 std：T3 异步用例（run_strict）持锁跨 await，std Mutex 会绊
+    /// await_holding_lock 且阻塞调度；同步用例经 blocking_lock 复用同一把。
+    static ROUTE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+    /// 钉路由起点：清 pending 多路表 + 清门多路表（全 tx/rx 随之死亡，下一 take_rx
+    /// 换新通道）。
+    fn reset_routing() {
+        pendings().lock().expect("pendings poisoned").clear();
+        gates().lock().expect("gates poisoned").clear();
+    }
+
+    fn cand(kind: &str, ip: &str, port: u16) -> Cand {
+        Cand {
+            kind: kind.to_string(),
+            ip: ip.to_string(),
+            port,
+            priority: 100,
+        }
+    }
+
+    fn cands_json(v: Vec<Cand>) -> JsonValue {
+        serde_json::to_value(v).expect("test cands serialize")
+    }
+
+    /// 装配 StrictOpts（REST 基址 = 测试应答器；stun_servers 按用例覆盖）。
+    fn strict_opts(session_id: &str, base: &str) -> StrictOpts {
+        StrictOpts {
+            session_id: session_id.to_string(),
+            sid: "sid-t3-test".to_string(),
+            role: Role::Host,
+            base_url: base.to_string(),
+            device_token: "tok-t3-test".to_string(),
+            stun_servers: Vec::new(),
+        }
+    }
+
+    /// 手卷 STUN 成功响应（C.12 口径：0x0101 + cookie + 单 XOR-MAPPED-ADDRESS v4；
+    /// 事务 ID 原样回带——mock 对端仅此一处构造，生产只解析不编码）。
+    fn stun_success_response(txn: &[u8; 12], mapped: (Ipv4Addr, u16)) -> Vec<u8> {
+        let mut m = Vec::with_capacity(32);
+        m.extend_from_slice(&STUN_BINDING_SUCCESS.to_be_bytes());
+        // msg_len = TLV 全长 12B（属性头 4B + 值域 8B——stunobs MappedAddress 同口径）
+        m.extend_from_slice(&12u16.to_be_bytes());
+        m.extend_from_slice(&STUN_MAGIC.to_be_bytes());
+        m.extend_from_slice(txn);
+        m.extend_from_slice(&STUN_ATTR_XOR_MAPPED.to_be_bytes());
+        m.extend_from_slice(&8u16.to_be_bytes()); // attr len
+        m.push(0x00); // 保留字节
+        m.push(0x01); // family = IPv4
+        let xport = mapped.1 ^ (STUN_MAGIC >> 16) as u16;
+        m.extend_from_slice(&xport.to_be_bytes());
+        let xip = u32::from(mapped.0) ^ STUN_MAGIC;
+        m.extend_from_slice(&xip.to_be_bytes());
+        m
+    }
+
+    /// 本地 UDP mock STUN server：收 Binding 请求回带事务 ID 的 XORMAPPED 应答。
+    /// 返回监听地址（opts.stun_servers 装配用）；任务随测试 runtime drop 收敛。
+    async fn spawn_stun_mock(mapped: (Ipv4Addr, u16)) -> SocketAddr {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("mock bind");
+        let addr = sock.local_addr().expect("mock addr");
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            loop {
+                let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                    return;
+                };
+                if n < STUN_HEADER {
+                    continue;
+                }
+                let mut txn = [0u8; 12];
+                txn.copy_from_slice(&buf[8..20]);
+                let _ = sock
+                    .send_to(&stun_success_response(&txn, mapped), src)
+                    .await;
+            }
+        });
+        addr
+    }
+
+    // ---------- T2：候选缓冲双结构 ----------
+
+    /// ① 路由面（按 session 多路）：rx 在场 → 帧进本会话通道缓冲（pending 空）；
+    /// rx 弃后 → 帧退回本会话 pending 桶（drain 可取）。
+    #[test]
+    fn push_routes_channel_then_pending() {
+        let _guard = ROUTE_LOCK.blocking_lock();
+        reset_routing();
+        let mut rx = take_rx("sess-a"); // 持有 rx：路由走 sess-a 通道
+
+        push_peer_candidates("sess-a", cands_json(vec![cand("lan", "192.168.1.5", 5000)]))
+            .expect("push must succeed");
+        assert!(
+            drain_pending("sess-a").is_empty(),
+            "rx 在场：帧缓冲在通道，pending 必空"
+        );
+        // 通道缓冲帧应达（try_recv 零等待——unbounded 通道 send 即就绪）
+        let got = rx.try_recv().expect("buffered frame must be in channel");
+        assert_eq!(got.session_id, "sess-a");
+        assert_eq!(got.cands, vec![cand("lan", "192.168.1.5", 5000)]);
+
+        // rx 弃：tx 死 → push 退回 sess-a pending 桶
+        drop(rx);
+        push_peer_candidates(
+            "sess-a",
+            cands_json(vec![cand("ipv4_srflx", "203.0.113.9", 6000)]),
+        )
+        .expect("push must succeed");
+        let drained = drain_pending("sess-a");
+        assert_eq!(
+            drained,
+            vec![cand("ipv4_srflx", "203.0.113.9", 6000)],
+            "rx 弃后帧必须落 pending 桶且 drain 可取"
+        );
+    }
+
+    /// ② drain 按会话隔离（C-1 ③ 多路化后的防串扰形态）：两会话各落各桶，drain 只取
+    /// 本会话桶——异会话桶不受扰动（结构性隔离：键控后串扰不可达），各自二次 drain
+    /// 得空（桶随 drain 收口，陈旧帧不滞留）。
+    #[test]
+    fn drain_per_session_isolation() {
+        let _guard = ROUTE_LOCK.blocking_lock();
+        reset_routing();
+        // 双腿各弃 rx：两帧均落各自 pending 桶（本用例考 drain 面）
+        drop(take_rx("sess-keep"));
+        drop(take_rx("sess-other"));
+
+        push_peer_candidates("sess-keep", cands_json(vec![cand("lan", "10.0.0.2", 7000)]))
+            .expect("push keep");
+        push_peer_candidates(
+            "sess-other",
+            cands_json(vec![cand("lan", "10.0.0.3", 7001)]),
+        )
+        .expect("push other");
+
+        let drained_keep = drain_pending("sess-keep");
+        assert_eq!(
+            drained_keep,
+            vec![cand("lan", "10.0.0.2", 7000)],
+            "sess-keep 只取本会话候选，绝无异会话帧混入"
+        );
+        let drained_other = drain_pending("sess-other");
+        assert_eq!(
+            drained_other,
+            vec![cand("lan", "10.0.0.3", 7001)],
+            "sess-other 桶不被他腿 drain 扰动（多路隔离）"
+        );
+        assert!(drain_pending("sess-keep").is_empty(), "drain 后桶净");
+        assert!(drain_pending("sess-other").is_empty(), "drain 后桶净");
+    }
+
+    /// ③ push 校验（命令壳入参防线）：空 session_id / 非数组 / 条目缺字段 → Err
+    /// 且零副作用（不落表不进通道）。
+    #[test]
+    fn push_rejects_bad_session_or_shape() {
+        let _guard = ROUTE_LOCK.blocking_lock();
+        reset_routing();
+
+        assert!(
+            push_peer_candidates("", cands_json(vec![cand("lan", "10.0.0.1", 1)])).is_err(),
+            "空 session_id 必拒"
+        );
+        assert!(
+            push_peer_candidates("sess-x", JsonValue::Array(vec![JsonValue::Null])).is_err(),
+            "条目非对象形状必整批拒"
+        );
+        assert!(
+            push_peer_candidates(
+                "sess-x",
+                serde_json::json!([{"type": "lan", "ip": "10.0.0.1"}])
+            )
+            .is_err(),
+            "缺 port/priority 字段必拒（server kept 原文恒四键）"
+        );
+        assert!(drain_pending("sess-x").is_empty(), "被拒批零副作用：不落表");
+    }
+
+    /// ④ take_rx 换道重接（按会话）：rx 弃后再 take_rx 得同会话新通道，push 直投
+    /// 新 rx（决策流在场期间的增量路径）。
+    #[test]
+    fn take_rx_rearms_fresh_channel() {
+        let _guard = ROUTE_LOCK.blocking_lock();
+        reset_routing();
+
+        drop(take_rx("sess-b")); // 槽位空 + 旧 tx 死
+        let mut rx2 = take_rx("sess-b"); // 换新通道
+        push_peer_candidates("sess-b", cands_json(vec![cand("lan", "172.16.0.9", 8000)]))
+            .expect("push must route to fresh channel");
+        let got = rx2
+            .try_recv()
+            .expect("frame must arrive on re-armed channel");
+        assert_eq!(got.session_id, "sess-b");
+        assert_eq!(got.cands, vec![cand("lan", "172.16.0.9", 8000)]);
+    }
+
+    // ---------- T3：策略层（C-2/C-3） ----------
+
+    /// ⑤ peers 过滤（C-2 ③）：relay 剔除 / v6 族滤 / allowlist / 不可解析剔条 / 去重。
+    #[test]
+    fn filter_peers_drops_relay_ipv6_and_noise() {
+        let peers = filter_peers(vec![
+            cand("lan", "192.168.1.5", 5000),
+            cand("ipv4_srflx", "203.0.113.9", 6000),
+            cand("relay", "10.0.0.1", 7000), // FR-10.9：relay 一律剔除
+            cand("ipv6", "::1", 8000),       // type=ipv6 剔
+            cand("lan", "fe80::1", 9000),    // v6 字面同滤（socket 族判据）
+            cand("lan", "not-an-ip", 9100),  // 不可解析剔条不拒批
+            cand("lan", "192.168.1.5", 5000), // 重复去重
+            cand("weird", "10.9.9.9", 9200), // type 闭集外不进 race
+        ]);
+        assert_eq!(peers.len(), 2, "恰 lan+srflx 各一项存活");
+        assert!(peers.contains(&SocketAddr::from(([192, 168, 1, 5], 5000))));
+        assert!(peers.contains(&SocketAddr::from(([203, 0, 113, 9], 6000))));
+    }
+
+    /// ⑥ candidates 生成（本地项）：无 STUN 时恰 lan 一项，priority=100 钉值，
+    /// 端口 = punch socket 实绑端口，IP 可解析。
+    #[tokio::test]
+    async fn generate_candidates_lan_only_without_stun() {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = sock.local_addr().expect("addr").port();
+        let cands = generate_candidates(&sock, &[])
+            .await
+            .expect("local candidates");
+        assert_eq!(cands.len(), 1, "无 STUN 时恰 lan 一项");
+        assert_eq!(cands[0].kind, "lan");
+        assert_eq!(cands[0].priority, 100, "priority 钉值 lan=100（C-2）");
+        assert_eq!(cands[0].port, port, "lan 端口 = punch socket 实绑端口");
+        assert!(cands[0].ip.parse::<IpAddr>().is_ok(), "lan IP 必可解析");
+    }
+
+    /// ⑦ STUN codec（解析面）：合法 XORMAPPED 解出映射地址；事务不匹配/截断/空拒。
+    #[test]
+    fn stun_parse_roundtrip_and_rejects() {
+        let txn = [7u8; 12];
+        let resp = stun_success_response(&txn, (Ipv4Addr::new(198, 51, 100, 4), 51000));
+        assert_eq!(
+            stun_parse_xor_mapped(&resp, &txn),
+            Some(SocketAddr::from(([198, 51, 100, 4], 51000))),
+            "XOR 解映射必须还原 mock 注入地址"
+        );
+        assert_eq!(
+            stun_parse_xor_mapped(&resp, &[9u8; 12]),
+            None,
+            "事务 ID 不匹配必须拒（防异事务假样本）"
+        );
+        assert_eq!(stun_parse_xor_mapped(&resp[..15], &txn), None, "截断拒");
+        assert_eq!(stun_parse_xor_mapped(&[], &txn), None, "空报文拒");
+    }
+
+    /// ⑧ 三码映射 nat_symmetric_bilateral：双 mock server 反射地址不一致 →
+    /// fail fast（race 前），hint 逐字。
+    #[tokio::test]
+    async fn symmetric_nat_observation_maps_code() {
+        let a = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 7), 40001)).await;
+        let b = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 8), 40002)).await;
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let e = generate_candidates(&sock, &[a, b])
+            .await
+            .expect_err("must flag symmetric");
+        assert_eq!(e.code, CODE_NAT_SYMMETRIC_BILATERAL);
+        assert_eq!(e.hint, STRICT_HINT);
+    }
+
+    /// ⑨ 双 server 反射一致 → 非 symmetric，srflx 项产出（priority=110 钉值，
+    /// 地址 = 反射映射原值）。
+    #[tokio::test]
+    async fn consistent_reflexive_yields_srflx() {
+        let mapped = (Ipv4Addr::new(198, 51, 100, 4), 51000u16);
+        let a = spawn_stun_mock(mapped).await;
+        let b = spawn_stun_mock(mapped).await;
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let cands = generate_candidates(&sock, &[a, b])
+            .await
+            .expect("candidates");
+        assert_eq!(cands.len(), 2, "lan + srflx 恰两项");
+        assert_eq!(cands[1].kind, "ipv4_srflx");
+        assert_eq!(cands[1].priority, 110, "priority 钉值 srflx=110（C-2）");
+        assert_eq!(cands[1].ip, "198.51.100.4");
+        assert_eq!(cands[1].port, 51000);
+    }
+
+    /// ⑩ 三码映射 udp_blocked（首包 send 失败判据）：0.0.0.0:1 目标在 Windows
+    /// send_to 恒 WSAEADDRNOTAVAIL（punch.rs 同判例，cfg 限 Windows）。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stun_send_failure_maps_udp_blocked() {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let e = generate_candidates(&sock, &["0.0.0.0:1".parse().expect("addr")])
+            .await
+            .expect_err("send failure must map udp_blocked");
+        assert_eq!(e.code, CODE_UDP_BLOCKED);
+        assert!(e.detail.contains("stun send"), "detail 载源错");
+    }
+
+    /// ⑪ 三码映射 punch_timeout（窗口耗尽判据）：静默对端候选 + 毫秒级短窗注入 →
+    /// race 超时归并 punch_timeout；REST 上报恰一次且路径逐字。
+    #[tokio::test]
+    async fn race_window_exhaustion_maps_punch_timeout() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        // REST 应答器 200 收口：让流程推进过上报进 race
+        let (base, log) =
+            crate::commands::test_http::spawn_server(vec![(200, "{}".to_string())]).await;
+        // 静默对端：真实绑定 socket 只吞不应（controller.rs 测试判例——排除 Candidates 误触发）
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        // rx 路由：持 rx 后 push → 帧缓冲在通道，run_strict 入场 try_recv 并入
+        let rx = take_rx("sess-to");
+        push_peer_candidates(
+            "sess-to",
+            cands_json(vec![cand(
+                "lan",
+                &silent_addr.ip().to_string(),
+                silent_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let http = crate::rest::http_client_test();
+        let t0 = std::time::Instant::now();
+        let e = match run_strict(
+            std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）
+            Box::into_pin(ra),
+            strict_opts("sess-to", &base),
+            rx,
+            Duration::from_millis(200), // 窗口毫秒级注入（F13）
+            &http,
+        )
+        .await
+        {
+            Err(e) => e,
+            // QuicConn 无 Debug——match 而非 expect_err
+            Ok(_) => panic!("silent peer must end in punch_timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "短窗注入必须快速收敛，took {:?}",
+            t0.elapsed()
+        );
+        let rec = log.lock().unwrap();
+        assert_eq!(rec.len(), 1, "恰一次 candidates REST 上报");
+        assert_eq!(
+            rec[0].path, "/api/v1/sessions/sess-to/candidates",
+            "上报路径 = 契约端点（session_id 入径）"
+        );
+        assert!(
+            rec[0].body.contains("\"lan\""),
+            "载荷含本端 lan 项：{}",
+            rec[0].body
+        );
+    }
+
+    /// ⑫ PunchError 映射（Candidates→punch_timeout，detail 载源错）：候选全部
+    /// send 失败（0.0.0.0:1 Windows 判例）→ race 立即 Candidates 不耗窗。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn punch_candidates_error_maps_punch_timeout() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) =
+            crate::commands::test_http::spawn_server(vec![(200, "{}".to_string())]).await;
+        let rx = take_rx("sess-cand");
+        push_peer_candidates("sess-cand", cands_json(vec![cand("lan", "0.0.0.0", 1)]))
+            .expect("push must succeed");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let http = crate::rest::http_client_test();
+        let t0 = std::time::Instant::now();
+        let e = match run_strict(
+            std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）
+            Box::into_pin(ra),
+            strict_opts("sess-cand", &base),
+            rx,
+            Duration::from_secs(3),
+            &http,
+        )
+        .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("all-dead peers must map to punch_timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            e.detail.contains("no viable punch candidate"),
+            "detail 必须载 PunchError 源错：{}",
+            e.detail
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "Candidates 立即失败不耗窗，took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// ⑬ 幂等键 UUID v4 形态：36 位 4 连字符，version/variant 位按 RFC 4122。
+    #[test]
+    fn idem_key_is_uuid_v4_shape() {
+        let k = idem_key();
+        assert_eq!(k.len(), 36);
+        assert_eq!(k.matches('-').count(), 4);
+        let hex: Vec<char> = k.chars().filter(|c| *c != '-').collect();
+        assert_eq!(hex[12], '4', "version nibble = 4");
+        assert!(
+            matches!(hex[16], '8' | '9' | 'a' | 'b'),
+            "variant 10xx，got {}",
+            hex[16]
+        );
+    }
+
+    /// ⑭ strict=false 零副作用短路：Decision::Relay 句柄回交（GC-A——默认路径
+    /// 只回交不探测/不上报/不 race），pending 表零扰动。
+    #[tokio::test]
+    async fn decide_connect_non_strict_returns_relay_handle() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(4096);
+        // dyn TransportConn 非 Unpin——双半均 Pin<Box> 化（controller.rs 同判例）
+        let ra = Box::into_pin(ra);
+        let mut rb = Box::into_pin(rb);
+        let rx = take_rx("sess-relay");
+        let out = decide_connect(
+            false,
+            ra,
+            strict_opts("sess-relay", "http://127.0.0.1:1"),
+            rx,
+            Duration::from_millis(50),
+            &crate::rest::http_client_test(),
+        )
+        .await
+        .expect("non-strict must be Ok(Relay)");
+        assert!(matches!(out, Decision::Relay(_)), "必须回交 relay 句柄");
+        // 句柄回交且连接仍可用：经回交句柄写、对端半读出（duplex 双向通）
+        let Decision::Relay(mut handle) = out else {
+            unreachable!("asserted above")
+        };
+        tokio::io::AsyncWriteExt::write_all(&mut handle, b"ping")
+            .await
+            .expect("returned relay handle must stay usable");
+        let mut buf = [0u8; 4];
+        tokio::io::AsyncReadExt::read_exact(&mut rb, &mut buf)
+            .await
+            .expect("peer half must receive");
+        assert_eq!(&buf, b"ping");
+        // 零副作用面：pending 表零扰动（rx 随参弃置——非严格会话不消费候选帧，
+        // 后续帧经 send-err 兜底回 pending 不丢路由）
+        assert!(drain_pending("sess-relay").is_empty());
+    }
+
+    /// ⑮ STUN 表解析两形态（终审 Fix 回归）：IP 字面直认 + 域名条目经系统解析器
+    /// 取首个 v4（relayoffer AssembleURLs 域名形态——IP 字面 parse 整表静默弃根因）。
+    #[tokio::test]
+    async fn parse_stun_addrs_resolves_literal_and_hostname() {
+        let want = SocketAddr::from(([127, 0, 0, 1], 3478));
+        let entries = &["127.0.0.1:3478".to_string(), "localhost:3478".to_string()];
+        let addrs = parse_stun_addrs(entries).await;
+        assert_eq!(
+            addrs,
+            vec![want, want],
+            "字面与域名两形态都必须解析出 127.0.0.1:3478（localhost 走真系统解析）"
+        );
+    }
+}

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Button from "./Button";
 import { ensureDevice } from "../../lib/api/rest";
+import { isTauri, presenceStart, registerDevice } from "../../lib/api/invoke";
 
 /* 首次引导层：hifi.html:1260-1304 1:1 重建（文案逐字）。偏离登记：
    1. <span class="fr">C3</span> 按 FR 溯源 chips 既有排除裁定省略（learnings 方法论 §一）；
@@ -23,6 +24,10 @@ interface OnboardingProps {
   onPick: (role: "sender" | "receiver") => void;
 }
 
+/* C-12 公网入口：Tauri 桌面壳内默认服务器（壳内无 vite proxy，window.location.origin
+   是 tauri://localhost 无意义）；浏览器 dev 默认仍 origin（D-23/C1 不动）。 */
+const TAURI_DEFAULT_SERVER = "https://203-0-113-10.sslip.io";
+
 export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
   /* hifi 默认发送端卡 picked */
   const [picked, setPicked] = useState<"sender" | "receiver">("sender");
@@ -30,8 +35,11 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
   const [step, setStep] = useState<1 | 2>(1);
   // 默认地址 = 运行时 origin（D-23/C1）：dev 页面在 vite 5173，fetch 相对同源经 proxy
   // 转发 8091——直接预填 8091 是跨源（mock/server 均不发 CORS 头，必 Failed to fetch）；
-  // 恒同源让默认动点「连接」恒可达，显式改指其他源属用户自担
-  const [addr, setAddr] = useState(() => window.location.origin);
+  // 恒同源让默认动点「连接」恒可达，显式改指其他源属用户自担。
+  // Tauri 壳内（U-C-01 T9/C-12）：无 proxy，默认改取公网入口。
+  const [addr, setAddr] = useState(() =>
+    isTauri() ? TAURI_DEFAULT_SERVER : window.location.origin,
+  );
   const [addrErr, setAddrErr] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
 
@@ -51,11 +59,24 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
     setConnecting(true);
     setAddrErr(null);
     try {
-      // 探测走契约 §3.1 免鉴权 GET /api/v1/health；根路径 /healthz 是容器探针、
-      // 不经 /api 代理也不在契约，禁用（闸口 FINDING 1 实证）
-      const res = await fetch(new URL("/api/v1/health", base.origin).toString());
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await ensureDevice(); // 既有设备注册封装（rest.ts：注册一次档存 localStorage + 401 自愈同源）
+      if (isTauri()) {
+        // invoke 面（U-C-01 T9）：Rust identity.json 身份（C-1 全链在 Rust 内核）
+        // + presence 心跳循环。
+        // 审查 P1 修：壳内 webview origin（tauri.localhost/5173）对公网入口跨源且
+        // 服务端零 CORS 头，webview fetch 探测必 reject → 永落 catch 阻断 invoke 链
+        // ——壳内跳过探测且先于一切 fetch；可达性由 registerDevice 内核验证
+        //（失败以 CmdError 落下方 catch 展示）。
+        // 身份双源注记（R-2）：下方 ensureDevice 是旧 TS 源（仅浏览器面走），
+        // Tauri 壳内不触发——全迁 = U-C-03。
+        await registerDevice(base.origin);
+        await presenceStart(base.origin);
+      } else {
+        // 探测走契约 §3.1 免鉴权 GET /api/v1/health（浏览器面保留，同源无 CORS 面）；
+        // 根路径 /healthz 是容器探针、不经 /api 代理也不在契约，禁用（闸口 FINDING 1 实证）
+        const res = await fetch(new URL("/api/v1/health", base.origin).toString());
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await ensureDevice(); // 既有设备注册封装（rest.ts：注册一次档存 localStorage + 401 自愈同源）
+      }
       onPick(picked); // 成功进下一步 = 按所选角色关闭引导层进入主界面
     } catch (e) {
       setAddrErr(e instanceof Error ? `连接失败：${e.message}` : "连接失败");
@@ -162,7 +183,8 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
             <div>
               <div className="af-annot" style={{ borderTop: "none", paddingTop: 0 }}>
                 输入 AeroFold 服务器地址完成连接（探测 /api/v1/health 并注册本机设备）；
-                默认为本页同源地址（dev 下经 vite proxy 转发到本地服务）。
+                默认地址随运行环境——浏览器 dev 为本页同源（vite proxy 转发到本地服务），
+                桌面壳为公网入口。
               </div>
               <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
                 <input

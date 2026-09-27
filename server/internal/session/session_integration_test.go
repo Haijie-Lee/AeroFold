@@ -490,9 +490,18 @@ func TestSweepBuckets(t *testing.T) {
 	aEdge := mkPaused() // 恰等于阈值 → 不迁
 	backdateActivity(aEdge.ID, itNow.Add(-session.AbandonedRetention))
 
-	// 各会话迁移事件基线（Sweep 后只应有三桶各 +1）
+	mkConnecting := func() session.Record {
+		rec := mustCreate(t, svc, sender, receiver, keyID)
+		return mustTo(t, svc, mustTo(t, svc, rec, session.StateAccepted, 1), session.StateConnecting, 2)
+	}
+	cOld := mkConnecting() // ④ connecting 滞留（U-C-01 T2）→ failed
+	backdateActivity(cOld.ID, itNow.Add(-session.ConnectingSweepTimeout-time.Second))
+	cEdge := mkConnecting() // 恰等于阈值 → 不迁
+	backdateActivity(cEdge.ID, itNow.Add(-session.ConnectingSweepTimeout))
+
+	// 各会话迁移事件基线（Sweep 后只应有四桶各 +1）
 	base := map[string]int{}
-	for _, id := range []string{pOld.ID, pEdge.ID, tIdle.ID, tEdge.ID, aOld.ID, aEdge.ID} {
+	for _, id := range []string{pOld.ID, pEdge.ID, tIdle.ID, tEdge.ID, aOld.ID, aEdge.ID, cOld.ID, cEdge.ID} {
 		base[id] = len(itEvents(t, pool, id))
 	}
 
@@ -508,6 +517,9 @@ func TestSweepBuckets(t *testing.T) {
 	}
 	if len(res.Abandoned) != 1 || res.Abandoned[0] != aOld.ID {
 		t.Fatalf("Abandoned = %v, want [%s]", res.Abandoned, aOld.ID)
+	}
+	if len(res.ConnectTimeout) != 1 || res.ConnectTimeout[0] != cOld.ID {
+		t.Fatalf("ConnectTimeout = %v, want [%s]", res.ConnectTimeout, cOld.ID)
 	}
 
 	assertState := func(id, want string, wantEnd bool) {
@@ -529,8 +541,10 @@ func TestSweepBuckets(t *testing.T) {
 	assertState(tEdge.ID, session.StateTransferring, false)
 	assertState(aOld.ID, session.StateAbandoned, true)
 	assertState(aEdge.ID, session.StatePaused, false)
+	assertState(cOld.ID, session.StateFailed, true)
+	assertState(cEdge.ID, session.StateConnecting, false)
 
-	for id, wantDelta := range map[string]int{pOld.ID: 1, tIdle.ID: 1, aOld.ID: 1, pEdge.ID: 0, tEdge.ID: 0, aEdge.ID: 0} {
+	for id, wantDelta := range map[string]int{pOld.ID: 1, tIdle.ID: 1, aOld.ID: 1, cOld.ID: 1, pEdge.ID: 0, tEdge.ID: 0, aEdge.ID: 0, cEdge.ID: 0} {
 		if got := len(itEvents(t, pool, id)) - base[id]; got != wantDelta {
 			t.Fatalf("%s Sweep 新增事件 = %d, want %d", id, got, wantDelta)
 		}
@@ -538,13 +552,18 @@ func TestSweepBuckets(t *testing.T) {
 	if evs := itEvents(t, pool, pOld.ID); evs[len(evs)-1].from != session.StatePending || evs[len(evs)-1].to != session.StateExpired {
 		t.Fatalf("pOld 末笔事件不符: %+v", evs[len(evs)-1])
 	}
+	// ④ 审计事件逐字（C-6）：payload {from:"connecting",to:"failed",reason:"connect_timeout"}
+	if evs := itEvents(t, pool, cOld.ID); evs[len(evs)-1].from != session.StateConnecting ||
+		evs[len(evs)-1].to != session.StateFailed || evs[len(evs)-1].reason != "connect_timeout" {
+		t.Fatalf("cOld 末笔事件不符: %+v", evs[len(evs)-1])
+	}
 
 	// 幂等：同 now 重扫零迁移（已终态行不再满足谓词）
 	res2, err := svc.Sweep(ctx, itNow)
 	if err != nil {
 		t.Fatalf("二次 Sweep: %v", err)
 	}
-	if len(res2.ConfirmExpired)+len(res2.IdleExpired)+len(res2.Abandoned) != 0 {
+	if len(res2.ConfirmExpired)+len(res2.IdleExpired)+len(res2.Abandoned)+len(res2.ConnectTimeout) != 0 {
 		t.Fatalf("二次 Sweep 应全空: %+v", res2)
 	}
 }

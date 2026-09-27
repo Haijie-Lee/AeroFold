@@ -67,7 +67,10 @@ jobs:
         run: docker compose -f server/compose.yaml up -d --wait postgres redis
       - name: go test -tags=integration
         working-directory: server
-        run: DATABASE_URL=postgres://aerofold:aerofold_dev@localhost:5432/aerofold?sslmode=disable REDIS_ADDR=localhost:6379 go test -tags=integration ./... -count=1
+        # -p 1 包级串行：httpapi sweeper 测试以 time.Now() 为 fakeClock 基座对共享
+        # aerofold 库发真 Sweep，会迁移 session 包 itNow 固件（跨包竞态实证=CI
+        # 36234430027 TestSweepBuckets ConfirmExpired=[]；KI-013 泄漏为伴随面）。
+        run: DATABASE_URL=postgres://aerofold:aerofold_dev@localhost:5432/aerofold?sslmode=disable REDIS_ADDR=localhost:6379 go test -tags=integration ./... -count=1 -p 1
       - name: compose down
         if: always()
         run: docker compose -f server/compose.yaml down -v

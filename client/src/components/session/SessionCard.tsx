@@ -1,5 +1,13 @@
-import { useSessionStore, type PrevPoint, type Progress } from "../../state/store";
+import { useState } from "react";
+import {
+  useSessionStore,
+  type PrevPoint,
+  type Progress,
+  type RecvProgress,
+} from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
+import Button from "../ui/Button";
+import { isTauri, sendCancel, answerCancel, openRecvDir } from "../../lib/api/invoke";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -16,6 +24,16 @@ const PHASE_TEXT: Partial<Record<string, string>> = {
   connecting: "正在尝试直连…",
   relay_verifying: "正在测速…",
   awaiting_consent: "直连未达标，等待降级确认",
+};
+
+/* 严格直连三分类码中文映射（U-C-04 T5/C-6）：码面 = FR-10.9 逐字闭集（Rust
+   strict_direct.rs CODE_* 单源镜像，经 CmdError.code 到 lastReason）；原因措辞对齐
+   FR-8.8「NAT 类型 / UDP 被拦截」原文语气。命中即换「直连失败（原因）——提示」，
+   未命中码不走此表（ws 层 reason / 引擎变体码保持原样直显）。 */
+const STRICT_CODE_TEXT: Record<string, string> = {
+  nat_symmetric_bilateral: "对称型 NAT 无法打洞",
+  udp_blocked: "UDP 被网络拦截",
+  punch_timeout: "打洞超时（对端无响应）",
 };
 
 function fmtSize(bytes: number): string {
@@ -43,7 +61,73 @@ const barWrap: React.CSSProperties = {
 };
 
 export default function SessionCard() {
-  const { sessionId, state, progress, prev, pathType, lastReason, resumeHint } = useSessionStore();
+  const { sessionId, state, progress, prev, pathType, lastReason, resumeHint, recvProgress } =
+    useSessionStore();
+  const [cancelling, setCancelling] = useState(false);
+  // 打开目录（U-R-03 T3/F9）：失败落 code 短行（message 可含路径——G4 面不入 UI 态）
+  const [opening, setOpening] = useState(false);
+  const [dirErr, setDirErr] = useState<string | null>(null);
+
+  /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
+     确有会话被取消）；成功即整卡复位（idle 可重发）并清 relayOffer——防触发闸凭残票
+     重跑（Rust 侧 done 幂等闸本可拦，清位是 UI 语义收口）。取消后引擎不发终态事件
+     （send_engine 取消臂静默 mark_done），复位必须 UI 侧自理。 */
+  const onCancel = () => {
+    if (!sessionId || cancelling) return;
+    setCancelling(true);
+    void sendCancel(sessionId)
+      .then((ok) => {
+        if (ok) {
+          useSessionStore.getState().set({
+            state: "idle",
+            sessionId: null,
+            relayOffer: null,
+            prev: null,
+            lastReason: null,
+            resumeHint: null,
+          });
+        }
+      })
+      .finally(() => setCancelling(false));
+  };
+
+  /* 接收会话取消（U-R-02 T3 最小分支）：answerCancel 幂等对偶（recvProgress 判据——
+     发送线恒 null 不走此臂）；成功复位清接收两位（引擎取消臂同样静默，UI 自理）。 */
+  const onCancelRecv = () => {
+    if (!sessionId || cancelling) return;
+    setCancelling(true);
+    void answerCancel(sessionId)
+      .then((ok) => {
+        if (ok) {
+          useSessionStore.getState().set({
+            state: "idle",
+            sessionId: null,
+            recvProgress: null,
+            incomingRequest: null,
+            lastReason: null,
+          });
+        }
+      })
+      .finally(() => setCancelling(false));
+  };
+
+  /* 打开接收目录（U-R-03 T3/F9）：接收完成卡一键直达落盘位置；RECV_DIR_MISSING/
+     NOT_DIR 直显 code（目录未建时提示语义自明）。 */
+  const onOpenDir = () => {
+    if (opening) return;
+    setOpening(true);
+    setDirErr(null);
+    void openRecvDir()
+      .catch((err) => {
+        setDirErr(
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR",
+        );
+      })
+      .finally(() => setOpening(false));
+  };
+
   if (!sessionId || state === "idle") return null;
 
   const pct = progress.total_bytes > 0 ? (progress.bytes_sent / progress.total_bytes) * 100 : 0;
@@ -55,6 +139,18 @@ export default function SessionCard() {
       <div className="af-card-h">
         <span className="af-card-t">传输会话</span>
         <span className="af-tag af-mono">{sessionId}</span>
+        {isTauri() && state === "transferring" && (
+          <div className="af-card-h-right">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={cancelling}
+              onClick={recvProgress ? onCancelRecv : onCancel}
+            >
+              {cancelling ? "取消中…" : recvProgress ? "取消接收" : "取消发送"}
+            </Button>
+          </div>
+        )}
       </div>
       <div className="af-card-b">
         {phaseText && (
@@ -63,7 +159,14 @@ export default function SessionCard() {
           </div>
         )}
 
-        {state === "transferring" && (
+        {state === "transferring" && recvProgress && (
+          <RecvTransferBody
+            recv={recvProgress}
+            pathText={pathType ? (PATH_LABEL[pathType] ?? pathType) : "接收中"}
+          />
+        )}
+
+        {state === "transferring" && !recvProgress && (
           <div>
             <div
               style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}
@@ -111,7 +214,13 @@ export default function SessionCard() {
           <div style={{ marginTop: "8px", fontSize: "var(--fs-14)" }}>
             {state === "completed" ? (
               <b style={{ color: "var(--color-state-success)" }}>
-                传输完成 · 共 {fmtSize(progress.total_bytes)}
+                {/* 终审 Fix-4：字节面按线取源——接收会话（recvProgress 非空）用 recv 线
+                    session-done 落档 bytes_total（send 线 progress 对接收线恒 0 → 0B 卡
+                    根因）；引擎无源（0）隐藏字节数，禁伪造 0B（G 纪律）。发送线不变。 */}
+                传输完成
+                {recvProgress
+                  ? recvProgress.bytes_total > 0 && ` · 共 ${fmtSize(recvProgress.bytes_total)}`
+                  : ` · 共 ${fmtSize(progress.total_bytes)}`}
               </b>
             ) : (
               <b style={{ color: "var(--color-state-danger)" }}>
@@ -122,9 +231,35 @@ export default function SessionCard() {
                     : "会话已过期"}
               </b>
             )}
+            {/* U-R-03 T3（F9）：接收完成卡「打开目录」——open_recv_dir 命令（explorer
+                拉起，壳内 recv 根目录源）；仅接收线（recvProgress 非空）与 Tauri 形态 */}
+            {isTauri() && state === "completed" && recvProgress !== null && (
+              <div
+                style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px" }}
+              >
+                <Button variant="default" size="sm" disabled={opening} onClick={onOpenDir}>
+                  {opening ? "打开中…" : "打开目录"}
+                </Button>
+                {dirErr !== null && (
+                  <span
+                    className="af-mono"
+                    style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+                  >
+                    {dirErr}
+                  </span>
+                )}
+              </div>
+            )}
             {state === "failed" && lastReason === "strict_mode_blocked" && (
               <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
                 已按你的严格直连选择终止：无法建立直连（strict_mode_blocked）
+              </div>
+            )}
+            {/* U-C-04 T5（C-6）：strict start_send reject 落的三分类码 → 中文原因 +
+                FR-10.9 提示语；未命中码不进此臂（lastReason 原样面归下方既有呈现） */}
+            {state === "failed" && lastReason !== null && STRICT_CODE_TEXT[lastReason] && (
+              <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
+                直连失败（{STRICT_CODE_TEXT[lastReason]}）——可关闭严格模式以启用中继兜底
               </div>
             )}
             {state !== "completed" && lastReason && state !== "failed" && (
@@ -142,6 +277,79 @@ export default function SessionCard() {
             {resumeHint}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/* 接收卡正文（U-R-02 T3 最小分支 + U-R-03 T4/C-6 扩展）：数据源 = recvProgress
+   （recv-event 引擎事件，App.tsx RecvBridge 写入）。分片计数为引擎权威口径，字节/
+   速率面在 C-2 载荷无源，禁折算伪造（G 纪律）——呈现总进度（Σ files 分片占比）+
+   每文件行（file_id/分片计数/校验态，F14 Record 面）；载荷无文件名/字节面（G4），
+   行标签用序号。 */
+function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: string }) {
+  // 总进度聚合（C-6）：Σ files 分片计数（总进度条唯一数据源；单文件位 file_id/
+  // acked_in_file 顶层字段只反映「当前传输文件」，不再作总进度面）
+  const entries = Object.entries(recv.files)
+    .map(([id, f]) => ({ id: Number(id), ...f }))
+    .sort((a, b) => a.id - b.id);
+  let ackedSum = 0;
+  let totalSum = 0;
+  for (const f of entries) {
+    ackedSum += f.acked_in_file;
+    totalSum += f.total_in_file;
+  }
+  const recvPct = totalSum > 0 ? (ackedSum / totalSum) * 100 : 0;
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}>
+        <span>
+          总进度：<b className="af-num">{ackedSum}</b> / <b className="af-num">{totalSum}</b> 分片
+        </span>
+        <span className="af-num">
+          已校验 <b className="af-num">{recv.files_verified}</b> 个文件
+        </span>
+      </div>
+      <div style={barWrap}>
+        <div
+          style={{
+            height: "100%",
+            width: `${Math.min(100, Math.max(0, recvPct))}%`,
+            background: "var(--color-action-primary)",
+            transition: "width 400ms linear",
+          }}
+        />
+      </div>
+      {entries.length > 0 && (
+        <div style={{ marginTop: "10px", fontSize: "var(--fs-12)" }}>
+          {entries.map((f) => (
+            <div
+              key={f.id}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: "12px",
+                lineHeight: 1.8,
+              }}
+            >
+              <span>
+                文件 <b className="af-num">{f.id + 1}</b>：
+                <b className="af-num">{f.acked_in_file}</b> /{" "}
+                <b className="af-num">{f.total_in_file}</b> 分片
+              </span>
+              <span
+                style={{
+                  color: f.verified ? "var(--color-state-success)" : "var(--color-text-secondary)",
+                }}
+              >
+                {f.verified ? "✓ 已校验" : "接收中"}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ marginTop: "10px" }}>
+        <span className="af-badge af-badge-solid">{pathText}</span>
       </div>
     </div>
   );

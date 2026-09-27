@@ -47,7 +47,9 @@ async function realAuthToken(deviceId, privateKey) {
     body: { device_id: deviceId },
   });
   // 签名字节 = 前缀 + nonce 字符串 UTF-8 原文（tokenHandler 与 ws.go:186 同口径），base64 std
-  const sig = crypto.sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey).toString("base64");
+  const sig = crypto
+    .sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey)
+    .toString("base64");
   const tok = await jfetch("/api/v1/devices/auth/token", {
     method: "POST",
     body: { device_id: deviceId, nonce: ch.nonce, signature: sig },
@@ -82,14 +84,20 @@ function wsAuth(reg, privateKey) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { ws.close(); } catch { /* 已关 */ }
+      try {
+        ws.close();
+      } catch {
+        /* 已关 */
+      }
       fn(v);
     };
     const timer = setTimeout(() => settle(reject, new Error("ws auth 超时(5s)")), 5000);
     ws.onerror = () => settle(reject, new Error("ws 连接失败"));
     ws.onopen = () => {
       // 签名材料 = nonce 字符串原文字节（非 hex 解码），base64 std
-      const sig = crypto.sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey).toString("base64");
+      const sig = crypto
+        .sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey)
+        .toString("base64");
       ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }));
     };
     ws.onmessage = (m) => {
@@ -142,13 +150,19 @@ async function openWS(reg, privateKey) {
             method: "POST",
             body: { device_id: reg.device_id },
           });
-          const sig = crypto.sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey).toString("base64");
+          const sig = crypto
+            .sign(null, Buffer.from(AUTH_NONCE_PREFIX + ch.nonce, "utf8"), privateKey)
+            .toString("base64");
           // 真服务端首帧=扁平 JSON 直解（ws.go:129 json.Unmarshal 整帧入 wsAuthFrame，
           // 无 type/payload 信封——wsprobe main.go:102 同形态实证）；mock 才是信封形态
           ws.send(JSON.stringify({ device_id: reg.device_id, nonce: ch.nonce, signature: sig }));
         } else {
-          const sig = crypto.sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey).toString("base64");
-          ws.send(JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }));
+          const sig = crypto
+            .sign(null, Buffer.from(reg.server_nonce, "utf8"), privateKey)
+            .toString("base64");
+          ws.send(
+            JSON.stringify({ type: "device.auth", payload: { device_id: reg.device_id, sig } }),
+          );
         }
       };
       sendAuth()
@@ -188,7 +202,17 @@ async function openWS(reg, privateKey) {
       }
     };
   });
-  return { frames, ws, close: () => { try { ws.close(); } catch { /* 已关 */ } } };
+  return {
+    frames,
+    ws,
+    close: () => {
+      try {
+        ws.close();
+      } catch {
+        /* 已关 */
+      }
+    },
+  };
 }
 
 /* 降级三选剧本（T4-A2，API 侧）：degraded → 轮询至 awaiting_consent → consent → 轮询终态。
@@ -266,7 +290,8 @@ async function realSession(sender, receiver, rws, decision) {
   ];
   const pair = await pairSession(sender.reg.token, files, key.plaintext);
   const sid = pair.session_id;
-  if (!sid || pair.state !== "pending") throw new Error(`真模式 pair 响应异常: ${JSON.stringify(pair)}`);
+  if (!sid || pair.state !== "pending")
+    throw new Error(`真模式 pair 响应异常: ${JSON.stringify(pair)}`);
 
   // receiver 从 WS 推送拿会话（pair.request 即投递通知；真服务端无 /__mock 面可借道）
   await waitFrame(
@@ -297,10 +322,20 @@ async function realSession(sender, receiver, rws, decision) {
       // 短窗超时 = SKIP 路径，非错误
     }
     if (offer) {
-      const want = ["session_id", "sid", "role", "ticket", "relay_urls", "stun_servers", "expires_at", "rate_hint"];
+      const want = [
+        "session_id",
+        "sid",
+        "role",
+        "ticket",
+        "relay_urls",
+        "stun_servers",
+        "expires_at",
+        "rate_hint",
+      ];
       const missing = want.filter((k) => !(k in offer.payload));
       if (missing.length) throw new Error(`connect.session_offer 缺字段: ${missing.join(",")}`);
-      if (offer.payload.role !== "guest") throw new Error(`session_offer role 应=guest，实=${offer.payload.role}`);
+      if (offer.payload.role !== "guest")
+        throw new Error(`session_offer role 应=guest，实=${offer.payload.role}`);
       console.log("SESSION-OFFER-OK role=guest（八字段齐）");
     } else {
       console.log("SESSION-OFFER-SKIP 服务端票 key 未配置，accept 推送按设计跳过");

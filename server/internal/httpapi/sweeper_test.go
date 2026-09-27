@@ -13,9 +13,11 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 )
 
-// TestDropTerminalCandidatesThreeBuckets 三桶并集逐一 Drop（§7 时序 5）：结果集
+// TestDropTerminalCandidatesThreeBuckets 四桶并集逐一 Drop（§7 时序 5）：结果集
 // 内会话双端候选清空（Peer 返回空），结果集外会话原样保留——排除「全局清空」
-// 假阳性；同桶重放不误伤（Store.Drop 幂等契约）。
+// 假阳性；同桶重放不误伤（Store.Drop 幂等契约）。ConnectTimeout 第四桶并入为
+// U-C-01 T2 接线（C-6：滞留 connecting 候选不 Drop 即 TODO 2026-09-22 危害原文；
+// 函数名保留 ThreeBuckets 历史名，避免断言面无谓翻新）。
 func TestDropTerminalCandidatesThreeBuckets(t *testing.T) {
 	st := candidates.New()
 	add := func(sid string) {
@@ -28,7 +30,7 @@ func TestDropTerminalCandidatesThreeBuckets(t *testing.T) {
 		}
 	}
 	const kept = "sess-untouched"
-	for _, sid := range []string{"sess-confirm", "sess-idle", "sess-abandoned", kept} {
+	for _, sid := range []string{"sess-confirm", "sess-idle", "sess-abandoned", "sess-connect", kept} {
 		add(sid)
 	}
 	d := sessionDeps{Candidates: st}
@@ -36,11 +38,12 @@ func TestDropTerminalCandidatesThreeBuckets(t *testing.T) {
 		ConfirmExpired: []string{"sess-confirm"},
 		IdleExpired:    []string{"sess-idle"},
 		Abandoned:      []string{"sess-abandoned"},
+		ConnectTimeout: []string{"sess-connect"},
 	})
-	for _, sid := range []string{"sess-confirm", "sess-idle", "sess-abandoned"} {
+	for _, sid := range []string{"sess-confirm", "sess-idle", "sess-abandoned", "sess-connect"} {
 		for _, party := range []string{"sender-dev", "receiver-dev"} {
 			if got := st.Peer(sid, party); len(got) != 0 {
-				t.Fatalf("Peer(%s, %s) = %+v, want 空（三桶终态均 Drop）", sid, party, got)
+				t.Fatalf("Peer(%s, %s) = %+v, want 空（四桶终态均 Drop）", sid, party, got)
 			}
 		}
 	}
@@ -61,5 +64,6 @@ func TestDropTerminalCandidatesThreeBuckets(t *testing.T) {
 func TestDropTerminalCandidatesNilStore(t *testing.T) {
 	dropTerminalCandidates(sessionDeps{}, session.SweepResult{
 		ConfirmExpired: []string{"s1"}, IdleExpired: []string{"s2"}, Abandoned: []string{"s3"},
+		ConnectTimeout: []string{"s4"},
 	})
 }

@@ -1,8 +1,11 @@
-//! AeroFold relay wire 契约 Rust 侧编解码（U-M2-02 T6）。
+//! AeroFold wire 契约 Rust 侧编解码（relay 面 U-M2-02 T6；transfer 面 U-C-02）。
 //!
-//! 契约唯一真源 = docs/architecture/wire-contract-relay.md（§3.4 CREDIT 帧 / §3.5 close code 注册表）。
+//! 契约唯一真源 = docs/architecture/wire-contract-relay.md（§3.4 CREDIT 帧 / §3.5 close code 注册表）；
+//! transfer 面真源 = docs/architecture/wire-contract-transfer.md（U-C-02，C-0..C-14）。
 //! Go↔Rust 防漂移机制（R3/V1）= 共享向量 `wire/vectors/*.json` 双吃：本 crate 测试直读
 //! `../../wire/vectors/`（CARGO_MANIFEST_DIR 锚定），向量变更未同步两侧实现即测试红。
+
+pub mod transfer;
 
 /// CREDIT 帧定长（§3.4：WS BINARY 恰 8 字节 = `[0x01][credit:u56 big-endian]`；
 /// G5 帧区分不变量：relay→client 方向恰 8 字节 ⇔ CREDIT）。

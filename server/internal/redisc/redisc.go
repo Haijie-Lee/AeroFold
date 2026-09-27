@@ -53,6 +53,12 @@ func (c *Client) GetString(ctx context.Context, key string) (val string, ok bool
 	return val, true, nil
 }
 
+// SetNX 原子占位写（key 不存在才写并设 TTL）；返回 false = 键已存在。U-C-01 T3
+// 幂等占位门依赖其原子性——禁 GET-then-SET 替代（两步间竞态窗口会放行并发重放）。
+func (c *Client) SetNX(ctx context.Context, key, val string, ttl time.Duration) (bool, error) {
+	return c.cli.SetNX(ctx, key, val, ttl).Result()
+}
+
 // Del 删除零或多个键；Redis DEL 对不存在的键为 no-op，不报错。
 func (c *Client) Del(ctx context.Context, keys ...string) error {
 	return c.cli.Del(ctx, keys...).Err()

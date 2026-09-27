@@ -31,3 +31,21 @@ ring  = { version = "0.17", default-features = false }   # R1-F2：T1 直用 rin
 # JSON 序列化/解析，plan C-C「workspace 钉版」明示）。版本对齐既有 dev-deps 钉版
 # （aerofold-wire / aerofold-transport-relay dev-dependencies 同为 1.0.151，2026-09-23 cargo search 实测）。
 serde_json = "1.0.151"
+# U-C-02 T0 追加四件（钉版出处 = docs/plans/2026-09-26-u-c-02-send-engine-plan.md §4/T0）。
+# 实测回填（cargo tree -p aerofold-send，2026-09-26）：serde 1.0.229 / blake3 1.8.7 / crc 3.4.0 / fs2 0.4.3。
+serde = { version = "1", features = ["derive"] }
+# blake3 = FR-6.7 整文件哈希（plan §4 C-3）。GC12：default-features=false 去 rayon 联动（测试确定性），
+# features=["std"] 保 SIMD 内建路径。
+blake3 = { version = "1", default-features = false, features = ["std"] }
+# crc = CRC-32/Castagnoli（crc::CRC_32_ISCSI 算法常量，plan §4 C-4）；禁 crc32fast——它是 IEEE 多项式，
+# 与 C-4 Castagnoli 语义静默分叉（彩排 F2）。
+crc = "3"
+# fs2 = available_space 跨平台空间守门（plan §4 C-9，R-6）。
+fs2 = "0.4"
+# U-R-01 T0 追加（钉版出处 = docs/plans/2026-09-26-u-r-01-recv-engine-plan.md §4 C-1）：
+# 接收端位图 SQLite 持久化（T1 store.rs 消费）；bundled = 静态编 libsqlite3-sys（cc 编译，
+# R-1 编译时长基线已实测入证据 .campaign/evidence/recv/r01-recv-engine.md）。
+# 实测回填（.gotmp 探针解析+构建，2026-09-26）：rusqlite 0.37.0 / libsqlite3-sys 0.35.0 /
+# cc 1.5.1；bundled 全量编译 16.05s（R-1 基线，风险退休）；无 crypto 依赖链
+# （aws-lc tree 零，T0 闸证）。
+rusqlite = { version = "0.37", features = ["bundled"] }

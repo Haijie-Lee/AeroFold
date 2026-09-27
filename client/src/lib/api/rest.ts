@@ -1,7 +1,11 @@
 /* REST 接线层 — 只消费 mock 既有 IMPL 面（全 /api/v1 前缀 + /__mock 控制面）。
    设备身份：首访 WebCrypto Ed25519 → register 一次性下发 {device_id, server_nonce, token}
-   → 长期存档 localStorage；WS 每次连接用存档私钥重签 nonce（见 ws.ts）。 */
+   → 长期存档 localStorage；WS 每次连接用存档私钥重签 nonce（见 ws.ts）。
+   U-C-03 T2 归一（plan C-4）：Tauri 形态下 apiFetch 基址取 invoke get_server_base、
+   Authorization 取 invoke get_device_token（壳内 identity.json——与 relay-usage 上报/
+   send_start 同 token 源）；浏览器形态保留本文件既有 TS 身份与同源相对路径（demo 线）。 */
 import type { RelayOffer } from "../../state/store";
+import { isTauri, getServerBase, getDeviceToken } from "./invoke";
 
 const LS_KEY = "aerofold.device.v1";
 // 401 自愈熔断键/窗长（T9 浏览器轨实证：SendScreen demo 轮询 dev-receiver-01 在真服务端必
@@ -9,6 +13,21 @@ const LS_KEY = "aerofold.device.v1";
 // 一律走错误路径不注册；真 token 过期场景窗后下次 401 仍可自愈（至多延迟一个窗长）。
 const SELFHEAL_KEY = "aerofold.selfheal.v1";
 const SELFHEAL_WINDOW_MS = 60_000;
+
+/* Tauri 形态 invoke 结果模块级缓存（防每请求两次 invoke 桥往返）：基址/token 均为
+   进程内不变量；取值失败（未注册等 reject）不缓存，下次请求重试 invoke。 */
+let tauriBase: string | null = null;
+let tauriToken: string | null = null;
+
+async function tauriServerBase(): Promise<string> {
+  if (tauriBase === null) tauriBase = await getServerBase();
+  return tauriBase;
+}
+
+async function tauriDeviceToken(): Promise<string> {
+  if (tauriToken === null) tauriToken = await getDeviceToken();
+  return tauriToken;
+}
 
 export interface DeviceIdentity {
   device_id: string;
@@ -73,18 +92,29 @@ export async function apiFetch(
   init?: RequestInit,
   retried = false,
 ): Promise<Response> {
-  const dev = await ensureDevice();
   const headers = new Headers(init?.headers);
-  headers.set("Authorization", `Bearer ${dev.token}`);
-  const res = await fetch(path, { ...init, headers });
+  let url = path;
+  if (isTauri()) {
+    // Tauri 形态（C-4 归一）：基址 = get_server_base 单源（相对路径才拼，容绝对 URL
+    // 直传）；Authorization = get_device_token（壳内设备）——pair/上报/send_start 全链同源
+    if (!/^https?:\/\//i.test(path)) url = (await tauriServerBase()) + path;
+    headers.set("Authorization", `Bearer ${await tauriDeviceToken()}`);
+  } else {
+    // 浏览器形态保留现状：同源相对路径 + localStorage ensureDevice token
+    const dev = await ensureDevice();
+    headers.set("Authorization", `Bearer ${dev.token}`);
+  }
+  const res = await fetch(url, { ...init, headers });
   // mock 内存态重启自愈：旧存档 token 失效 → 401 DEVICE_AUTH_FAILED → 清档重注册，重放恰一次
   // （retried 参数防循环）；生产 token 过期换新同路径（对齐挂起①）。
+  // 仅浏览器形态：重注册链是 TS localStorage 身份面；Tauri 形态身份归 Rust identity.json
+  // （重注册走 register_device 命令），401 原样透传给调用方。
   // 熔断推理（何时注册/何时不注册）：① 401+DEVICE_AUTH_FAILED 且距上次自愈 ≥60s（或无记录）
   // → 先同步置时间戳再清档重注册→重放原请求恰一次（时间戳在首个 await 前写定，同窗并发 401
   // 至多一轮注册）；② 窗口内（<60s）再遇 401——含 demo 轮询 dev-receiver-01 的无关 401——
   // 原样透传给调用方走错误路径，不重试不注册（T9 注册风暴熔断面）；③ 重放后仍 401
   // （retried=true）不再进本分支；真 token 过期在下一窗口仍可自愈。
-  if (res.status === 401 && !retried) {
+  if (res.status === 401 && !retried && !isTauri()) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     // `|| 0` 兜 null/垃圾值：无记录按 0 → Date.now()-0 恒 ≥ 窗长，首次自愈必放行
     const cooled =
@@ -210,8 +240,52 @@ export async function rejectSession(sessionId: string, reason: string): Promise<
   if (!res.ok) throw new Error(`session reject failed: HTTP ${res.status}`);
 }
 
+/* ---- 白名单三封装（U-R-03 T2，契约 §3.4）----
+   字段名/包络 = server/internal/httpapi/allowlist.go 实文（2026-09-27 核对）：
+   列表 {entries:[{sender_device_id,fingerprint,created_at,last_delivered_at}],cursor}
+   （last_delivered_at 无会话为 null）；POST body {sender_device_id,public_key_fingerprint}
+   → 201 {}；DELETE /{sender_device_id} → 200 {}（幂等，无 404 面）。 */
+
+export interface AllowlistEntry {
+  sender_device_id: string;
+  fingerprint: string;
+  created_at: string;
+  last_delivered_at: string | null;
+}
+
+export interface AllowlistResp {
+  entries: AllowlistEntry[];
+  cursor: string;
+}
+
+export async function getAllowlist(cursor?: string): Promise<AllowlistResp> {
+  const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  const res = await apiFetch(`/api/v1/allowlist${qs}`);
+  if (!res.ok) throw new Error(`allowlist get failed: HTTP ${res.status}`);
+  return (await res.json()) as AllowlistResp;
+}
+
+export async function addAllowlist(sender: string, fingerprint: string): Promise<void> {
+  const res = await apiFetch("/api/v1/allowlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sender_device_id: sender, public_key_fingerprint: fingerprint }),
+  });
+  if (!res.ok) throw new Error(`allowlist add failed: HTTP ${res.status}`);
+}
+
+export async function removeAllowlist(sender: string): Promise<void> {
+  // encodeURIComponent 兜底：服务端校验 charset [A-Za-z0-9_-] 本就 URL 安全，
+  // 编码仅为防御非契约路径段进 URL（chi 单段匹配语义）
+  const res = await apiFetch(`/api/v1/allowlist/${encodeURIComponent(sender)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`allowlist remove failed: HTTP ${res.status}`);
+}
+
 /* /__mock 控制面（MOCK-ONLY，免鉴权） */
 
+/** @internal demo-only——生产路径禁用（U-C-03 退场闸） */
 export async function mockReceiverOnline(online: boolean): Promise<void> {
   const res = await fetch("/__mock/receiver/online", {
     method: "POST",
@@ -221,6 +295,7 @@ export async function mockReceiverOnline(online: boolean): Promise<void> {
   if (!res.ok) throw new Error(`receiver/online failed: HTTP ${res.status}`);
 }
 
+/** @internal demo-only——生产路径禁用（U-C-03 退场闸） */
 export async function runScenario(name: string, sessionId?: string): Promise<void> {
   const res = await fetch("/__mock/scenario", {
     method: "POST",

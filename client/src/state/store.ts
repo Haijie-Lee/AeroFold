@@ -92,6 +92,38 @@ export interface RelayOffer {
   rate_hint: number;
 }
 
+/* pair.request 载荷（U-R-02 T3，C-4/F1 重钉）：六字段 json tag 逐字 =
+   server/internal/httpapi/pair.go pairRequestEvent/wsSenderFull/wsFileFull 实文
+   （temp 密钥需确认链的接收端开窗源）。ws.ts 解析写入 incomingRequest 位，
+   AwaitingConsentDialog 消费；mock 线不发该事件，恒 null 零回归。 */
+export interface PairRequestPayload {
+  session_id: string;
+  sender: { device_id: string; name: string; platform: string };
+  ip: string;
+  files: Array<{ rel_path: string; size: number; hash: string }>;
+  total_bytes: number;
+}
+
+/* 接收进度位（U-R-02 T3，F10 落点）：recv-event 引擎事件的 UI 聚合——file-progress
+   刷分片计数、file-verified 累计已校验文件、session-done 置 done。非 null 即接收
+   会话活跃（SessionCard 接收卡判据，发送线恒 null 零回归）。 */
+export interface RecvProgress {
+  file_id: number;
+  acked_in_file: number;
+  total_in_file: number;
+  files_verified: number;
+  done: boolean;
+  // 接收总字节（终审 Fix-4）：session-done 事件落档（App.tsx RecvBridge），接收卡
+  // completed 字节面唯一 recv 源——send 线 progress 对接收线恒 0（0B 卡根因）；
+  // 0=引擎无源，UI 隐藏字节数（禁伪造 0B）
+  bytes_total: number;
+  // 单文件粒度位（U-R-03 T4，C-6/F14）：file_id → 该文件分片计数+校验态；分片字段名
+  // 逐字对齐 recv_answer.rs file-progress 载荷（acked_in_file/total_in_file）。
+  // SessionCard 每文件行与总进度（Σ 分片占比）唯一数据源；载荷无文件名/字节面（G4），
+  // 行键 = file_id
+  files: Record<number, { acked_in_file: number; total_in_file: number; verified: boolean }>;
+}
+
 interface SessionStore {
   sessionId: string | null;
   state: SessionPhase;
@@ -102,6 +134,11 @@ interface SessionStore {
   awaiting: AwaitingConsent | null;
   // 真服务端 connect.session_offer 消费位（mock 线不发该事件，恒 null 零回归）
   relayOffer: RelayOffer | null;
+  // 真服务端 pair.request 消费位（U-R-02 T3）：接收端同意弹窗开窗源（F1 重钉——
+  // 弹窗不再等 offer，accept 后 offer 才双推）
+  incomingRequest: PairRequestPayload | null;
+  // 引擎接收进度聚合位（U-R-02 T3）：App.tsx RecvBridge 消费 recv-event 写入
+  recvProgress: RecvProgress | null;
   narrative: Narrative | null;
   resumeHint: string | null;
   receiverOnline: boolean;
@@ -119,6 +156,8 @@ export const useSessionStore = create<SessionStore>((set) => ({
   pathType: null,
   awaiting: null,
   relayOffer: null,
+  incomingRequest: null,
+  recvProgress: null,
   narrative: null,
   resumeHint: null,
   receiverOnline: false,
@@ -133,13 +172,19 @@ export interface SenderFile {
   rel_path: string;
   size: number;
   id: string;
+  // 绝对路径（U-C-03 T3，C-4/F6）：Tauri onDragDropEvent 载荷供给，send_start 的
+  // file_paths 唯一来源；浏览器 HTML5 drop 无绝对路径（demo 线恒 undefined）。
+  // size=0 占位（Tauri drop 载荷无字节面）：真实字节由 Rust build_manifest 实测，
+  // UI 清单大小列在 Tauri 形态显示 0 B——清单可用性优先，实测值经 send-event
+  // session-started 的 total_bytes 入进度（§9 报备面）。
+  abs_path?: string;
 }
 
 interface SenderStore {
   files: SenderFile[];
   keyInput: string;
   needConfirm: boolean;
-  addFiles: (fs: Array<{ rel_path: string; size: number }>) => void;
+  addFiles: (fs: Array<{ rel_path: string; size: number; abs_path?: string }>) => void;
   removeFile: (id: string) => void;
   clearFiles: () => void;
   setKeyInput: (k: string) => void;

@@ -45,7 +45,12 @@ const (
 	IdleTimeout        = 30 * time.Minute   // transferring 空闲超时（附录 A :2514）
 	AbandonedRetention = 7 * 24 * time.Hour // paused 保留期（C21 :91）
 	SweepInterval      = 15 * time.Second   // sweeper 周期（plan 裁定）
-	IDPrefix           = "sess_"            // 会话 id 前缀（R-ID-FORM，与 dev_/key_ 同构）
+	// ConnectingSweepTimeout 为 Sweep 第四桶阈值（connecting 滞留判死 → failed，
+	// U-C-01 T2/C-6）。60s 裁决依据：NFR-2.7 打洞预算 ≤12s 的 5 倍安全边，慢链路
+	// 不误杀；relay_verifying 为独立态不承担 connecting 超时；60s = SweepInterval
+	// 15s × 4，滞留至多多留一个清扫粒度档。
+	ConnectingSweepTimeout = 60 * time.Second
+	IDPrefix               = "sess_" // 会话 id 前缀（R-ID-FORM，与 dev_/key_ 同构）
 )
 
 // edges 为 21 条状态→状态边邻接表（闭集）。23 条转移 = 本表 21 条 + 2 条入口边
