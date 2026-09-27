@@ -17,6 +17,56 @@ pub mod strict_direct;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // U-R-03 T0（C-1）：通知/对话框两插件接线（JS 面经 capabilities/default.json 五权限授权）
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        // U-R-03 T0（C-1）：托盘常驻（FR-5.2 前置：关窗=隐藏驻留，托盘菜单显/隐/退出）。
+        // setup 内建托盘（TrayIconBuilder feature="tray-icon"）；图标复用现有默认窗口
+        // 图标（tauri.conf.json bundle.icon 的 icon.ico 编译期内嵌，R-2 不引新资源）。
+        .setup(|app| {
+            use tauri::{
+                menu::{Menu, MenuItem},
+                tray::TrayIconBuilder,
+                Manager,
+            };
+            let show = MenuItem::with_id(app, "show", "显示", true, None::<&str>)?;
+            let hide = MenuItem::with_id(app, "hide", "隐藏", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
+            TrayIconBuilder::with_id("aerofold-tray")
+                .icon(app.default_window_icon().expect("default icon embedded").clone())
+                .tooltip("AeroFold")
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    // 显示：show+set_focus+unminimize 三连（最小化态回前台必须三步齐）
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "hide" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.hide();
+                        }
+                    }
+                    // 退出走 app.exit（直接 std::process::exit 会跳过清理钩子）
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
+        // 关窗=隐藏驻留（FR-5.2 常驻面）：prevent_close 拦截销毁 + hide——退出唯一
+        // 通道 = 托盘菜单「退出」，窗口 X 不再终结进程（常驻接收密钥轮换随行）
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
         // 四命令全列（C-3/T8 步骤 3b）+ U-C-03 T2 五命令（C-4：发送三薄壳+身份/基址两只读）
         // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）+ U-C-04 T1 两命令（C-1 设置面）

@@ -14,7 +14,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# U-R-03 T0（C-1）：tray-icon feature 为托盘面（TrayIconBuilder 在 tauri::tray，feature-gated）
+tauri = { version = "2", features = ["tray-icon"] }
+# U-R-03 T0（C-1）：通知/对话框两插件；cargo 解析实测回填——notification 2.5.0 / dialog 2.8.0
+# （npm JS 面 @tauri-apps/plugin-{notification,dialog} 同版 2.5.0/2.8.0，对齐 tauri 2.12 同链）；
+# default-features 保持默认（无 aws-lc 面，T0 tree 闸核验）
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
 # C-9 钉版（plan §4）：serde_json/base64/futures 钉精确小版本，其余语义化钉版；
 # rustls 必须恰激活 ring provider（2026-09-24 learnings §3：default 会拉 aws-lc-rs，Windows 构建炸点）；
 # reqwest default-features=false 防 default-tls 拉回 native-tls/aws-lc 路径

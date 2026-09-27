@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口默认能力（骨架期零特权）",
+  "description": "主窗口默认能力（U-R-03 T0 五权限单源：通知默认面/对话框 open/通知点击聚焦三连窗口面——GC-C 恰所需，禁多余条目）",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "notification:default",
+    "dialog:allow-open",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize"
+  ]
 }
