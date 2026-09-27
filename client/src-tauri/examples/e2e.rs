@@ -7,7 +7,7 @@
 //! - `selfloop --mode relay|strict --size-mib N --out DIR`：同机双设备经真服务器
 //!   自环（boot 双身份 → temp key → pair → accept → 双 relay-offer → 建连 → 全环）。
 //!   strict 档两侧均走生产面 `decide_connect_with_sock`（candidates 互推经 REST）。
-//! - `sender --files PATH... --key KEY [--mode relay|strict]`：跨机 host 腿
+//! - `sender PATH... --key KEY [--mode relay|strict]`：跨机 host 腿
 //!   （key 带外所得；打印全值 session_id 供人工配对）。
 //! - `receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID]`：
 //!   跨机 guest 腿（temp key plaintext 一次性 stderr 出示；session_id 无 REST 发现
@@ -81,7 +81,7 @@ const LOOP_BUF: usize = 1024 * 1024;
 const USAGE: &str = "用法:
   e2e loop --out DIR [--size-mib N]
   e2e selfloop --out DIR [--mode relay|strict] [--size-mib N] [--server URL]
-  e2e sender --files PATH... --key KEY [--mode relay|strict] [--server URL]
+  e2e sender PATH... --key KEY [--mode relay|strict] [--server URL]
   e2e receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID] [--server URL]";
 
 // ---- 终报（C-1 schema 逐字段；字段序 = JSON 序） ----
@@ -438,10 +438,11 @@ fn new_uuid() -> String {
 }
 
 /// 自环/跨机一次性身份目录（live_smoke loopback_dir 同 idiom：temp + nanos 唯一）。
-fn temp_id_dir(tag: &str) -> PathBuf {
+/// Err = "Io"：目录建不出按错误码 fail 终报（Result 传播，禁 expect panic 无终报退出）。
+fn temp_id_dir(tag: &str) -> Result<PathBuf, StageErr> {
     let d = std::env::temp_dir().join(format!("aerofold-e2e-id-{tag}-{}", unix_nanos()));
-    std::fs::create_dir_all(&d).expect("create identity dir");
-    d
+    std::fs::create_dir_all(&d).map_err(|_| (false, "Io".to_string()))?;
+    Ok(d)
 }
 
 /// 镜像缓存根（send_engine cache_root_from 同序：env 非空 > temp 兜底；
@@ -496,7 +497,7 @@ async fn boot_device(
     client: &reqwest::Client,
     server: &str,
 ) -> Result<Device, StageErr> {
-    let dir = temp_id_dir(tag);
+    let dir = temp_id_dir(tag)?;
     let info = register_device_core(client, &dir, server)
         .await
         .map_err(|e| (net_shape(&format!("{} {}", e.code, e.message)), e.code))?;
@@ -791,7 +792,7 @@ async fn cmd_loop(cli: Cli) -> Report {
     let src = std::env::temp_dir().join(format!("aerofold-e2e-loop-src-{}.bin", unix_nanos()));
     step!(
         run,
-        gen_test_file(&src, cli.size_mib).map_err(|e| (false, e.to_string()))
+        gen_test_file(&src, cli.size_mib).map_err(|_| (false, "Io".to_string()))
     );
     let session_id = new_uuid();
     let manifest = step!(run, manifest_of(std::slice::from_ref(&src)));
@@ -895,7 +896,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     let src = std::env::temp_dir().join(format!("aerofold-e2e-selfloop-{}.bin", unix_nanos()));
     step!(
         run,
-        gen_test_file(&src, cli.size_mib).map_err(|e| (false, e.to_string()))
+        gen_test_file(&src, cli.size_mib).map_err(|_| (false, "Io".to_string()))
     );
     let manifest = step!(run, manifest_of(std::slice::from_ref(&src)));
     let want_files = manifest.len();
@@ -913,6 +914,10 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     // ⑥ 建连 + 全环
     let host_offer = step!(run, fetch_offer(&rest, &host.token, &session_id).await);
     let guest_offer = step!(run, fetch_offer(&rest, &guest.token, &session_id).await);
+    // relay_urls 空 = 服务端未给出任何中继面：fail 终报而非裸索引 panic（无终报退出）
+    if host_offer.relay_urls.is_empty() || guest_offer.relay_urls.is_empty() {
+        return run.fail(false, "VALIDATION_FAILED".to_string());
+    }
     eprintln!(
         "[e2e] offers sid={} host_urls={} guest_urls={}",
         trunc8(&host_offer.sid),
@@ -1137,8 +1142,14 @@ async fn cmd_sender(cli: Cli) -> Report {
         }
     }
     let host_offer = step!(run, fetch_offer(&rest, &host.token, &session_id).await);
+    // relay_urls 空 = 服务端未给出任何中继面：fail 终报而非裸索引 panic（无终报退出）
+    if host_offer.relay_urls.is_empty() {
+        return run.fail(false, "VALIDATION_FAILED".to_string());
+    }
     let (cache, prior) = step!(run, open_cache(&session_id));
-    let t0 = Instant::now();
+    // 计时窗 = run_send 起 → 终报止（与 loop/selfloop 同口径）：connect_relay 重试窗
+    // 与 strict 确立窗不计入，t0 落在 connect_relay/strict_leg 返回 QuicConn 之后
+    let t0;
     let send_res = if strict {
         let feed = tokio::spawn(feed_peer_candidates(
             RestClient::new(client.clone(), &server),
@@ -1165,6 +1176,7 @@ async fn cmd_sender(cli: Cli) -> Report {
         };
         let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         drop(feed);
+        t0 = Instant::now();
         run_send(
             q,
             &session_id,
@@ -1185,6 +1197,7 @@ async fn cmd_sender(cli: Cli) -> Report {
             )
             .await
         );
+        t0 = Instant::now();
         run_send(
             conn,
             &session_id,
@@ -1309,10 +1322,15 @@ async fn cmd_receiver(cli: Cli) -> Report {
     }
 
     let guest_offer = step!(run, fetch_offer(&rest, &guest.token, &session_id).await);
+    // relay_urls 空 = 服务端未给出任何中继面：fail 终报而非裸索引 panic（无终报退出）
+    if guest_offer.relay_urls.is_empty() {
+        return run.fail(false, "VALIDATION_FAILED".to_string());
+    }
     std::fs::create_dir_all(&out).ok();
 
-    // 建连（guest=responder 先 attach；重试吸收 sender 起跑时序）→ run_recv（计时窗）
-    let t0 = Instant::now();
+    // 建连（guest=responder 先 attach；重试吸收 sender 起跑时序）。计时窗 = run_recv
+    // 起 → 终报止（与 loop/selfloop 同口径）：connect_relay 重试窗/strict 确立窗不计入
+    let t0;
     let recv_res = if strict {
         let feed = tokio::spawn(feed_peer_candidates(
             RestClient::new(client.clone(), &server),
@@ -1339,6 +1357,7 @@ async fn cmd_receiver(cli: Cli) -> Report {
         };
         let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         drop(feed);
+        t0 = Instant::now();
         run_recv(
             q,
             out,
@@ -1357,6 +1376,7 @@ async fn cmd_receiver(cli: Cli) -> Report {
             )
             .await
         );
+        t0 = Instant::now();
         run_recv(
             conn,
             out,

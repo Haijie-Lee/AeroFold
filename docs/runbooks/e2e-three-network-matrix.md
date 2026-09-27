@@ -12,7 +12,7 @@
 ```
 e2e loop     --out DIR [--size-mib N]
 e2e selfloop --out DIR [--mode relay|strict] [--size-mib N] [--server URL]
-e2e <文件路径...> --key KEY [--mode relay|strict] [--server URL]          # sender（文件=位置参数）
+e2e sender <PATH...> --key KEY [--mode relay|strict] [--server URL]       # sender（文件=位置参数）
 e2e receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID] [--server URL]
 ```
 
@@ -23,7 +23,7 @@ e2e receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID]
 
 **三条实现级陷阱（读再跑）**：
 
-1. **sender 的文件是位置参数，没有 `--files` 旗标**。解析器（e2e.rs `parse_args`）无 `--files` 分支，照抄文件头 USAGE 的 `--files` 字面量会把字符串 `"--files"` 当文件名，启动后立即以 `errors:["Io"]` 失败。正确形态：`e2e a.bin b.bin --key KEY`。
+1. **sender 的文件是位置参数，没有 `--files` 旗标**。解析器（e2e.rs `parse_args`）无 `--files` 分支，把 `--files` 字面量当旗标传入会把它当文件名，启动后立即以 `errors:["Io"]` 失败。正确形态：`e2e sender a.bin b.bin --key KEY`。
 2. **sender 不接受 `--size-mib`**。5GB 级投递直接给真实文件路径（见 §4 #2）。
 3. **`--session-id` 旗标当前无可用场景**（见 §3.3 结构限制）：e2e 件每次进程启动注册全新设备身份，而会话仅当事双方可见——传旧 session_id 只会落入 404 轮询直至 `CROSS_HANDSHAKE_TIMEOUT`。交接一律走 §3.2 的 stdin 粘贴形态。
 
@@ -91,14 +91,14 @@ git -C <仓库根> rev-parse --short HEAD     # 两侧输出必须一致（≥ 5
 
 | 端 | 角色/网络 | 命令（小文件主证形态） | 预期 result |
 |---|---|---|---|
-| Win | sender / 企业宽带 | `"$E2E" F:/aero-e2e/32mib.bin --key XXXX-XXXX` | 预期 `blocked-env`（KI-018b）；`ok` = 过滤演化/换网生效，即 #1 主证 |
+| Win | sender / 企业宽带 | `"$E2E" sender F:/aero-e2e/32mib.bin --key XXXX-XXXX` | 预期 `blocked-env`（KI-018b）；`ok` = 过滤演化/换网生效，即 #1 主证 |
 | macmini | receiver / 家宽 | `"$E2E" receiver --out ~/aerofold-e2e-out` | `ok`（对端 blocked-env 时本端停在等 pair，600s 超时 `CROSS_HANDSHAKE_TIMEOUT`） |
 
 ### 档 B 表（蜂窝热点 Win ↔ 家宽 macmini）
 
 | 端 | 角色/网络 | 命令 | 预期 result |
 |---|---|---|---|
-| Win | sender / 手机热点 | `"$E2E" F:/aero-e2e/32mib.bin --key XXXX-XXXX` | 待采样；`ok` + 对端 `ok` = 真跨 ISP 主证 |
+| Win | sender / 手机热点 | `"$E2E" sender F:/aero-e2e/32mib.bin --key XXXX-XXXX` | 待采样；`ok` + 对端 `ok` = 真跨 ISP 主证 |
 | macmini | receiver / 家宽 | `"$E2E" receiver --out ~/aerofold-e2e-out` | `ok` |
 
 ### 档 C 表（macmini 自环，同网对照）
@@ -117,7 +117,7 @@ mkdir -p F:/aero-e2e && head -c 33554432 /dev/urandom > F:/aero-e2e/32mib.bin   
 ## 3. 跨机操作时序（档 A/B 通用）
 
 > 时序契约：receiver 先起 → stderr 一次性出示 temp key → **人工带外**传 key（口头/IM 均可）→ sender 起（`--key` 收 key，打印全值 session_id）→ 抄回 receiver（stdin 粘贴）→ 两侧各出一份终报。
-> key 时效：receiver 启动即建 key，默认 ttl 10 分钟（`--key-ttl-min` 最大 60）——带外交接与 sender 启动须在窗口内完成，超时后 pair 报 403 `KEY_INVALID`。
+> key 时效：receiver 启动即建 key，默认 ttl 10 分钟（`--key-ttl-min` 最大 60）——带外交接与 sender 启动须在窗口内完成，超时后 pair 报 403 `KEY_EXPIRED`。
 > receiver 的 stdin 必须是交互终端（ssh 直连终端/本机终端均可；重定向 stdin 会在读 session_id 处 EOF → `VALIDATION_FAILED`）。
 
 ### 3.1 标准时序（stdin 粘贴形态——当前唯一走得通的交接面）
@@ -145,7 +145,7 @@ mkdir -p F:/aero-e2e && head -c 33554432 /dev/urandom > F:/aero-e2e/32mib.bin   
 **步 3｜sender 侧起进程**（Win，企业宽带；文件 1–9 个，位置参数）：
 
 ```bash
-"$E2E" F:/aero-e2e/32mib.bin --key XXXX-XXXX
+"$E2E" sender F:/aero-e2e/32mib.bin --key XXXX-XXXX
 ```
 
 预期 stderr 逐行：
@@ -203,10 +203,10 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
 **信令面（当前 e2e 件的结构限制——同会话重入不可达）**，三条实现证据：
 
 1. e2e 件每次进程启动都注册**全新设备身份**（`temp_id_dir` = temp 目录 + 纳秒时间戳，e2e.rs）；
-2. temp key **一次性**：accept 即消耗；已用 key 再走 pair/prepare → 403 `KEY_INVALID`（server/internal/httpapi/pair.go:394-400）；
+2. temp key **一次性**：accept 即消耗；已用 key 再走 pair/prepare → 409 `KEY_ALREADY_USED`（server/internal/httpapi/pair.go:388-405）；
 3. 会话仅当事双方可见，非当事方 `GET /sessions/{id}` → 404（server/internal/httpapi/sessions.go:181-192）。
 
-因此「同 session_id 重跑」在当前 e2e 件上的实际行为：receiver 重跑（新身份）轮询旧会话 404 至 600s 超时 → `CROSS_HANDSHAKE_TIMEOUT`；sender 重跑（同 key）→ pair/prepare 403 `KEY_INVALID`。若未来 e2e 件补身份持久化/会话重入通道，此处应升级为「`--session-id` 同值重跑 = 位图续传」的真续传手册（本节即占位）。
+因此「同 session_id 重跑」在当前 e2e 件上的实际行为：receiver 重跑（新身份）轮询旧会话 404 至 600s 超时 → `CROSS_HANDSHAKE_TIMEOUT`；sender 重跑（同 key）→ pair/prepare 409 `KEY_ALREADY_USED`。若未来 e2e 件补身份持久化/会话重入通道，此处应升级为「`--session-id` 同值重跑 = 位图续传」的真续传手册（本节即占位）。
 
 **中断操作命令**（平台逐字）：
 
@@ -226,7 +226,7 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
 # ① receiver 侧重起（出新 key）
 "$E2E" receiver --out ~/aerofold-e2e-out
 # ② sender 侧同文件重跑，--key 换成 ① 新出的 key
-"$E2E" F:/aero-e2e/32mib.bin --key <新KEY>
+"$E2E" sender F:/aero-e2e/32mib.bin --key <新KEY>
 # ③ 新 SESSION_ID 粘回 ① 的 stdin，等两侧终报（同 §3.1 步 4-5）
 ```
 
@@ -299,7 +299,7 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
 | `PRESENCE_OFFLINE` | blocked-env | 注册成但 presence 30s 不在线（WS 面被滤） | §5.2 登记，换网 |
 | `INTERNAL_ERROR`（伴 blocked-env） | register 阶段 | 连接层即断的过滤形态（采样#5 同形） | §5.2 |
 | `VALIDATION_FAILED` | 启动即出，duration 0 | 参数缺失/非法：`--out` 缺、`--mode` 非 relay/strict、`--key` 空、文件数 0 或 >9、stdin 空粘贴 | 对照 §0 修正命令 |
-| `KEY_INVALID` / `KEY_EXPIRED` | sender pair 阶段（403） | key 已用/过期/吊销/无效 | key 一次性：receiver 重起出新 key 重走交接 |
+| `KEY_INVALID` / `KEY_EXPIRED` | sender pair 阶段（403） | key 过期/吊销/无效 | key 一次性：receiver 重起出新 key 重走交接 |
 | `RECEIVER_OFFLINE` | sender pair/prepare | key 属主设备（receiver 进程）不在线 | 先起 receiver 并保持存活；key 必须来自同一个 receiver 进程 |
 | `CROSS_HANDSHAKE_TIMEOUT` | sender 等 accept（120s）/ receiver 等 pair（600s） | 交接链没走完（key 没传到 / SESSION_ID 没粘 / 对端被滤） | 核对 §3.1 步序；重走交接 |
 | `KEY_ALREADY_USED` | receiver accept（409） | key 已被消耗 | 重走交接 |
@@ -308,6 +308,7 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
 | `RATE_LIMITED` | 429 | 服务端限流 | 稍候重试 |
 | `DEVICE_AUTH_FAILED` | 401 | token 失效 | 重跑（身份一次性） |
 | `HTTP_<status>` | REST 无错误信封兜底 | 非预期服务端应答 | 留痕上报 |
+| `Transport` | REST 传输层（reqwest 发送/读体失败） | 请求未拿到服务端应答（连接/TLS/DNS 层断） | 伴 blocked-env 形状（网络层失败家族）按 §5.2 换网照登；其余留痕上报 |
 | `Io` / `CacheIo` | sender 引擎面 | 源文件不可读 / 镜像缓存 IO（**注意：`--files` 字面量误用也现此形**） | 核对文件路径与 §0 陷阱 1 |
 | `CacheLowSpace` | sender 准备期 | 缓存盘空间不足（需求=清单字节−已镜像字节） | 清 `%TEMP%`/`$TMPDIR` 下 `aerofold-e2e-mirror-cache`，或设 env `AEROFOLD_IDENTITY_DIR` 挪到大盘 |
 | `SourceLost` | sender 重传面 | 源文件变动/丢失（size+mtime 快照比对） | 恢复源文件原样后重跑 |
