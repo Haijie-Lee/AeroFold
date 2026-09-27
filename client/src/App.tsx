@@ -288,11 +288,20 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files_verified: 0,
           done: false,
           bytes_total: 0, // 引擎无源期占 0：UI 侧 0=隐藏字节面（store.ts Fix-4 注记）
+          files: {}, // 单文件粒度面（T4/C-6）随会话起清——防跨会话串扰（SendBridge ackedChunks 同纪律）
         },
         lastReason: null,
       });
       break;
-    case "file-progress":
+    case "file-progress": {
+      // files 面写入（C-6/F14 三改动点①）：file_id 键覆写该文件计数；已 verified 文件
+      // 态保留（乱序防御——verified 后不应再有 progress 推进，防御引擎重复帧覆写翻 false）
+      const files = { ...(st.recvProgress?.files ?? {}) };
+      files[p.file_id] = {
+        acked_in_file: p.acked_in_file,
+        total_in_file: p.total_in_file,
+        verified: files[p.file_id]?.verified ?? false,
+      };
       st.set({
         recvProgress: {
           file_id: p.file_id,
@@ -301,23 +310,34 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files_verified: st.recvProgress?.files_verified ?? 0,
           done: false,
           bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
+          files,
         },
       });
       break;
-    case "file-verified":
+    }
+    case "file-verified": {
+      // files 面置 verified（三改动点②）：缺位兜底（乱序/首帧即 verified）零分片占位
+      const files = { ...(st.recvProgress?.files ?? {}) };
+      files[p.file_id] = {
+        acked_in_file: files[p.file_id]?.acked_in_file ?? 0,
+        total_in_file: files[p.file_id]?.total_in_file ?? 0,
+        verified: true,
+      };
       st.set({
         recvProgress: {
-          // 缺位兜底（乱序/首帧即 verified）：零基分片位 + 累计 +1
           file_id: p.file_id,
-          acked_in_file: st.recvProgress?.acked_in_file ?? 0,
-          total_in_file: st.recvProgress?.total_in_file ?? 0,
+          acked_in_file: files[p.file_id].acked_in_file,
+          total_in_file: files[p.file_id].total_in_file,
           files_verified: (st.recvProgress?.files_verified ?? 0) + 1,
           done: false,
           bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
+          files,
         },
       });
       break;
+    }
     case "session-done":
+      // 终态（三改动点③）：done 置位 + 终值校正；files 面保留（完成卡每文件行仍可读）
       st.set({
         state: "completed",
         recvProgress: {
@@ -328,6 +348,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           done: true,
           // 接收总字节落档（终审 Fix-4）：SessionCard completed 字节面唯一 recv 源
           bytes_total: p.bytes_total,
+          files: st.recvProgress?.files ?? {},
         },
       });
       break;

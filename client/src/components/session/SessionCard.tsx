@@ -282,18 +282,29 @@ export default function SessionCard() {
   );
 }
 
-/* 接收卡正文（U-R-02 T3 最小分支）：数据源 = recvProgress（recv-event 引擎事件，
-   App.tsx RecvBridge 写入）。分片计数为引擎权威口径，字节/速率面在 C-2 载荷无源，
-   禁折算伪造（G 纪律）——只呈现 file/分片/已校验文件三要素。 */
+/* 接收卡正文（U-R-02 T3 最小分支 + U-R-03 T4/C-6 扩展）：数据源 = recvProgress
+   （recv-event 引擎事件，App.tsx RecvBridge 写入）。分片计数为引擎权威口径，字节/
+   速率面在 C-2 载荷无源，禁折算伪造（G 纪律）——呈现总进度（Σ files 分片占比）+
+   每文件行（file_id/分片计数/校验态，F14 Record 面）；载荷无文件名/字节面（G4），
+   行标签用序号。 */
 function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: string }) {
-  const recvPct = recv.total_in_file > 0 ? (recv.acked_in_file / recv.total_in_file) * 100 : 0;
+  // 总进度聚合（C-6）：Σ files 分片计数（总进度条唯一数据源；单文件位 file_id/
+  // acked_in_file 顶层字段只反映「当前传输文件」，不再作总进度面）
+  const entries = Object.entries(recv.files)
+    .map(([id, f]) => ({ id: Number(id), ...f }))
+    .sort((a, b) => a.id - b.id);
+  let ackedSum = 0;
+  let totalSum = 0;
+  for (const f of entries) {
+    ackedSum += f.acked_in_file;
+    totalSum += f.total_in_file;
+  }
+  const recvPct = totalSum > 0 ? (ackedSum / totalSum) * 100 : 0;
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}>
         <span>
-          文件 <b className="af-num">{recv.file_id + 1}</b>：
-          <b className="af-num">{recv.acked_in_file}</b> /{" "}
-          <b className="af-num">{recv.total_in_file}</b> 分片
+          总进度：<b className="af-num">{ackedSum}</b> / <b className="af-num">{totalSum}</b> 分片
         </span>
         <span className="af-num">
           已校验 <b className="af-num">{recv.files_verified}</b> 个文件
@@ -309,6 +320,34 @@ function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: st
           }}
         />
       </div>
+      {entries.length > 0 && (
+        <div style={{ marginTop: "10px", fontSize: "var(--fs-12)" }}>
+          {entries.map((f) => (
+            <div
+              key={f.id}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: "12px",
+                lineHeight: 1.8,
+              }}
+            >
+              <span>
+                文件 <b className="af-num">{f.id + 1}</b>：
+                <b className="af-num">{f.acked_in_file}</b> /{" "}
+                <b className="af-num">{f.total_in_file}</b> 分片
+              </span>
+              <span
+                style={{
+                  color: f.verified ? "var(--color-state-success)" : "var(--color-text-secondary)",
+                }}
+              >
+                {f.verified ? "✓ 已校验" : "接收中"}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       <div style={{ marginTop: "10px" }}>
         <span className="af-badge af-badge-solid">{pathText}</span>
       </div>

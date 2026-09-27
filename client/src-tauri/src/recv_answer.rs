@@ -28,7 +28,7 @@ use aerofold_transport_quic::controller::PUNCH_WINDOW;
 use aerofold_transport_quic::punch::{demux_tag, Role};
 use aerofold_transport_relay::{connect_with_params, Params, RelayConn};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 
@@ -455,29 +455,42 @@ pub async fn answer_start(
     Ok(())
 }
 
-/// recv_root 派生（C-2 三分支，send_engine default_cache_root 同判例）：与身份目录
-/// 同源三分支形态——`AEROFOLD_RECV_DIR` env 非空优先（单测/U-R-04 live 注入通道，
-/// env 值即接收根目录本身——变量名 RECV_DIR 语义），否则 `{app_data_dir}/recv`；
-/// app_data_dir 解析失败（沙盒/配置异常）降级 temp 目录：助手返回 PathBuf 不上抛，
-/// 禁 panic 拖垮命令壳。
+/// recv_root 派生（C-5/T4 优先级链，**钉序：env AEROFOLD_RECV_DIR > settings.recv_dir >
+/// 默认 `%USERPROFILE%\Downloads\AeroFold`**）：env 仍最高 = 单测/U-R-04 live 注入通道；
+/// settings.recv_dir 为用户 dialog 持久化选择（set_recv_dir 落档）；默认仅双前缺省兜底
+/// （FR-5.3）。settings 读失败 = Default（settings.rs 容错语义）→ None → 默认面，
+/// 零 panic 零上抛。
 pub fn default_recv_root(app: &AppHandle) -> PathBuf {
     recv_root_from(
         std::env::var("AEROFOLD_RECV_DIR").ok(),
-        app.path().app_data_dir().ok(),
+        crate::settings::load(app).recv_dir,
     )
 }
 
-/// env/输入分离纯函数（send_engine cache_root_from 同判例：std::env 全进程态，
-/// 并行测试下 set_var 互踩——只测纯函数，薄壳不测）。
-fn recv_root_from(env_value: Option<String>, app_data_dir: Option<PathBuf>) -> PathBuf {
+/// 默认接收根（FR-5.3 逐字）：`%USERPROFILE%\Downloads\AeroFold`；USERPROFILE 缺失
+/// （非 windows 测试环境等）降级 temp——返回 PathBuf 不上抛，禁 panic 拖垮命令壳。
+fn os_default_recv_root() -> PathBuf {
+    match std::env::var("USERPROFILE") {
+        Ok(home) if !home.is_empty() => PathBuf::from(home).join("Downloads").join("AeroFold"),
+        _ => std::env::temp_dir().join("aerofold-recv"),
+    }
+}
+
+/// 优先级链纯函数（std::env 是全进程态，并行测试下 set_var 互踩——只测纯函数，
+/// 薄壳不测，send_engine cache_root_from 同判例）：env 非空 > settings 非空 > OS 默认；
+/// 空串 = 未设值同型回落（历史脏档防御），双缺省落 FR-5.3 默认目录。
+fn recv_root_from(env_value: Option<String>, settings_dir: Option<String>) -> PathBuf {
     if let Some(dir) = env_value {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }
     }
-    app_data_dir
-        .unwrap_or_else(|| std::env::temp_dir().join("aerofold-recv-base"))
-        .join("recv")
+    if let Some(dir) = settings_dir {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    os_default_recv_root()
 }
 
 #[cfg(test)]
@@ -613,33 +626,55 @@ mod tests {
         }
     }
 
-    /// C-2 recv_root 派生三分支：env 非空 = 接收根目录本身（AEROFOLD_RECV_DIR 注入
-    /// 通道）/ env 空串与缺失同型回落 app_data_dir/recv / 解析失败 temp 兜底
-    /// （禁 panic 语义）。default_recv_root 壳不入单测（需 AppHandle，薄壳不测）。
+    /// C-5/T4 recv_root 优先级链（**钉序：env > settings > 默认**）：env 非空压过
+    /// settings 与默认（注入通道语义不变）；env 空串/缺失回落 settings 非空档；
+    /// 双缺省落 FR-5.3 默认目录（USERPROFILE 在档时 Downloads\AeroFold，否则 temp
+    /// 降级——os_default_recv_root 随进程 env 分派，两侧都断言）。default_recv_root
+    /// 壳不入单测（需 AppHandle，薄壳不测）。
     #[test]
-    fn recv_root_derivation_branches() {
+    fn recv_root_priority_chain() {
+        // env 非空 > settings（注入通道最高，钉序第 1）
         assert_eq!(
             recv_root_from(
                 Some("C:\\af-recv".to_string()),
-                Some(PathBuf::from("/elsewhere"))
+                Some("D:\\user-pick".to_string())
             ),
             PathBuf::from("C:\\af-recv"),
-            "env 非空必压过 app_data_dir（env 即接收根本身，RECV_DIR 语义）"
+            "env 非空必压过 settings.recv_dir（钉序 env 第 1）"
+        );
+        // env 空串 = 未注入同型 → settings 档生效（钉序第 2）
+        assert_eq!(
+            recv_root_from(Some(String::new()), Some("D:\\user-pick".to_string())),
+            PathBuf::from("D:\\user-pick"),
+            "env 空串回落 settings.recv_dir"
         );
         assert_eq!(
-            recv_root_from(Some(String::new()), Some(PathBuf::from("/data"))),
-            PathBuf::from("/data").join("recv"),
-            "env 空串 = 未注入同型"
+            recv_root_from(None, Some("D:\\user-pick".to_string())),
+            PathBuf::from("D:\\user-pick")
         );
+        // settings 空串 = 脏档防御 → 默认（钉序第 3）
         assert_eq!(
-            recv_root_from(None, Some(PathBuf::from("/data"))),
-            PathBuf::from("/data").join("recv")
+            recv_root_from(None, Some(String::new())),
+            os_default_recv_root(),
+            "settings 空串回落默认"
         );
-        assert_eq!(
-            recv_root_from(None, None),
-            std::env::temp_dir().join("aerofold-recv-base").join("recv"),
-            "app_data_dir 解析失败 → temp 兜底"
-        );
+        // 双缺省 = FR-5.3 默认目录：USERPROFILE 在档 → Downloads\AeroFold；缺失 → temp 降级
+        let fallback = recv_root_from(None, None);
+        let has_profile = std::env::var("USERPROFILE")
+            .map(|h| !h.is_empty())
+            .unwrap_or(false);
+        if has_profile {
+            assert_eq!(
+                fallback,
+                PathBuf::from(std::env::var("USERPROFILE").unwrap())
+                    .join("Downloads")
+                    .join("AeroFold"),
+                "双缺省 = %USERPROFILE%\\Downloads\\AeroFold（FR-5.3）"
+            );
+        } else {
+            assert_eq!(fallback, std::env::temp_dir().join("aerofold-recv"));
+        }
+        assert_eq!(fallback, os_default_recv_root(), "默认面单源");
     }
 
     /// 取消+状态组装层（C-2/F9）：running → cancel 信号送达 → done；幂等取消 false；

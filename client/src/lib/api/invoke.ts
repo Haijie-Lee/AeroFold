@@ -175,11 +175,16 @@ export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<Unl
   return listen<SendEventPayload>("send-event", (e) => handler(e.payload));
 }
 
-/* ---- U-C-04 T1（C-1）：设置读写面（严格直连开关持久化单一源） ---- */
+/* ---- U-C-04 T1（C-1）设置读写面 + U-R-03 T4（C-5/F5）接收目录/TTL 扩容 ---- */
 
-/** Settings（C-1 逐字：Rust serde snake_case 镜像，禁本地改名）。 */
+/** Settings（C-1 逐字：Rust serde snake_case 镜像，禁本地改名）。U-R-03 T4 增两
+    Option 字段（Rust Option → TS null；#[serde(default)] 存档缺字段亦读出 null）。
+    写面裁定（F5）：set_settings 只管 strict_direct，Rust 侧 load-modify-save 保档；
+    recv_dir/key_ttl_minutes 走独立命令（getRecvDir/setRecvDir/setKeyTtl）。 */
 export interface Settings {
   strict_direct: boolean;
+  recv_dir: string | null;
+  key_ttl_minutes: number | null;
 }
 
 /** 读设置（恒成功：壳内缺失/损坏静默回退 Default，容错语义见 Rust settings.rs）。 */
@@ -187,9 +192,29 @@ export function getSettings(): Promise<Settings> {
   return invoke<Settings>("get_settings");
 }
 
-/** 写设置（全量覆写 settings.json，tmp+rename 原子）；写失败 reject（禁假成功）。 */
+/** 写严格直连开关（Rust 侧 load-modify-save——只覆写 strict_direct，其余字段保档）；
+    写失败 reject（禁假成功）。 */
 export function setSettings(strictDirect: boolean): Promise<Settings> {
   return invoke<Settings>("set_settings", { strictDirect });
+}
+
+/** 生效接收目录（T4/C-5）：优先级链 env AEROFOLD_RECV_DIR > settings.recv_dir >
+    默认 %USERPROFILE%\Downloads\AeroFold（Rust 侧单源解析）；惰性 create_dir_all
+    （幂等），返回绝对路径字符串。 */
+export function getRecvDir(): Promise<string> {
+  return invoke<string>("get_recv_dir");
+}
+
+/** 接收目录持久化（T4/C-5）：dialog open({directory:true}) 所选路径；Rust 侧校验
+    存在且目录（RECV_DIR_MISSING/RECV_DIR_NOT_DIR reject 面）。 */
+export function setRecvDir(path: string): Promise<Settings> {
+  return invoke<Settings>("set_recv_dir", { path });
+}
+
+/** 临时密钥 TTL 分钟档持久化（T4/C-5）：[1,60] 分钟域（server create 校验面
+    60–3600s 换算；Rust 侧防御钳制，UI 下拉只出合法档）。 */
+export function setKeyTtl(minutes: number): Promise<Settings> {
+  return invoke<Settings>("set_key_ttl", { minutes });
 }
 
 /* ---- U-C-04 T2（C-4）：WS connect.candidates 帧 → Rust 候选缓冲转发 ---- */

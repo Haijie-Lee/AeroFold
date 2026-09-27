@@ -379,9 +379,9 @@ pub fn send_status(session_id: String) -> String {
 
 // ---- U-R-02 T1（C-2/C-4）：接收应答命令两薄壳 ----
 
-/// answer_start 薄壳（C-2/C-4 逐字段）：recv_root 用 C-2 default_recv_root（env
-/// AEROFOLD_RECV_DIR/app_data/recv 三分支）；组装逻辑全在 recv_answer（壳/核切分
-/// 同 send_start 判例，本壳零逻辑）。
+/// answer_start 薄壳（C-2/C-4 逐字段）：recv_root 用 C-2 default_recv_root（优先级
+/// 链 env AEROFOLD_RECV_DIR > settings.recv_dir > 默认，T4/C-5 钉序）；组装逻辑全在
+/// recv_answer（壳/核切分同 send_start 判例，本壳零逻辑）。
 #[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字，禁为 lint 凑结构体改签名
 #[tauri::command]
 pub async fn answer_start(
@@ -504,7 +504,9 @@ pub async fn presence_status() -> Result<crate::presence::PresenceInfo, CmdError
     })
 }
 
-// ---- U-C-04 T1（C-1）：设置读写两命令 ----
+// ---- U-C-04 T1（C-1）设置读写 + U-R-03 T4（C-5/F5）接收目录/TTL 扩容 ----
+// 写路径统一 load-modify-save（settings::update 单源）：每命令只覆写自己管的那一个
+// 字段，其余字段原样保档（彩排 F5 实害形态 = 全量覆写抹 recv_dir，已在核侧堵死）。
 
 /// get_settings 壳（C-1）：恒成功——settings 缺失/损坏静默回退 Default（容错语义
 /// 与 identity 显式报错分域，理由注记在 settings.rs 模块头，禁互串）。
@@ -513,16 +515,51 @@ pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
     crate::settings::load(&app)
 }
 
-/// set_settings 壳（C-1）：全量覆写 settings.json（tmp+rename 原子写在 settings.rs
-/// 收口）；写失败 internal 上抛——开关没存上必须让前端可感知，禁假成功。
+/// set_settings 壳（C-1 + T4/F5）：签名保持只收 strict_direct（最小面），落盘改
+/// load-modify-save——翻开关不再抹 recv_dir/key_ttl_minutes；写失败 internal 上抛。
 #[tauri::command]
 pub fn set_settings(
     app: tauri::AppHandle,
     strict_direct: bool,
 ) -> Result<crate::settings::Settings, CmdError> {
-    let s = crate::settings::Settings { strict_direct };
-    crate::settings::save(&app, &s).map_err(|e| CmdError::internal(e.to_string()))?;
-    Ok(s)
+    crate::settings::update(&app, |s| s.strict_direct = strict_direct)
+        .map_err(|e| CmdError::internal(e.to_string()))
+}
+
+/// get_recv_dir 壳（T4/C-5）：生效接收目录 = 优先级链解析（recv_answer
+/// default_recv_root 单源：env AEROFOLD_RECV_DIR > settings.recv_dir > 默认）+
+/// 惰性 create_dir_all（幂等，首次读取即建——「打开目录」与引擎落盘的前置面）；
+/// 创建失败不阻断路径返回（显示优先；消费侧 open_recv_dir validate/引擎落盘各自
+/// 显式报错，错误面在那里收口）。
+#[tauri::command]
+pub fn get_recv_dir(app: tauri::AppHandle) -> String {
+    let dir = crate::recv_answer::default_recv_root(&app);
+    let _ = std::fs::create_dir_all(&dir);
+    dir.to_string_lossy().into_owned()
+}
+
+/// set_recv_dir 壳（T4/C-5）：dialog 所选目录持久化；先校验存在且目录
+///（validate_recv_dir 单源——RECV_DIR_MISSING/NOT_DIR 可辨识码，dialog 只能选存在
+/// 目录，此处防御绕行面），再 load-modify-save 落档 recv_dir。
+#[tauri::command]
+pub fn set_recv_dir(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<crate::settings::Settings, CmdError> {
+    validate_recv_dir(Path::new(&path))?;
+    crate::settings::update(&app, |s| s.recv_dir = Some(path))
+        .map_err(|e| CmdError::internal(e.to_string()))
+}
+
+/// set_key_ttl 壳（T4/C-5）：TTL 分钟档持久化；钳 [1,60]（server create 校验面
+/// 60–3600s 的分钟域逐字换算，keys.go:70 同域——UI 下拉只出合法档，此处防御钳制）。
+#[tauri::command]
+pub fn set_key_ttl(
+    app: tauri::AppHandle,
+    minutes: u32,
+) -> Result<crate::settings::Settings, CmdError> {
+    crate::settings::update(&app, |s| s.key_ttl_minutes = Some(minutes.clamp(1, 60)))
+        .map_err(|e| CmdError::internal(e.to_string()))
 }
 
 // ---- U-R-03 T1（C-2）：密钥轮换三命令 ----
@@ -542,8 +579,11 @@ pub async fn key_rotate_now(app: tauri::AppHandle) -> Result<crate::keyring::Key
     let rotated = match &current {
         Some(k) => crate::keyring::rotate_key(&client, &base, &token, &k.key_id, true).await,
         None => {
-            crate::keyring::create_key(&client, &base, &token, crate::keyring::DEFAULT_TTL_TARGET)
-                .await
+            // T4 接线（F5）：自举 create 的 TTL 与后台循环同源 settings.key_ttl_minutes
+            let ttl = crate::keyring::ttl_target_from_settings(
+                crate::settings::load(&app).key_ttl_minutes,
+            );
+            crate::keyring::create_key(&client, &base, &token, ttl).await
         }
     }
     .map_err(to_cmd_error)?;
@@ -610,9 +650,9 @@ pub fn open_recv_dir_core(dir: &Path) -> Result<(), CmdError> {
     }
 }
 
-/// open_recv_dir 壳（C-4/F9）：目录源 = recv 根三分支解析（recv_answer
-/// default_recv_root）。**T4 前临时口径**：settings.recv_dir 字段随 C-5（T4）落地，
-/// 届时本壳换 settings 读取链（plan §5-T4 优先级 env > settings > 默认）。
+/// open_recv_dir 壳（C-4/F9 + T4/C-5 接线）：目录源 = recv 根优先级链（recv_answer
+/// default_recv_root：env AEROFOLD_RECV_DIR > settings.recv_dir > 默认——T4 起
+/// settings.recv_dir 已入链，原「T4 前临时口径」注记作废）。
 #[tauri::command]
 pub fn open_recv_dir(app: tauri::AppHandle) -> Result<(), CmdError> {
     let dir = crate::recv_answer::default_recv_root(&app);

@@ -213,10 +213,44 @@ export default function AwaitingConsentDialog() {
                 <b className="af-num">{fmtBytes(incomingRequest.total_bytes)}</b> · 来源 IP{" "}
                 <b className="af-num">{incomingRequest.ip || "未知"}</b>
               </div>
+              {/* FR-5.2 四要素核对（U-R-03 T4/C-6）：设备名/IP/总大小三要素已在上方两行；
+                  第四要素「文件清单含大小」原只有首文件名行（无大小、非全量）——补全为
+                  全量清单逐项 rel_path+大小（载荷 PairRequestPayload.files 面逐字，G4 无
+                  绝对路径面——rel_path 是对端申报的相对路径）。多文件滚动收纳防弹窗爆高。 */}
               {incomingRequest.files.length > 0 && (
-                <div style={{ color: "var(--color-text-secondary)" }}>
-                  首个文件：{incomingRequest.files[0].rel_path}
-                  {incomingRequest.files.length > 1 && ` 等共 ${incomingRequest.files.length} 项`}
+                <div
+                  style={{
+                    marginTop: "8px",
+                    maxHeight: "160px",
+                    overflowY: "auto",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: "6px",
+                    padding: "8px 12px",
+                    fontSize: "var(--fs-12)",
+                  }}
+                >
+                  {incomingRequest.files.map((f, i) => (
+                    <div
+                      key={`${i}-${f.rel_path}`}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        lineHeight: 1.8,
+                      }}
+                    >
+                      <span style={{ overflowWrap: "anywhere" }}>{f.rel_path}</span>
+                      <span
+                        className="af-num"
+                        style={{
+                          whiteSpace: "nowrap",
+                          color: "var(--color-text-secondary)",
+                        }}
+                      >
+                        {fmtBytes(f.size)}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               )}
               {offerError && (

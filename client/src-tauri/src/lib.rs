@@ -83,6 +83,7 @@ pub fn run() {
         // + U-C-04 T2 一命令（C-4：connect.candidates 帧转发 pending 表）
         // + U-R-02 T1 两命令（C-2/C-4：接收应答起跑/取消）+ T2 一命令（C-3/C-4：探针计数）
         // + U-R-03 T1 三命令（C-2：手动轮换/复制明文/暂停桥）+ T3 一命令（C-4/F9：打开接收目录）
+        // + U-R-03 T4 三命令（C-5/F5：生效接收目录/落档目录/落档 TTL 档）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -96,6 +97,9 @@ pub fn run() {
             commands::sign_ws_nonce,
             commands::get_settings,
             commands::set_settings,
+            commands::get_recv_dir,
+            commands::set_recv_dir,
+            commands::set_key_ttl,
             commands::punch_peer_candidates,
             commands::answer_start,
             commands::answer_cancel,

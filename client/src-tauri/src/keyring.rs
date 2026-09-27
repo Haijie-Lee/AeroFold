@@ -6,8 +6,8 @@
 //!    旧钥明文永不回显；故 key-rotated 事件可带明文，密钥卡复制**无需降级**。
 //! 2. **TTL 语义**：rotate body 恰 `{immediate:bool}`，**无 TTL 参数**；新钥 TTL
 //!    **继承旧行 ttl_seconds**（rotate.go:71 `newTTL = ttlSeconds`）——settings 的
-//!    key_ttl_minutes 只在 create 面生效（T4 接线），本模块 T1 以 DEFAULT_TTL_TARGET
-//!    作 decide 的 poll 上界与自举 create 的 ttl_seconds（T4 落地后换真实读取）。
+//!    key_ttl_minutes 只在 create 面生效（T4 已接线：[`ttl_target_from_settings`]
+//!    单源，后台循环与 key_rotate_now 自举 create 同消费；None=DEFAULT_TTL_TARGET）。
 //! 3. **明文回显**：仅 create/rotate 响应各一次（列表/old_key 无）；G4 明文只入
 //!    内存缓存 + 事件 payload，禁日志禁磁盘。
 //!
@@ -36,8 +36,8 @@ pub const TOKEN_BACKOFF: Duration = Duration::from_secs(60);
 pub const POLL_IDLE: Duration = Duration::from_secs(60);
 /// Wait 下限：防剩余恰在窗沿时忙转（1s 级 poll 密打服务端）。
 pub const POLL_MIN: Duration = Duration::from_secs(5);
-/// TTL 目标（T1 常量缺省 = server TempKeyTTLDefault 600s，codec.go:18；T4 换
-/// settings.key_ttl_minutes 真实读取）。
+/// TTL 目标（T1 常量缺省 = server TempKeyTTLDefault 600s，codec.go:18；T4 起
+/// settings.key_ttl_minutes 接线，本常量退为 None 档的缺省回退面）。
 pub const DEFAULT_TTL_TARGET: Duration = Duration::from_secs(600);
 /// 列表单页拉取量（server 上限 200，keys.go 钳制面；temp 钥无槽限但量级远小，
 /// 单页足够，不追 cursor 分页——报备）。
@@ -96,6 +96,15 @@ struct RotateKeyWire {
     prefix: String,
     plaintext: String,
     expires_at: String,
+}
+
+/// TTL 配置换算（T4/F5 注入点单源）：settings.key_ttl_minutes（分钟档）→ decide 的
+/// poll 上界与自举 create 的 ttl_seconds；None = DEFAULT_TTL_TARGET（600s 缺省）。
+/// 后台循环与 key_rotate_now 两处消费同一换算（轮换/手动刷新 TTL 同源，禁漂移）。
+pub fn ttl_target_from_settings(minutes: Option<u32>) -> Duration {
+    minutes
+        .map(|m| Duration::from_secs(u64::from(m) * 60))
+        .unwrap_or(DEFAULT_TTL_TARGET)
 }
 
 /// decide 决策（纯函数）：paused 优先（FR-3.6b 暂停面压倒一切轮换）；无当前钥 →
@@ -323,7 +332,9 @@ pub fn start(app: tauri::AppHandle) {
                     continue;
                 }
             };
-            let ttl_target = DEFAULT_TTL_TARGET; // T4：换 settings.key_ttl_minutes 读取
+            // T4 接线（F5）：ttl 配置单源 settings.key_ttl_minutes（None=600s 缺省）；
+            // 每轮重读——设置变更下一轮 decide 即生效，零重启
+            let ttl_target = ttl_target_from_settings(crate::settings::load(&app).key_ttl_minutes);
             match decide(Instant::now(), current.as_ref(), ttl_target, paused()) {
                 Action::Wait { poll_after } => tokio::time::sleep(poll_after).await,
                 Action::Rotate { immediate } => {
@@ -629,5 +640,31 @@ mod tests {
             Duration::ZERO
         );
         assert!(ttl_remaining("not-a-time", SystemTime::now()).is_err());
+    }
+
+    /// TTL 档换算（T4/F5 注入点）：None=DEFAULT_TTL_TARGET（600s 缺省）；分钟档×60
+    ///（10min 档 = 600s 与旧 T1 常量同值——缺省行为零漂移的锚）
+    #[test]
+    fn ttl_target_from_settings_minutes_scale() {
+        assert_eq!(
+            ttl_target_from_settings(None),
+            DEFAULT_TTL_TARGET,
+            "None 档 = 600s 缺省（T1 行为零漂移）"
+        );
+        assert_eq!(
+            ttl_target_from_settings(Some(10)),
+            Duration::from_secs(600),
+            "默认档 10min = 600s"
+        );
+        assert_eq!(
+            ttl_target_from_settings(Some(1)),
+            Duration::from_secs(60),
+            "下限档 1min"
+        );
+        assert_eq!(
+            ttl_target_from_settings(Some(60)),
+            Duration::from_secs(3600),
+            "上限档 60min（server create 校验面边缘，keys.go:70）"
+        );
     }
 }

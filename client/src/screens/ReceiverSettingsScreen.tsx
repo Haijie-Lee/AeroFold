@@ -1,9 +1,22 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import { getRecvDir, getSettings, isTauri, setKeyTtl, setRecvDir } from "../lib/api/invoke";
 
-/* 设置·接收端屏：hifi.html 接收端 #sub-settings 满配展示态 1:1 重建（纯静态；FR chips 为裁定排除项不渲染）
+/* 设置·接收端屏：hifi.html 接收端 #sub-settings 满配展示态 1:1 重建。
+   U-R-03 T4（C-5）双态钉死：Tauri 形态 = 目录行实化（getRecvDir 显示 + 「浏览…」经
+   dialog open({directory:true}) 选目录 → setRecvDir 落档）+ TTL 下拉实化（[1,60] 分钟
+   常用档 → setKeyTtl）；浏览器形态 = 原静态壳逐字保留（无 invoke 桥，demo 路径零改动
+   ——D-24 开关组件态裁定同口径）。FR chips 为裁定排除项不渲染。
    开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
+
+// TTL 常用档（T4/C-5 钉面）：[1,60] 分钟域（server create 校验面 60–3600s 换算）
+// 内取常用六档；setKeyTtl Rust 侧再钳 [1,60]，双面一致
+const TTL_CHOICES = [1, 5, 10, 15, 30, 60];
+// TTL 缺省档显示值（settings.key_ttl_minutes=null = 默认 10min，keyring 缺省同源）
+const TTL_DEFAULT_MINUTES = 10;
+
 export function ReceiverSettingsScreen() {
   /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
   const [switches, setSwitches] = useState({
@@ -16,6 +29,52 @@ export function ReceiverSettingsScreen() {
   // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
   const toggleSwitch = (key: keyof typeof switches) =>
     setSwitches((s) => ({ ...s, [key]: !s[key] }));
+
+  /* Tauri 实化态（C-5）：生效目录（getRecvDir 优先级链解析+惰性建目录）/ TTL 档
+     （getSettings null→默认 10min）；浏览器恒 null = 静态占位原文（双态钉死）。 */
+  const tauri = isTauri();
+  const [recvDir, setRecvDirState] = useState<string | null>(null);
+  const [ttlMinutes, setTtlMinutes] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [dirErr, setDirErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!tauri) return;
+    void getRecvDir().then(setRecvDirState);
+    void getSettings().then((s) => setTtlMinutes(s.key_ttl_minutes ?? TTL_DEFAULT_MINUTES));
+  }, [tauri]);
+
+  /* 选目录（C-5）：dialog open({directory:true, multiple:false}) → string|null
+     （null=用户取消，静默零状态变更）；选中即 setRecvDir 落档（RECV_DIR_MISSING/
+     NOT_DIR reject 落 code 短行——G4 同口径，message 不入 UI 态），成功后回读生效值。 */
+  const onPickDir = () => {
+    if (busy) return;
+    setBusy(true);
+    setDirErr(null);
+    void open({ directory: true, multiple: false })
+      .then((picked) => {
+        if (picked === null) return;
+        return setRecvDir(picked)
+          .then(() => getRecvDir())
+          .then(setRecvDirState);
+      })
+      .catch((err) => {
+        setDirErr(
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR",
+        );
+      })
+      .finally(() => setBusy(false));
+  };
+
+  /* TTL 换档（C-5）：乐观更新即时反馈，setKeyTtl reject 时回读壳内真值自愈 */
+  const onTtlChange = (minutes: number) => {
+    setTtlMinutes(minutes);
+    void setKeyTtl(minutes).catch(() => {
+      void getSettings().then((s) => setTtlMinutes(s.key_ttl_minutes ?? TTL_DEFAULT_MINUTES));
+    });
+  };
 
   return (
     <section>
@@ -45,12 +104,26 @@ export function ReceiverSettingsScreen() {
             <input
               className="af-input"
               style={{ flex: "1", minWidth: "280px", fontSize: "var(--fs-12)" }}
-              value="/Users/leo/Downloads/AeroFold"
+              value={tauri ? (recvDir ?? "读取中…") : "/Users/leo/Downloads/AeroFold"}
               readOnly
             />
-            <Button variant="default" size="sm">
-              浏览…
-            </Button>
+            {tauri ? (
+              <Button variant="default" size="sm" disabled={busy} onClick={onPickDir}>
+                {busy ? "选择中…" : "浏览…"}
+              </Button>
+            ) : (
+              <Button variant="default" size="sm">
+                浏览…
+              </Button>
+            )}
+            {tauri && dirErr !== null && (
+              <span
+                className="af-mono"
+                style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+              >
+                {dirErr}
+              </span>
+            )}
           </div>
           <dl className="af-kv" style={{ gridTemplateColumns: "170px 1fr" }}>
             <dt>传输缓存（.part）</dt>
@@ -83,9 +156,46 @@ export function ReceiverSettingsScreen() {
           <div className="af-card-b">
             <dl className="af-kv" style={{ gridTemplateColumns: "170px 1fr" }}>
               <dt>TTL</dt>
-              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>
-                600 s（可调 60–3600 s）
-              </dd>
+              {tauri ? (
+                <dd>
+                  {/* TTL 下拉实化（C-5）：常用六档 → setKeyTtl 落档（keyring 后台循环
+                      每轮重读 settings，下一轮 decide 即生效） */}
+                  <select
+                    aria-label="临时密钥 TTL"
+                    disabled={busy}
+                    value={ttlMinutes ?? TTL_DEFAULT_MINUTES}
+                    onChange={(e) => onTtlChange(Number(e.target.value))}
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: "var(--fs-13)",
+                      padding: "6px 10px",
+                      background: "var(--color-bg-surface)",
+                      color: "var(--color-text-primary)",
+                      border: "1px solid var(--color-border)",
+                      borderRadius: "4px",
+                    }}
+                  >
+                    {TTL_CHOICES.map((m) => (
+                      <option key={m} value={m}>
+                        {m} 分钟
+                      </option>
+                    ))}
+                  </select>
+                  <span
+                    style={{
+                      fontSize: "var(--fs-11)",
+                      color: "var(--color-text-secondary)",
+                      marginLeft: "10px",
+                    }}
+                  >
+                    可调 1–60 分钟（常用档）
+                  </span>
+                </dd>
+              ) : (
+                <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>
+                  600 s（可调 60–3600 s）
+                </dd>
+              )}
               <dt>自动刷新</dt>
               <dd>
                 <span

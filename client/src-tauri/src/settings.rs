@@ -4,7 +4,10 @@
 //! =false=中继兜底可用）零身份/数据损失，且禁因读配置失败阻断发送链（SendBridge
 //! 每次触发都读）；identity 静默重建会换 device_id（对端视角换机、白名单失联），
 //! 那边必须显式报错——两侧语义不可互串。
-//! 落盘（C-1 逐字）：`{strict_direct: bool}`；tmp+rename 原子写（防半写态）。
+//! 落盘：`{strict_direct, recv_dir, key_ttl_minutes}`；tmp+rename 原子写（防半写态）。
+//! 写路径（U-R-03 T4/F5）恒走 load-modify-save（[`update_with`] 单源）：先读现文件再
+//! 覆写传入字段——全量覆写会抹掉未传入字段（实害形态：翻 strict_direct 开关把 recv_dir
+//! 写回 None）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,12 +24,24 @@ const SETTINGS_TMP: &str = "settings.json.tmp";
 /// 用户设置（C-1 逐字形态）。serde 键名默认 snake_case = JSON `strict_direct`。
 /// Default 派生即安全默认：bool 默认 false = 非严格（GC-A：默认路径必须走既有
 /// relay 链，安全侧兜底可用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// 去 Copy derive（U-R-03 T4/F10：String 字段面——Copy 语义会让 `s2 = s1` 后仍用
+/// `s1` 的旧代码静默通过，双 Option 落地后全量克隆必须显式可见）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Settings {
     /// 严格直连（FR-8.8/FR-10.9）：true=发送端禁中继兜底，直连失败明确报错；
     /// 文件缺该字段时按 Default 补 false（部分损坏也算「读不出」）。
     #[serde(default)]
     pub strict_direct: bool,
+    /// 接收目录（U-R-03 T4/C-5，FR-5.3）：None=默认 `%USERPROFILE%\Downloads\AeroFold`；
+    /// 生效值经优先级链解析 **env AEROFOLD_RECV_DIR > 本字段 > 默认**（钉序在
+    /// recv_answer.rs recv_root_from，env 仍最高=单测/live 注入通道）。
+    #[serde(default)]
+    pub recv_dir: Option<String>,
+    /// 临时密钥 TTL 分钟档（U-R-03 T4/C-5，FR-3.6）：None=默认 10 分钟
+    /// （keyring DEFAULT_TTL_TARGET 600s）；server create 校验面 60–3600s → 分钟域
+    /// 恰 [1,60]（set_key_ttl 命令侧钳制，本字段只存档）。
+    #[serde(default)]
+    pub key_ttl_minutes: Option<u32>,
 }
 
 /// serde_json 错误折进 io 域（写路径唯一错误面；全 bool 字段实际不可达，防御面）。
@@ -72,6 +87,24 @@ pub fn save(app: &tauri::AppHandle, s: &Settings) -> Result<(), std::io::Error> 
     save_to(&settings_dir(app)?, s)
 }
 
+/// 改核（U-R-03 T4/F5 load-modify-save 三命令单源）：读现文件 → 闭包覆写触碰字段 →
+/// 原子落盘 → 回新值。唯一写入口——settings.json 的字段只在调用方闭包里被动过，
+/// 其余字段原样保留（set_settings 只碰 strict_direct 也不抹 recv_dir）。
+pub fn update_with(dir: &Path, f: impl FnOnce(&mut Settings)) -> Result<Settings, std::io::Error> {
+    let mut s = load_from(dir);
+    f(&mut s);
+    save_to(dir, &s)?;
+    Ok(s)
+}
+
+/// 改壳（U-R-03 T4）：dir 解析失败上抛（写路径语义同 [`save`]——存没存上必须可感知）。
+pub fn update(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&mut Settings),
+) -> Result<Settings, std::io::Error> {
+    update_with(&settings_dir(app)?, f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,7 +122,8 @@ mod tests {
         d
     }
 
-    /// ① round-trip：true/false 各写读一致；落盘键名 = strict_direct（C-1 逐字）。
+    /// ① round-trip：true/false 各写读一致；落盘键名 = strict_direct（C-1 逐字）；
+    /// 双 Option 字段（T4/C-5）同面回读一致。
     #[test]
     fn round_trip_persists_strict_direct() {
         let dir = temp_dir("roundtrip");
@@ -97,6 +131,8 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: true,
+                recv_dir: Some("C:\\recv".to_string()),
+                key_ttl_minutes: Some(15),
             },
         )
         .unwrap();
@@ -105,15 +141,71 @@ mod tests {
             raw.contains("\"strict_direct\": true"),
             "落盘键名必须逐字 strict_direct：{raw}"
         );
-        assert!(load_from(&dir).strict_direct, "true 可回读");
+        let loaded = load_from(&dir);
+        assert!(loaded.strict_direct, "true 可回读");
+        assert_eq!(
+            loaded.recv_dir.as_deref(),
+            Some("C:\\recv"),
+            "recv_dir 回读"
+        );
+        assert_eq!(loaded.key_ttl_minutes, Some(15), "ttl 档回读");
         save_to(
             &dir,
             &Settings {
                 strict_direct: false,
+                recv_dir: None,
+                key_ttl_minutes: None,
             },
         )
         .unwrap();
-        assert!(!load_from(&dir).strict_direct, "false 覆写可回读");
+        let reset = load_from(&dir);
+        assert!(!reset.strict_direct, "false 覆写可回读");
+        assert_eq!(reset.recv_dir, None, "None 覆写可回读");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ①b 新字段缺省（T4/C-5）：旧形态 JSON（仅 strict_direct）读出 None=默认面——
+    /// serde(default) 对 Option 补 None，存量 settings.json 升级零迁移。
+    #[test]
+    fn legacy_json_new_fields_default_none() {
+        let dir = temp_dir("legacy");
+        fs::write(dir.join(SETTINGS_FILE), r#"{"strict_direct":true}"#).unwrap();
+        let s = load_from(&dir);
+        assert!(s.strict_direct);
+        assert_eq!(s.recv_dir, None, "缺 recv_dir → None=默认目录面");
+        assert_eq!(
+            s.key_ttl_minutes, None,
+            "缺 key_ttl_minutes → None=10min 默认档"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ①c load-modify-save 保字段（T4/F5 实害锁）：全量三字段在档，只改 strict_direct
+    /// 落盘——recv_dir/key_ttl_minutes 必须原样存活（全量覆写回归即在此翻车）。
+    #[test]
+    fn update_with_preserves_untouched_fields() {
+        let dir = temp_dir("lms");
+        save_to(
+            &dir,
+            &Settings {
+                strict_direct: false,
+                recv_dir: Some("D:\\aerofold-in".to_string()),
+                key_ttl_minutes: Some(30),
+            },
+        )
+        .unwrap();
+        let out = update_with(&dir, |s| s.strict_direct = true).unwrap();
+        assert!(out.strict_direct, "闭包触碰字段已改");
+        assert_eq!(
+            out.recv_dir.as_deref(),
+            Some("D:\\aerofold-in"),
+            "recv_dir 保字段"
+        );
+        assert_eq!(out.key_ttl_minutes, Some(30), "ttl 保字段");
+        // 落盘面同样保字段（回读核，防只对内存值断言）
+        let reloaded = load_from(&dir);
+        assert_eq!(reloaded.recv_dir.as_deref(), Some("D:\\aerofold-in"));
+        assert_eq!(reloaded.key_ttl_minutes, Some(30));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -126,6 +218,8 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: true,
+                recv_dir: None,
+                key_ttl_minutes: None,
             },
         )
         .unwrap();

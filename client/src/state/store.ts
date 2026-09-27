@@ -117,6 +117,11 @@ export interface RecvProgress {
   // completed 字节面唯一 recv 源——send 线 progress 对接收线恒 0（0B 卡根因）；
   // 0=引擎无源，UI 隐藏字节数（禁伪造 0B）
   bytes_total: number;
+  // 单文件粒度位（U-R-03 T4，C-6/F14）：file_id → 该文件分片计数+校验态；分片字段名
+  // 逐字对齐 recv_answer.rs file-progress 载荷（acked_in_file/total_in_file）。
+  // SessionCard 每文件行与总进度（Σ 分片占比）唯一数据源；载荷无文件名/字节面（G4），
+  // 行键 = file_id
+  files: Record<number, { acked_in_file: number; total_in_file: number; verified: boolean }>;
 }
 
 interface SessionStore {
