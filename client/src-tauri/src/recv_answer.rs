@@ -25,7 +25,7 @@ use aerofold_recv::{run_recv, RecvConfig, RecvError, RecvEvent, RecvEventSink, R
 use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::QuicConn;
 use aerofold_transport_quic::controller::PUNCH_WINDOW;
-use aerofold_transport_quic::punch::Role;
+use aerofold_transport_quic::punch::{demux_tag, Role};
 use aerofold_transport_relay::{connect_with_params, Params, RelayConn};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -181,8 +181,9 @@ fn done_answers() -> &'static Mutex<HashSet<String>> {
     DONE.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// G4 短号（%.8s 纪律单源）：session_id 前 8 字符（send_engine 同式）。
-fn short_id(session_id: &str) -> String {
+/// G4 短号（%.8s 纪律单源）：session_id 前 8 字符（send_engine 同式）；probe_responder
+/// 计数表键同源消费（T2）。
+pub(crate) fn short_id(session_id: &str) -> String {
     session_id.chars().take(8).collect()
 }
 
@@ -341,6 +342,15 @@ pub async fn answer_start(
         ));
     }
 
+    // 探针接收器（U-R-02 T2 接线，C-3 生命周期裁定）：独立 socket 自绑 0.0.0.0:0
+    // （与下方 punch race socket 无关），strict 链前起跑；绑定失败降级 None——探针
+    // 属辅助计数面，禁拖垮 answer 会话；终局由下方 spawn 任务 shutdown + Drop 兜底
+    let probe = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        .ok()
+        .map(|sock| {
+            crate::probe_responder::ProbeResponder::spawn(sock, demux_tag(&sid), short.clone())
+        });
+
     let conn: RecvConn = if strict {
         // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
@@ -415,6 +425,10 @@ pub async fn answer_start(
                 mark_done(&short);
                 let _ = app.emit(RECV_EVENT, report_payload(r));
             }
+        }
+        // 探针随会话终局（cancel/终态两臂共达此行；shutdown 清 abort 句柄，Drop 双保险）
+        if let Some(mut p) = probe {
+            p.shutdown();
         }
     });
     Ok(())

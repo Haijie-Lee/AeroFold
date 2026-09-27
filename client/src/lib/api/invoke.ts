@@ -238,6 +238,12 @@ export function answerCancel(sessionId: string): Promise<boolean> {
   return invoke<boolean>("answer_cancel", { sessionId });
 }
 
+/** 探针接收计数（U-R-02 T2，C-4）：C7 Layer B 应答面本会话已回 ACK 数（punch 帧
+    1:1 回显）；无会话/未登记 0，会话终态后仍可查终值。 */
+export function probeCounts(sessionId: string): Promise<number> {
+  return invoke<number>("probe_counts", { sessionId });
+}
+
 /** recv-event 载荷（C-2/F8 RecvSafePayload 镜像；映射表同源逐字——Rust 侧改表必
     同步此处。G4：永不含完整 session_id/ticket/绝对路径/token）。 */
 export type RecvEventPayload =

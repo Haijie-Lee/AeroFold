@@ -381,7 +381,7 @@ pub fn send_status(session_id: String) -> String {
 
 /// answer_start 薄壳（C-2/C-4 逐字段）：recv_root 用 C-2 default_recv_root（env
 /// AEROFOLD_RECV_DIR/app_data/recv 三分支）；组装逻辑全在 recv_answer（壳/核切分
-/// 同 send_start 判例，本壳零逻辑）。probe_counts 归 T2（plan §5-T2）。
+/// 同 send_start 判例，本壳零逻辑）。
 #[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字，禁为 lint 凑结构体改签名
 #[tauri::command]
 pub async fn answer_start(
@@ -413,6 +413,13 @@ pub async fn answer_start(
 #[tauri::command]
 pub fn answer_cancel(session_id: String) -> bool {
     crate::recv_answer::cancel_answer(&session_id)
+}
+
+/// probe_counts 薄壳（U-R-02 T2，C-4）：探针接收器全局计数表读取（无会话/未登记 0；
+/// shutdown 后条目保留——会话终态后仍可查终值，见 probe_responder registry 注）。
+#[tauri::command]
+pub fn probe_counts(session_id: String) -> u64 {
+    crate::probe_responder::counts(&session_id)
 }
 
 // ---- presence 命令（T8）：状态镜像 + presence://status 事件广播 ----
