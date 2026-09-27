@@ -19,7 +19,7 @@
 | 2026-09-26 | blake3/crc/fs2 实测回填版本号若与钉版漂移需复核 | 下一次根表变更 | open |
 | 2026-09-26 | cache_root 生命周期治理挂起（C-13：容量上限/LRU/过期清扫——abandoned 与 SourceLost/CacheLowSpace/StateCorrupt 例外路径镜像残留无引擎内清理路径；归属=壳层）【2026-09-26 U-C-03 报备：接线批已到未做实现，触发改写顺延】 | U-C-03 已接线，实现面归接收端程序/壳层后续批 | open |
 | 2026-09-26 | 全仓 rustfmt style_edition 漂移（T3 实证：aerofold-wire lib.rs 131 行/aerofold-report 169 行 rustfmt --check diff，toolchain 1.98.1 规则变迁所致既往面，GC5 fmt 闸已收窄为新代码面） | toolchain 对齐批/下一次 rust crate 大改——届时整仓重排单批落地 | open |
-| 2026-09-26 | controller_consumed_prefix_reported flake 观察行（U-C-02 收尾全 workspace 首跑红：transport-quic controller.rs Promoted 断言失败于并发负载；隔离 3/3 绿+全量复跑绿+Cargo.lock vs main 纯增量零既有包变动佐证与本单元无关；GC8 分诊=flake 第 1 次，两次独立复现才升级处置） | 下次全 workspace 跑再红时（第二次复现即按 flake 升级：锁单测串行或修时序依赖） | open |
+| 2026-09-26 | controller_consumed_prefix_reported flake 观察行（U-C-02 收尾全 workspace 首跑红：transport-quic controller.rs Promoted 断言失败于并发负载；隔离 3/3 绿+全量复跑绿+Cargo.lock vs main 纯增量零既有包变动佐证与本单元无关；GC8 分诊=flake 第 1 次，两次独立复现才升级处置）；【2026-09-27 第三次目击】U-R-03 T4 全量跑一次红/隔离复跑绿——按该行原约定升格为待修，触发=下次触碰 transport-quic 或 CI 引入前必须修（锁单测串行或修时序） | 下次全 workspace 跑再红时（第二次复现即按 flake 升级：锁单测串行或修时序依赖） | open-escalated |
 | 2026-09-26 | 严格模式 FPX 信道信任模型注记：FPX 经 relay 控制信道交换（U-C-04 裁定 D-C2a）与架构页 p2p-direct-path.md 信任模型节一致性已核——信道=Noise-E2E 中继信道，strict 复用控制面不违「禁中继兜底」数据面语义 | p2p-direct-path.md 修订或安全复审时批补注 strict 分支 | open |
 | 2026-09-26 | punch.rs while_let_loop workspace clippy 存量债 1 条（75b9bb1 前已存在，transport-quic 非触碰面——U-C-04 实证） | 下次 crates 批 | open |
 | 2026-09-26 | rusqlite bundled 编译 16.05s 基线（libsqlite3-sys cc） | CI 时长劣化或 toolchain 变更时复核 | open |
@@ -28,3 +28,5 @@
 | 2026-09-27 | Layer A 本机画像/Layer C 双向带宽实测/体检报告 UI/档位/冷却期实现挂起（FR-9.1-9.14 全量面——来源 U-R-02 本面未触及） | U-R-03 UI 批或独立体检批裁定 | open |
 | 2026-09-27 | transport-quic 真 UDP punch 测试 workspace 并行负载 flake（第二次目击即升格：U-R-02 T4 coder 报告一次 + U-R-02 收尾闸一次，均为 transport-quic lib punch 系测试在 workspace 并行时偶发红；隔离 3/3 绿+全量复跑绿；与 2026-09-26 controller_consumed_prefix_reported 行同型但不同测试） | 第三次目击即修（锁单测串行或修真 UDP 时序依赖）；CI 若引入 Rust job 则 -p 1 预防同款 | open |
 | 2026-09-27 | strict_direct_loop/answer_interop 双回环的 mock REST 应答器形态重复（两测试各持一份 `mod mock_http` 手卷 HTTP/1.1 应答器——来源 U-R-02 T4 测试面实证） | 下次测试基建批提取共用 | open |
+| 2026-09-27 | 通知点击聚焦无桌面 API 面（@tauri-apps/plugin-notification 2.5.0 桌面无 onNotificationClicked——T3 实文核对；点击聚焦诉求挂起） | 插件版本升级提供桌面 click 事件或改 Rust 侧通知实现 | open |
+| 2026-09-27 | 托盘/关窗隐藏/通知发送的运行时行为实测未做（T0-T4 全编译级验证，运行时清单=托盘菜单三键/关窗隐藏/通知弹出/密钥倒计时环滚动） | U-R-04 真链档人工联调顺带或用户日常使用首报 | open |
