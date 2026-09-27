@@ -27,8 +27,10 @@ use time::OffsetDateTime;
 
 use crate::rest::{RestClient, RestError};
 
-/// 提前轮换窗（FR-3.6a：剩余 ≤ renew_ahead 生成新钥，旧钥入 120s grace——与 server
+/// 提前轮换窗上界（FR-3.6a：剩余 ≤ 窗生成新钥，旧钥入 120s grace——与 server
 /// keys.GracePeriod=120s 对表，codec.go:21，两侧口径必须同值否则 grace 空窗）。
+/// decide 实际窗 = min(本值, ttl_at_fetch/2)——短 TTL 钥（下限档 60s）直用本值会
+/// 拉取即入窗 → 热轮换（终审 P1 修，见 decide 内注）。
 pub const RENEW_AHEAD: Duration = Duration::from_secs(120);
 /// token 缺失退避（注册未完成时恒 60s 重试，不密打）。
 pub const TOKEN_BACKOFF: Duration = Duration::from_secs(60);
@@ -109,10 +111,10 @@ pub fn ttl_target_from_settings(minutes: Option<u32>) -> Duration {
 
 /// decide 决策（纯函数）：paused 优先（FR-3.6b 暂停面压倒一切轮换）；无当前钥 →
 /// 宽限轮换（循环层映射为 create 自举——rotate 端点需 key_id，无钥只能建）；剩余
-/// TTL ≤ renew_ahead → 宽限轮换（新钥上旧钥入 grace 120s，FR-3.6a）；否则 Wait 到
-/// 窗沿（钳 [POLL_MIN, ttl_target]：下限防窗沿忙转，上限防 ttl_target 调大后睡过
-/// 一个完整周期失联）。非 temp/非 active（fixed 永不轮换/grace 等 server 派生态）
-/// 恒 Wait 不动。
+/// TTL ≤ min(renew_ahead, ttl/2) → 宽限轮换（新钥上旧钥入 grace 120s，FR-3.6a）；
+/// 否则 Wait 到窗沿（钳 [POLL_MIN, ttl_target]：下限防窗沿忙转，上限防 ttl_target
+/// 调大后睡过一个完整周期失联）。非 temp/非 active（fixed 永不轮换/grace 等 server
+/// 派生态）恒 Wait 不动。
 pub fn decide(
     now: Instant,
     current: Option<&KeyState>,
@@ -132,14 +134,20 @@ pub fn decide(
             poll_after: POLL_IDLE,
         };
     }
+    // 轮换窗 = min(RENEW_AHEAD, ttl_at_fetch/2)（终审 P1 修）：短 TTL 钥（settings
+    // 下限档 60s）若直用 120s 窗，拉取即入窗 → rotate → 新钥继承 60s TTL（rotate.go:71）
+    // → 拉取又入窗，成功臂无 sleep → 热轮换循环打爆服务端。ttl/2 档使首轮先 Wait 半个
+    // TTL；FR-3.6a 语义不变——仍在到期前换（提前量收窄到 ttl/2），旧钥 grace 120s
+    // 全覆盖（server 侧宽限与窗长解耦）。
+    let renew = RENEW_AHEAD.min(k.ttl_at_fetch / 2);
     let remaining = k
         .ttl_at_fetch
         .saturating_sub(now.saturating_duration_since(k.fetched_at));
-    if remaining <= RENEW_AHEAD {
+    if remaining <= renew {
         return Action::Rotate { immediate: false };
     }
     Action::Wait {
-        poll_after: (remaining - RENEW_AHEAD).min(ttl_target).max(POLL_MIN),
+        poll_after: (remaining - renew).min(ttl_target).max(POLL_MIN),
     }
 }
 
@@ -303,8 +311,8 @@ pub(crate) fn cache_and_payload(k: &KeyState) -> Option<RotatedPayload> {
 
 /// 后台循环薄壳（lib.rs setup 启动；F15）：decide → 执行 → sleep；token 缺失 60s
 /// 退避（注册链未完成时静默等待）；传输/契约失败同 POLL_IDLE 退避（只记错误码，
-/// G4：明文/token 禁入任何日志）。成功轮换后不额外 sleep——下一轮 fetch_current
-/// 即见新钥，decide 按新剩余重新定时。
+/// G4：明文/token 禁入任何日志）。成功轮换后补 POLL_MIN 下限 sleep——正常面下一轮
+/// fetch 即见新钥按剩余重定时，此 sleep 只兜「服务端连发短 TTL 钥」的异常面。
 pub fn start(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let base = crate::commands::server_base();
@@ -349,6 +357,10 @@ pub fn start(app: tauri::AppHandle) {
                                 use tauri::Emitter;
                                 let _ = app.emit("key-rotated", &payload);
                             }
+                            // 成功臂也补 POLL_MIN 下限 sleep（终审 P1 双保险）：decide
+                            // 窗已按 ttl/2 收敛，但若服务端异常连发短/零 TTL 新钥，
+                            // 无 sleep 的成功路径退化为密打循环
+                            tokio::time::sleep(POLL_MIN).await;
                         }
                         Err(e) => {
                             // KEY_INVALID（旧钥已 used/revoked/expired）等：退避后下一轮
@@ -410,24 +422,86 @@ mod tests {
         );
     }
 
-    /// 轮换窗（FR-3.6a）：剩余恰 120s → Rotate（窗沿含）；剩余 121s → Wait 1s（钳到 5s）
+    /// 轮换窗边界（FR-3.6a 回归锚，长 TTL 档）：ttl_at_fetch ≥ 240 时 renew 仍 =
+    /// RENEW_AHEAD（ttl/2 ≥ 120，min 取前支）——剩余恰 120s → Rotate（窗沿含）；
+    /// 剩余 121s → Wait 1s（钳到 5s）。回拨 fetched_at 使剩余精确落窗沿（共用 t0，
+    /// Instant 减法无抖动——判例见 decide_wait_clamped_and_elapsed_deducted）。
     #[test]
     fn decide_renew_window_boundary_and_clamp_min() {
-        let at_window = key(RENEW_AHEAD, "temp", "active");
+        let t0 = Instant::now();
+        // ttl=240 → renew=min(120,120)=120；已流逝 120s → 剩余恰 120 = 窗沿 → Rotate
+        let mut at_window = key(RENEW_AHEAD * 2, "temp", "active");
+        at_window.fetched_at = t0 - RENEW_AHEAD;
         assert_eq!(
-            decide(Instant::now(), Some(&at_window), DEFAULT_TTL_TARGET, false),
+            decide(t0, Some(&at_window), DEFAULT_TTL_TARGET, false),
             Action::Rotate { immediate: false }
         );
-        let just_outside = key(RENEW_AHEAD + Duration::from_secs(1), "temp", "active");
+        // ttl=241 → renew=120；已流逝 120s → 剩余 121 恰出窗 → Wait 1s 钳 POLL_MIN
+        let mut just_outside = key(RENEW_AHEAD * 2 + Duration::from_secs(1), "temp", "active");
+        just_outside.fetched_at = t0 - RENEW_AHEAD;
         assert_eq!(
-            decide(
-                Instant::now(),
-                Some(&just_outside),
-                DEFAULT_TTL_TARGET,
-                false
-            ),
+            decide(t0, Some(&just_outside), DEFAULT_TTL_TARGET, false),
             Action::Wait {
                 poll_after: POLL_MIN
+            }
+        );
+    }
+
+    /// 终审 P1 修复锚：短 TTL 钥（settings 下限档 60s）decide 返 Wait 非 Rotate——
+    /// 旧逻辑剩余 60 ≤ RENEW_AHEAD 120 拉取即 Rotate，成功臂无 sleep → 热轮换循环。
+    /// 新逻辑 renew=30s：首轮 Wait 30s；流逝 30s 后剩余 30 ≤ renew → 窗沿含 Rotate
+    ///（到期前 30s 换，旧钥 grace 120s 全覆盖，FR-3.6a 语义保持）。
+    #[test]
+    fn decide_short_ttl_key_waits_half_ttl() {
+        let t0 = Instant::now();
+        let mut fresh = key(Duration::from_secs(60), "temp", "active");
+        fresh.fetched_at = t0;
+        assert_eq!(
+            decide(t0, Some(&fresh), Duration::from_secs(60), false),
+            Action::Wait {
+                poll_after: Duration::from_secs(30)
+            },
+            "60s 钥首轮必 Wait 30s（= ttl/2），不立入轮换窗"
+        );
+        // 流逝半程后窗沿含 Rotate（与长 TTL 档同语义）
+        let mut aged = key(Duration::from_secs(60), "temp", "active");
+        aged.fetched_at = t0 - Duration::from_secs(30);
+        assert_eq!(
+            decide(t0, Some(&aged), Duration::from_secs(60), false),
+            Action::Rotate { immediate: false }
+        );
+    }
+
+    /// renew 窗 = min 边界锚：ttl/2 ≥ 120 取 RENEW_AHEAD（长 TTL 行为零漂移）；
+    /// ttl/2 < 120 取 ttl/2（短 TTL 档收敛面）。
+    #[test]
+    fn decide_renew_window_is_min_of_ahead_and_half_ttl() {
+        let t0 = Instant::now();
+        // ttl=242 → ttl/2=121 ≥ 120 → renew=120：剩余 242 → Wait 122
+        let mut long_side = key(Duration::from_secs(242), "temp", "active");
+        long_side.fetched_at = t0;
+        assert_eq!(
+            decide(t0, Some(&long_side), DEFAULT_TTL_TARGET, false),
+            Action::Wait {
+                poll_after: Duration::from_secs(122)
+            }
+        );
+        // ttl=240 → ttl/2=120 = RENEW_AHEAD，两支相等仍 120：剩余 240 → Wait 120
+        let mut exact = key(RENEW_AHEAD * 2, "temp", "active");
+        exact.fetched_at = t0;
+        assert_eq!(
+            decide(t0, Some(&exact), DEFAULT_TTL_TARGET, false),
+            Action::Wait {
+                poll_after: RENEW_AHEAD
+            }
+        );
+        // ttl=100 → ttl/2=50 < 120 → renew=50：剩余 100 → Wait 50（旧逻辑此处 Rotate）
+        let mut short_side = key(Duration::from_secs(100), "temp", "active");
+        short_side.fetched_at = t0;
+        assert_eq!(
+            decide(t0, Some(&short_side), DEFAULT_TTL_TARGET, false),
+            Action::Wait {
+                poll_after: Duration::from_secs(50)
             }
         );
     }

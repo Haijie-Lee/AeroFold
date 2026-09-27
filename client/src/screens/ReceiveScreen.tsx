@@ -453,16 +453,32 @@ function AllowlistCardLive() {
   const [formErr, setFormErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // 列表拉取 in-flight 态（终审 P3）：加载更多连点防重发的第一道守卫
+  const [loading, setLoading] = useState(false);
 
   const loadPage = (c: string) => {
+    // in-flight 守卫只拦追加分页（c 非空 =「加载更多」）：c 为空的变更后刷新不被
+    // 吞——刷新与在途追加任意交错，经下方 Map 去重均收敛到无重复的 server 真相
+    if (c !== "" && loading) return;
+    setLoading(true);
     void getAllowlist(c || undefined)
       .then((r) => {
-        // cursor 非空 = 加载更多追加；空 = 首页/变更后刷新整表
-        setEntries((prev) => (c ? [...(prev ?? []), ...r.entries] : r.entries));
+        // cursor 非空 = 加载更多追加；空 = 首页/变更后刷新整表。追加前按
+        // sender_device_id Map 去重（第二道）：翻页与服务端写入竞态下同键重复行
+        // 在渲染前滤除；Map 保插入序 → keep-first，旧页序不动
+        setEntries((prev) => {
+          if (!c) return r.entries;
+          const seen = new Map<string, AllowlistEntry>();
+          for (const e of [...(prev ?? []), ...r.entries]) {
+            if (!seen.has(e.sender_device_id)) seen.set(e.sender_device_id, e);
+          }
+          return [...seen.values()];
+        });
         setCursor(r.cursor);
         setLoadErr(null);
       })
-      .catch((e) => setLoadErr(String(e)));
+      .catch((e) => setLoadErr(String(e)))
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -642,7 +658,12 @@ function AllowlistCardLive() {
         </div>
         {cursor !== "" && (
           <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 14px" }}>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => loadPage(cursor)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || loading}
+              onClick={() => loadPage(cursor)}
+            >
               加载更多
             </Button>
           </div>
