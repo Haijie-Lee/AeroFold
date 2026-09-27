@@ -264,3 +264,37 @@ export type RecvEventPayload =
 export function onRecvEvent(handler: (p: RecvEventPayload) => void): Promise<UnlistenFn> {
   return listen<RecvEventPayload>("recv-event", (e) => handler(e.payload));
 }
+
+/* ---- U-R-03 T3（C-4）：临时密钥卡事件/命令面 + 打开接收目录 ---- */
+
+/** key-rotated 载荷（keyring.rs RotatedPayload 逐字镜像；FR-3.6 展示三面）。
+    G4：plaintext 只随事件与壳内内存缓存走——禁入 store 长驻/日志/磁盘，消费方
+    仅限密钥卡组件态。 */
+export interface KeyRotatedPayload {
+  plaintext: string;
+  prefix: string;
+  expires_at: string;
+}
+
+/** 订阅 key-rotated（后台轮换与 key_rotate_now 手动刷新共用同一事件面）。 */
+export function onKeyRotated(handler: (p: KeyRotatedPayload) => void): Promise<UnlistenFn> {
+  return listen<KeyRotatedPayload>("key-rotated", (e) => handler(e.payload));
+}
+
+/** 手动刷新（FR-3.6c）：rotate immediate=true（旧钥即刻 revoked）；成功面经
+    key-rotated 事件回填密钥卡，返回值（KeyState 无明文——serde skip）此处不消费。 */
+export function keyRotateNow(): Promise<void> {
+  return invoke<void>("key_rotate_now");
+}
+
+/** 复制当前密钥（FR-3.3）：明文内存缓存读取（G4 唯一出口）；无钥/未轮换 null，
+    调用方按「密钥未就绪」呈现。 */
+export function keyCopyCurrent(): Promise<string | null> {
+  return invoke<string | null>("key_copy_current");
+}
+
+/** 打开接收目录（F9）：壳内 explorer 拉起（windows 面）；目录缺失/非目录 reject
+    RECV_DIR_MISSING/RECV_DIR_NOT_DIR。T4 前目录源 = recv 根默认解析（T4 换 settings）。 */
+export function openRecvDir(): Promise<void> {
+  return invoke<void>("open_recv_dir");
+}

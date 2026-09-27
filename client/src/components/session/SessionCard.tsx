@@ -7,7 +7,7 @@ import {
 } from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
 import Button from "../ui/Button";
-import { isTauri, sendCancel, answerCancel } from "../../lib/api/invoke";
+import { isTauri, sendCancel, answerCancel, openRecvDir } from "../../lib/api/invoke";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -64,6 +64,9 @@ export default function SessionCard() {
   const { sessionId, state, progress, prev, pathType, lastReason, resumeHint, recvProgress } =
     useSessionStore();
   const [cancelling, setCancelling] = useState(false);
+  // 打开目录（U-R-03 T3/F9）：失败落 code 短行（message 可含路径——G4 面不入 UI 态）
+  const [opening, setOpening] = useState(false);
+  const [dirErr, setDirErr] = useState<string | null>(null);
 
   /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
      确有会话被取消）；成功即整卡复位（idle 可重发）并清 relayOffer——防触发闸凭残票
@@ -106,6 +109,23 @@ export default function SessionCard() {
         }
       })
       .finally(() => setCancelling(false));
+  };
+
+  /* 打开接收目录（U-R-03 T3/F9）：接收完成卡一键直达落盘位置；RECV_DIR_MISSING/
+     NOT_DIR 直显 code（目录未建时提示语义自明）。 */
+  const onOpenDir = () => {
+    if (opening) return;
+    setOpening(true);
+    setDirErr(null);
+    void openRecvDir()
+      .catch((err) => {
+        setDirErr(
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR",
+        );
+      })
+      .finally(() => setOpening(false));
   };
 
   if (!sessionId || state === "idle") return null;
@@ -210,6 +230,25 @@ export default function SessionCard() {
                     ? "传输失败"
                     : "会话已过期"}
               </b>
+            )}
+            {/* U-R-03 T3（F9）：接收完成卡「打开目录」——open_recv_dir 命令（explorer
+                拉起，壳内 recv 根目录源）；仅接收线（recvProgress 非空）与 Tauri 形态 */}
+            {isTauri() && state === "completed" && recvProgress !== null && (
+              <div
+                style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px" }}
+              >
+                <Button variant="default" size="sm" disabled={opening} onClick={onOpenDir}>
+                  {opening ? "打开中…" : "打开目录"}
+                </Button>
+                {dirErr !== null && (
+                  <span
+                    className="af-mono"
+                    style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+                  >
+                    {dirErr}
+                  </span>
+                )}
+              </div>
             )}
             {state === "failed" && lastReason === "strict_mode_blocked" && (
               <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>

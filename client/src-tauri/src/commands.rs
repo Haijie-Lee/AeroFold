@@ -568,6 +568,57 @@ pub fn keyring_set_paused(paused: bool) {
     crate::keyring::set_paused(paused);
 }
 
+// ---- U-R-03 T3（C-4/F9）：打开接收目录 ----
+
+/// 路径校验（F9：白名单校验=必须存在且目录，缺一即本地态码可辨识上抛——错误码族
+/// 与 IDENTITY_* 同列，非契约码）。message 含路径仅供诊断，前端只消费 code（G4 面
+/// 同口径：路径不入 UI 态）。
+pub(crate) fn validate_recv_dir(dir: &Path) -> Result<(), CmdError> {
+    if !dir.exists() {
+        return Err(CmdError {
+            code: "RECV_DIR_MISSING".to_string(),
+            message: format!("receive dir does not exist: {}", dir.display()),
+        });
+    }
+    if !dir.is_dir() {
+        return Err(CmdError {
+            code: "RECV_DIR_NOT_DIR".to_string(),
+            message: format!("receive dir is not a directory: {}", dir.display()),
+        });
+    }
+    Ok(())
+}
+
+/// 打开目录内核（F9）：校验通过后 explorer 拉起（#[cfg(windows)] 守卫——非
+/// windows 编译面保留校验腿，spawn 臂裁剪）。explorer 以异步 spawn 不等待：
+/// 资源管理器窗口生命周期与命令面解耦。
+pub fn open_recv_dir_core(dir: &Path) -> Result<(), CmdError> {
+    validate_recv_dir(dir)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| CmdError::internal(format!("explorer spawn failed: {e}")))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(CmdError::internal(
+            "open_recv_dir is only supported on windows",
+        ))
+    }
+}
+
+/// open_recv_dir 壳（C-4/F9）：目录源 = recv 根三分支解析（recv_answer
+/// default_recv_root）。**T4 前临时口径**：settings.recv_dir 字段随 C-5（T4）落地，
+/// 届时本壳换 settings 读取链（plan §5-T4 优先级 env > settings > 默认）。
+#[tauri::command]
+pub fn open_recv_dir(app: tauri::AppHandle) -> Result<(), CmdError> {
+    let dir = crate::recv_answer::default_recv_root(&app);
+    open_recv_dir_core(&dir)
+}
+
 // ---- U-C-04 T2（C-4）：WS connect.candidates 帧转发 ----
 
 /// punch_peer_candidates 壳（C-4）：ws.ts dispatch 的 connect.candidates 帧
@@ -885,6 +936,25 @@ mod tests {
         assert_eq!(err.code, "IDENTITY_MISMATCH");
         let missing = sign_ws_nonce_core(&temp_dir("wssign-none"), "dev_x", "n").unwrap_err();
         assert_eq!(missing.code, "IDENTITY_MISSING");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑦ open_recv_dir 校验腿（U-R-03 T3，F9）：缺失 → RECV_DIR_MISSING；存在但非
+    /// 目录（文件）→ RECV_DIR_NOT_DIR；合法目录过校验。spawn 臂不入单测（真开
+    /// explorer 窗），AppHandle 壳同 ⑤ 判例不入测。
+    #[test]
+    fn open_recv_dir_validates_path() {
+        let dir = temp_dir("recvdir");
+        assert!(validate_recv_dir(&dir).is_ok(), "存在目录过校验");
+
+        let missing = dir.join("no-such-subdir");
+        let err = validate_recv_dir(&missing).unwrap_err();
+        assert_eq!(err.code, "RECV_DIR_MISSING");
+
+        let file = dir.join("plain.txt");
+        fs::write(&file, b"x").unwrap();
+        let err = validate_recv_dir(&file).unwrap_err();
+        assert_eq!(err.code, "RECV_DIR_NOT_DIR");
         fs::remove_dir_all(&dir).ok();
     }
 }

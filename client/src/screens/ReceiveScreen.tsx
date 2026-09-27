@@ -1,14 +1,22 @@
 import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
-import { isTauri } from "../lib/api/invoke";
+import {
+  isTauri,
+  keyCopyCurrent,
+  keyRotateNow,
+  onKeyRotated,
+  type KeyRotatedPayload,
+} from "../lib/api/invoke";
+import { useSessionStore } from "../state/store";
 import { addAllowlist, getAllowlist, removeAllowlist, type AllowlistEntry } from "../lib/api/rest";
 
 /* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建。
    U-R-03 起接收侧静态壳按 plan 逐卡实化（发送侧零动）：白名单卡（T2）isTauri 分支
    真数据（GET/POST/DELETE /api/v1/allowlist），浏览器分支保留静态壳——client-mock
    无 allowlist 端点（reconcile/registry.go 仅登记「接收端域」），浏览器真数据必 404，
-   双态不沿用 SendScreen「数据层共用」模式（其成立前提=mock 有对位端点）。槽位/暂停
+   双态不沿用 SendScreen「数据层共用」模式（其成立前提=mock 有对位端点）。临时密钥卡
+   （T3）isTauri 分支实化（key-rotated 事件→组件态倒计时/复制/手动刷新）。槽位/暂停
    卡与开关交互仍为 D-24 纯组件态演示（实化范围以 plan §5 为准，挂起后续批）。 */
 export function ReceiveScreen() {
   /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
@@ -34,143 +42,12 @@ export function ReceiveScreen() {
       </div>
 
       <div className="af-g2">
-        <div className="af-card" style={{ marginBottom: 0 }}>
-          <div className="af-card-h">
-            <span className="af-card-t">临时密钥</span>
-            <span className="af-tag">单次有效 · 绑定本机</span>
-            <div className="af-card-h-right">
-              <Button variant="ghost" size="sm">
-                使用记录
-              </Button>
-            </div>
-          </div>
-          <div className="af-card-b">
-            <div style={{ display: "flex", gap: "28px", alignItems: "center" }}>
-              <div style={{ position: "relative", width: "104px", height: "104px", flex: "none" }}>
-                <svg
-                  width="104"
-                  height="104"
-                  viewBox="0 0 104 104"
-                  style={{ transform: "rotate(-90deg)" }}
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="52"
-                    cy="52"
-                    r="44"
-                    fill="none"
-                    style={{ stroke: "var(--color-border)" }}
-                    strokeWidth="6"
-                  />
-                  <circle
-                    cx="52"
-                    cy="52"
-                    r="44"
-                    fill="none"
-                    style={{ stroke: "var(--color-action-primary)" }}
-                    strokeWidth="6"
-                    strokeDasharray="276"
-                    strokeDashoffset="97"
-                    strokeLinecap="butt"
-                  />
-                </svg>
-                <div
-                  className="af-mono"
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: "var(--fs-18)",
-                    fontWeight: 700,
-                    color: "var(--color-text-primary)",
-                  }}
-                >
-                  06:24
-                  <small
-                    style={{
-                      fontSize: "var(--fs-9)",
-                      color: "var(--color-text-secondary)",
-                      marginTop: "2px",
-                    }}
-                  >
-                    剩余
-                  </small>
-                </div>
-              </div>
-              <div>
-                <div className="af-keycode">AF7K-2M9Q</div>
-                <div
-                  className="af-mono"
-                  style={{
-                    fontSize: "var(--fs-11)",
-                    color: "var(--color-text-secondary)",
-                    margin: "8px 0 14px",
-                  }}
-                >
-                  TTL 10 分钟（可调 1–60 分钟）
-                </div>
-                <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                  <Button variant="default" size="sm">
-                    复制
-                  </Button>
-                  <Button variant="default" size="sm">
-                    手动刷新（旧密钥立即失效）
-                  </Button>
-                </div>
-              </div>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginTop: "18px",
-                padding: "14px 18px",
-                border: "1px solid var(--color-border)",
-                borderRadius: "4px",
-                background: "var(--color-bg-surface)",
-              }}
-            >
-              <div style={{ fontSize: "var(--fs-14)", color: "var(--color-text-primary)" }}>
-                <b>自动刷新密钥</b>
-                <div
-                  className="af-mono"
-                  style={{
-                    fontSize: "var(--fs-12)",
-                    color: "var(--color-text-secondary)",
-                    marginTop: "3px",
-                  }}
-                >
-                  开启时剩余 ≤ 120 s 自动轮换 · 旧密钥宽限 120 s
-                </div>
-              </div>
-              <span
-                className={switches.autoRefresh ? "af-switch af-switch-on" : "af-switch"}
-                role="switch"
-                aria-checked={switches.autoRefresh ? "true" : "false"}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    toggleSwitch("autoRefresh");
-                  }
-                }}
-              >
-                <i></i>
-              </span>
-            </div>
-            <div className="af-alert af-alert-warn" style={{ margin: "16px 0 0" }}>
-              <div className="af-alert-t">轮换状态：自动轮换已暂停</div>
-              <div className="af-alert-b">
-                存在待确认 /
-                进行中会话时暂停轮换，避免「用户正念密钥，界面却换了」。关闭自动刷新后仅到期失效，不自动生成新密钥。
-              </div>
-            </div>
-          </div>
-        </div>
+        {/* 临时密钥卡（U-R-03 T3）：isTauri 实化（key-rotated 事件源）/ 浏览器静态壳 */}
+        {isTauri() ? (
+          <TempKeyCardLive />
+        ) : (
+          <TempKeyCardStatic switches={switches} onToggle={() => toggleSwitch("autoRefresh")} />
+        )}
 
         <div className="af-card" style={{ marginBottom: 0 }}>
           <div className="af-card-h">
@@ -781,4 +658,396 @@ function fmtDelivered(iso: string | null): string {
   if (iso === null) return "—";
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
+/* 浏览器/demo 分支静态壳：原临时密钥卡 JSX 原样内迁（demo 线零改动面；自动刷新
+   开关保持 D-24 演示交互，开关态由父组件传入） */
+function TempKeyCardStatic({
+  switches,
+  onToggle,
+}: {
+  switches: { autoRefresh: boolean };
+  onToggle: () => void;
+}) {
+  return (
+    <div className="af-card" style={{ marginBottom: 0 }}>
+      <div className="af-card-h">
+        <span className="af-card-t">临时密钥</span>
+        <span className="af-tag">单次有效 · 绑定本机</span>
+        <div className="af-card-h-right">
+          <Button variant="ghost" size="sm">
+            使用记录
+          </Button>
+        </div>
+      </div>
+      <div className="af-card-b">
+        <div style={{ display: "flex", gap: "28px", alignItems: "center" }}>
+          <div style={{ position: "relative", width: "104px", height: "104px", flex: "none" }}>
+            <svg
+              width="104"
+              height="104"
+              viewBox="0 0 104 104"
+              style={{ transform: "rotate(-90deg)" }}
+              aria-hidden="true"
+            >
+              <circle
+                cx="52"
+                cy="52"
+                r="44"
+                fill="none"
+                style={{ stroke: "var(--color-border)" }}
+                strokeWidth="6"
+              />
+              <circle
+                cx="52"
+                cy="52"
+                r="44"
+                fill="none"
+                style={{ stroke: "var(--color-action-primary)" }}
+                strokeWidth="6"
+                strokeDasharray="276"
+                strokeDashoffset="97"
+                strokeLinecap="butt"
+              />
+            </svg>
+            <div
+              className="af-mono"
+              style={{
+                position: "absolute",
+                inset: 0,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: "var(--fs-18)",
+                fontWeight: 700,
+                color: "var(--color-text-primary)",
+              }}
+            >
+              06:24
+              <small
+                style={{
+                  fontSize: "var(--fs-9)",
+                  color: "var(--color-text-secondary)",
+                  marginTop: "2px",
+                }}
+              >
+                剩余
+              </small>
+            </div>
+          </div>
+          <div>
+            <div className="af-keycode">AF7K-2M9Q</div>
+            <div
+              className="af-mono"
+              style={{
+                fontSize: "var(--fs-11)",
+                color: "var(--color-text-secondary)",
+                margin: "8px 0 14px",
+              }}
+            >
+              TTL 10 分钟（可调 1–60 分钟）
+            </div>
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <Button variant="default" size="sm">
+                复制
+              </Button>
+              <Button variant="default" size="sm">
+                手动刷新（旧密钥立即失效）
+              </Button>
+            </div>
+          </div>
+        </div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginTop: "18px",
+            padding: "14px 18px",
+            border: "1px solid var(--color-border)",
+            borderRadius: "4px",
+            background: "var(--color-bg-surface)",
+          }}
+        >
+          <div style={{ fontSize: "var(--fs-14)", color: "var(--color-text-primary)" }}>
+            <b>自动刷新密钥</b>
+            <div
+              className="af-mono"
+              style={{
+                fontSize: "var(--fs-12)",
+                color: "var(--color-text-secondary)",
+                marginTop: "3px",
+              }}
+            >
+              开启时剩余 ≤ 120 s 自动轮换 · 旧密钥宽限 120 s
+            </div>
+          </div>
+          <span
+            className={switches.autoRefresh ? "af-switch af-switch-on" : "af-switch"}
+            role="switch"
+            aria-checked={switches.autoRefresh ? "true" : "false"}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onToggle();
+              }
+            }}
+          >
+            <i></i>
+          </span>
+        </div>
+        <div className="af-alert af-alert-warn" style={{ margin: "16px 0 0" }}>
+          <div className="af-alert-t">轮换状态：自动轮换已暂停</div>
+          <div className="af-alert-b">
+            存在待确认 /
+            进行中会话时暂停轮换，避免「用户正念密钥，界面却换了」。关闭自动刷新后仅到期失效，不自动生成新密钥。
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* 临时密钥卡实化分支（U-R-03 T3，C-4/F4）：数据源 = key-rotated 事件（后台轮换与
+   key_rotate_now 手动刷新共用面）→ 组件态 {plaintext,prefix,expires_at}——G4：明文
+   禁入 store 长驻/日志，组件卸载即随态销毁（切视图回来显示空、复制走壳内缓存面，
+   为钉定机制的设计代价，已报备）。倒计时 = expires_at（权威）− 本地钟（1s tick 展示
+   折算）；环进度以「事件到达时刻≈新钥签发时刻」近似 TTL 全长（载荷无签发时刻字段）。
+   宽限期提示：key-rotated 载荷无 grace 字段（keyring.rs RotatedPayload 实文核对），
+   按钉定口径不显示。 */
+function TempKeyCardLive() {
+  const [key, setKey] = useState<KeyRotatedPayload | null>(null);
+  const [arrivedAt, setArrivedAt] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const [hint, setHint] = useState<string | null>(null);
+  const [rotating, setRotating] = useState(false);
+  // 轮换暂停展示（FR-3.6b 真实投影）：判定源与 KeyringPauseBridge 同式
+  const paused = useSessionStore((s) => s.incomingRequest !== null || s.state === "transferring");
+
+  useEffect(() => {
+    let alive = true;
+    let un: (() => void) | null = null;
+    void onKeyRotated((p) => {
+      if (!alive) return;
+      setKey(p);
+      setArrivedAt(Date.now());
+    }).then((u) => {
+      if (alive) un = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      un?.();
+    };
+  }, []);
+
+  // 1s tick 只驱动倒计时数字/环偏移的重渲染，不触碰密钥态
+  useEffect(() => {
+    const h = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(h);
+  }, []);
+
+  const expiresMs = key ? Date.parse(key.expires_at) : Number.NaN;
+  const remainingMs = Number.isNaN(expiresMs) ? 0 : Math.max(0, expiresMs - now);
+  const totalMs = Number.isNaN(expiresMs) ? 1 : Math.max(1, expiresMs - arrivedAt);
+  const remainingSec = Math.floor(remainingMs / 1000);
+  const countdown = `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(
+    remainingSec % 60,
+  ).padStart(2, "0")}`;
+  // 环周长 276（静态稿同值）；偏移 = 已流逝占比（0=满环）
+  const dashOffset = 276 * (1 - Math.min(1, remainingMs / totalMs));
+
+  const copy = () => {
+    void keyCopyCurrent()
+      .then((p) => {
+        if (p === null) {
+          setHint("密钥未就绪：等待首次生成或轮换");
+          return;
+        }
+        // 剪贴板写入沿 SendScreen 粘贴钮既有 catch 静默口径，失败落提示行
+        void navigator.clipboard
+          .writeText(p)
+          .then(() => setHint("已复制到剪贴板"))
+          .catch(() => setHint("复制失败：剪贴板不可用"));
+      })
+      .catch(() => setHint("复制失败：读取密钥出错"));
+  };
+
+  const rotate = () => {
+    if (rotating) return;
+    setRotating(true);
+    setHint(null);
+    void keyRotateNow()
+      .catch((err) => {
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR";
+        setHint(`刷新失败：${code}`);
+      })
+      .finally(() => setRotating(false));
+  };
+
+  return (
+    <div className="af-card" style={{ marginBottom: 0 }}>
+      <div className="af-card-h">
+        <span className="af-card-t">临时密钥</span>
+        <span className="af-tag">单次有效 · 绑定本机</span>
+      </div>
+      <div className="af-card-b">
+        <div style={{ display: "flex", gap: "28px", alignItems: "center" }}>
+          <div style={{ position: "relative", width: "104px", height: "104px", flex: "none" }}>
+            <svg
+              width="104"
+              height="104"
+              viewBox="0 0 104 104"
+              style={{ transform: "rotate(-90deg)" }}
+              aria-hidden="true"
+            >
+              <circle
+                cx="52"
+                cy="52"
+                r="44"
+                fill="none"
+                style={{ stroke: "var(--color-border)" }}
+                strokeWidth="6"
+              />
+              <circle
+                cx="52"
+                cy="52"
+                r="44"
+                fill="none"
+                style={{ stroke: "var(--color-action-primary)" }}
+                strokeWidth="6"
+                strokeDasharray="276"
+                strokeDashoffset={dashOffset}
+                strokeLinecap="butt"
+              />
+            </svg>
+            <div
+              className="af-mono"
+              style={{
+                position: "absolute",
+                inset: 0,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: "var(--fs-18)",
+                fontWeight: 700,
+                color: "var(--color-text-primary)",
+              }}
+            >
+              {key ? countdown : "--:--"}
+              <small
+                style={{
+                  fontSize: "var(--fs-9)",
+                  color: "var(--color-text-secondary)",
+                  marginTop: "2px",
+                }}
+              >
+                剩余
+              </small>
+            </div>
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {key ? (
+              <>
+                <div
+                  className="af-mono"
+                  style={{
+                    fontSize: "var(--fs-15)",
+                    fontWeight: 700,
+                    letterSpacing: "1px",
+                    color: "var(--color-text-primary)",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  {key.plaintext}
+                </div>
+                <div
+                  className="af-mono"
+                  style={{
+                    fontSize: "var(--fs-11)",
+                    color: "var(--color-text-secondary)",
+                    margin: "8px 0 14px",
+                  }}
+                >
+                  密钥前缀 {key.prefix} · 剩余 ≤ 120 s 自动轮换，旧密钥宽限 120 s
+                </div>
+              </>
+            ) : (
+              <div
+                className="af-mono"
+                style={{
+                  fontSize: "var(--fs-13)",
+                  color: "var(--color-text-secondary)",
+                  margin: "8px 0 14px",
+                }}
+              >
+                密钥未就绪 · 等待首次生成（可点「立即刷新」立即建钥）
+              </div>
+            )}
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <Button variant="default" size="sm" onClick={copy}>
+                复制密钥
+              </Button>
+              <Button variant="default" size="sm" disabled={rotating} onClick={rotate}>
+                {rotating ? "刷新中…" : "立即刷新（旧密钥立即失效）"}
+              </Button>
+            </div>
+            {hint && (
+              <div
+                className="af-mono"
+                style={{
+                  fontSize: "var(--fs-11)",
+                  color: "var(--color-text-secondary)",
+                  marginTop: "8px",
+                }}
+              >
+                {hint}
+              </div>
+            )}
+          </div>
+        </div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginTop: "18px",
+            padding: "14px 18px",
+            border: "1px solid var(--color-border)",
+            borderRadius: "4px",
+            background: "var(--color-bg-surface)",
+          }}
+        >
+          <div style={{ fontSize: "var(--fs-14)", color: "var(--color-text-primary)" }}>
+            <b>自动轮换</b>
+            <div
+              className="af-mono"
+              style={{
+                fontSize: "var(--fs-12)",
+                color: "var(--color-text-secondary)",
+                marginTop: "3px",
+              }}
+            >
+              剩余 ≤ 120 s 自动生成新钥 · 旧密钥宽限 120 s（宽限面由服务端承载）
+            </div>
+          </div>
+        </div>
+        {paused && (
+          <div className="af-alert af-alert-warn" style={{ margin: "16px 0 0" }}>
+            <div className="af-alert-t">轮换状态：自动轮换已暂停</div>
+            <div className="af-alert-b">
+              存在待确认 /
+              进行中会话，自动轮换暂停以免「用户正念密钥，界面却换了」；会话结束自动恢复。
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }

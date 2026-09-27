@@ -82,7 +82,7 @@ pub fn run() {
         // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）+ U-C-04 T1 两命令（C-1 设置面）
         // + U-C-04 T2 一命令（C-4：connect.candidates 帧转发 pending 表）
         // + U-R-02 T1 两命令（C-2/C-4：接收应答起跑/取消）+ T2 一命令（C-3/C-4：探针计数）
-        // + U-R-03 T1 三命令（C-2：手动轮换/复制明文/暂停桥）
+        // + U-R-03 T1 三命令（C-2：手动轮换/复制明文/暂停桥）+ T3 一命令（C-4/F9：打开接收目录）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -102,7 +102,8 @@ pub fn run() {
             commands::probe_counts,
             commands::key_rotate_now,
             commands::key_copy_current,
-            commands::keyring_set_paused
+            commands::keyring_set_paused,
+            commands::open_recv_dir
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

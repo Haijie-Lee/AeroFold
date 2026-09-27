@@ -1,6 +1,11 @@
 import { useEffect, useState, type ReactNode, type JSX } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
+import {
   useAppStore,
   useSenderStore,
   useSessionStore,
@@ -376,6 +381,59 @@ function KeyringPauseBridge(): null {
   return null;
 }
 
+/* ---- U-R-03 T3（C-4/FR-5.1/FR-5.5）：系统通知桥 ----
+   NotificationBridge：pair.request（store.incomingRequest 位）→「{设备名} 请求发送 {n} 个
+   文件」；recv-event session-done →「接收完成：{files_verified} 个文件」。权限首启申请
+   （isPermissionGranted → requestPermission）。浏览器/demo 零进（isTauri 闸）。
+   通知点击聚焦（plan F8 目标）偏差报备：plugin-notification 2.5.0 实文（JS 导出面与
+   Rust crate 双核，2026-09-27 核对）无 onNotificationClicked，onAction 仅 mobile——桌面
+   点击事件无 API 面，本项不实现、挂 T5 登记批；capabilities 窗口三权限保留（T0 单源面）。 */
+
+// 权限授予态（模块级单窗面：mount 申请一次，incomingRequest 臂共用；store 不可入——
+// 通知权限非 UI 态）
+let notifyGranted = false;
+
+function NotificationBridge(): null {
+  const incomingRequest = useSessionStore((s) => s.incomingRequest);
+
+  // 权限首启申请 + session-done 完成通知订阅（mount 一次；onRecvEvent 多播——RecvBridge
+  // 同名订阅并存互不影响）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      let granted = await isPermissionGranted();
+      if (!granted) granted = (await requestPermission()) === "granted";
+      if (alive) notifyGranted = granted;
+    })();
+    void onRecvEvent((p) => {
+      if (p.type !== "session-done" || !notifyGranted) return;
+      sendNotification({ title: "接收完成", body: `已校验 ${p.files_verified} 个文件` });
+    }).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // pair.request 到达通知（FR-5.1）：弹窗本体由 AwaitingConsentDialog 承接，此桥只发
+  // 通知；name 缺失兜底 device_id（ws.ts 宽容解析可落空串）
+  useEffect(() => {
+    if (!isTauri() || incomingRequest === null || !notifyGranted) return;
+    const name = incomingRequest.sender.name || incomingRequest.sender.device_id;
+    sendNotification({
+      title: "AeroFold 接收请求",
+      body: `${name} 请求发送 ${incomingRequest.files.length} 个文件`,
+    });
+  }, [incomingRequest]);
+
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -410,10 +468,12 @@ export default function App() {
 
   return (
     <div>
-      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥（顶层常驻，无渲染输出） */}
+      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥 + 系统通知桥
+          （顶层常驻，无渲染输出） */}
       <SendBridge />
       <RecvBridge />
       <KeyringPauseBridge />
+      <NotificationBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">
