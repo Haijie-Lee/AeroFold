@@ -224,6 +224,27 @@ pub fn answer_status(session_id: &str) -> &'static str {
     }
 }
 
+// ---- T4 引擎层互证测试钩子（U-R-02 T4；形态报备见 doc） ----
+
+/// 以 [`answer_start`] 同款注册形态（先在册后可取消）置入「运行中」会话：oneshot 发送
+/// 端入取消表、接收端交调用方。存在缘由 = AppHandle 豁免（U-C-04 判例——answer_start
+/// 壳需真 AppHandle emit，tests/answer_interop.rs 不穿命令壳）下 cancel 表生命周期的
+/// 引擎层等价入口；`#[doc(hidden)]` 禁生产消费（生产注册位 = answer_start 内，行为由
+/// T6 live_smoke 背书）。
+#[doc(hidden)]
+pub fn test_register_session(session_id: &str) -> oneshot::Receiver<()> {
+    let short = short_id(session_id);
+    let (tx, rx) = oneshot::channel::<()>();
+    answers().lock().unwrap().insert(
+        short.clone(),
+        RecvHandle {
+            cancel: tx,
+            session_short: short,
+        },
+    );
+    rx
+}
+
 // ---- C-2 数据面连接二型归一（send_engine SendConn 对偶） ----
 
 /// run_recv 泛型面要求单一具体类型，answer 两分支的产物（RelayConn / QuicConn）经
