@@ -1,5 +1,8 @@
 pub mod commands;
 pub mod identity;
+// U-R-03 T1（plan §5-T1/C-2）：临时密钥轮换器（decide 纯函数+rotate 端点+暂停桥）；
+// 命令三件注册见 generate_handler，后台循环在 setup 启动
+pub mod keyring;
 pub mod presence;
 // U-R-02 T2（plan §5-T2/C-3）：探针接收器（punch 帧回显+计数，1:1 禁放大）；
 // probe_counts 命令注册见 generate_handler
@@ -34,7 +37,11 @@ pub fn run() {
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
             TrayIconBuilder::with_id("aerofold-tray")
-                .icon(app.default_window_icon().expect("default icon embedded").clone())
+                .icon(
+                    app.default_window_icon()
+                        .expect("default icon embedded")
+                        .clone(),
+                )
                 .tooltip("AeroFold")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
@@ -57,6 +64,9 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
+            // U-R-03 T1（C-2/F15）：密钥轮换后台循环启动（token 缺失 60s 退避自愈；
+            // 暂停面经 keyring_set_paused 由前端桥接——FR-3.6b）
+            crate::keyring::start(app.handle().clone());
             Ok(())
         })
         // 关窗=隐藏驻留（FR-5.2 常驻面）：prevent_close 拦截销毁 + hide——退出唯一
@@ -72,6 +82,7 @@ pub fn run() {
         // + U-C-03 T3 一命令（§9-2 裁定①：WS 鉴权腿闭合）+ U-C-04 T1 两命令（C-1 设置面）
         // + U-C-04 T2 一命令（C-4：connect.candidates 帧转发 pending 表）
         // + U-R-02 T1 两命令（C-2/C-4：接收应答起跑/取消）+ T2 一命令（C-3/C-4：探针计数）
+        // + U-R-03 T1 三命令（C-2：手动轮换/复制明文/暂停桥）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -88,7 +99,10 @@ pub fn run() {
             commands::punch_peer_candidates,
             commands::answer_start,
             commands::answer_cancel,
-            commands::probe_counts
+            commands::probe_counts,
+            commands::key_rotate_now,
+            commands::key_copy_current,
+            commands::keyring_set_paused
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

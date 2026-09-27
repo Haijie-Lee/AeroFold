@@ -525,6 +525,49 @@ pub fn set_settings(
     Ok(s)
 }
 
+// ---- U-R-03 T1（C-2）：密钥轮换三命令 ----
+
+/// key_rotate_now 壳（FR-3.6c 手动刷新）：fetch current → rotate immediate=true
+///（旧钥即刻 revoked）/无钥 create 自举；成功即更新内存明文缓存 + emit key-rotated
+///（与后台轮换同一事件面，前端密钥卡 listen 单源）。明文经事件与缓存走（G4：返回值
+/// 不带明文，复制面唯一入口 key_copy_current）。
+#[tauri::command]
+pub async fn key_rotate_now(app: tauri::AppHandle) -> Result<crate::keyring::KeyState, CmdError> {
+    let token = device_token(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    let base = server_base();
+    let current = crate::keyring::fetch_current(&client, &base, &token)
+        .await
+        .map_err(to_cmd_error)?;
+    let rotated = match &current {
+        Some(k) => crate::keyring::rotate_key(&client, &base, &token, &k.key_id, true).await,
+        None => {
+            crate::keyring::create_key(&client, &base, &token, crate::keyring::DEFAULT_TTL_TARGET)
+                .await
+        }
+    }
+    .map_err(to_cmd_error)?;
+    if let Some(payload) = crate::keyring::cache_and_payload(&rotated) {
+        use tauri::Emitter;
+        let _ = app.emit("key-rotated", &payload);
+    }
+    Ok(rotated)
+}
+
+/// key_copy_current 壳（FR-3.3 一键复制）：明文内存缓存单源读取（G4：不落盘不入
+/// 日志；无钥 None——前端按无钥态呈现）。
+#[tauri::command]
+pub fn key_copy_current() -> Option<String> {
+    crate::keyring::current_plaintext()
+}
+
+/// keyring_set_paused 壳（FR-3.6b 暂停桥）：App.tsx 在 incomingRequest/transferring
+/// 时 invoke true；AtomicBool 静态单源在 keyring（纯置位，幂等）。
+#[tauri::command]
+pub fn keyring_set_paused(paused: bool) {
+    crate::keyring::set_paused(paused);
+}
+
 // ---- U-C-04 T2（C-4）：WS connect.candidates 帧转发 ----
 
 /// punch_peer_candidates 壳（C-4）：ws.ts dispatch 的 connect.candidates 帧

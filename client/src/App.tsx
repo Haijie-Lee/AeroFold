@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode, type JSX } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   useAppStore,
   useSenderStore,
@@ -357,6 +358,24 @@ function RecvBridge(): null {
   return null;
 }
 
+/* ---- U-R-03 T1（C-2/F2）：密钥轮换暂停桥 ----
+   KeyringPauseBridge：Rust 后台循环读不到 TS store（跨语言态），此桥把「会话忙」
+   投影到壳内 AtomicBool——incomingRequest≠null（待确认弹窗在案）或 state=="transferring"
+   （会话进行中）时暂停自动轮换（FR-3.6b：轮换打断确认/传输 = 密钥换血拒收）；
+   浏览器/demo 零进（isTauri 闸）。 */
+function KeyringPauseBridge(): null {
+  const incomingRequest = useSessionStore((s) => s.incomingRequest);
+  const state = useSessionStore((s) => s.state);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const busy = incomingRequest !== null || state === "transferring";
+    void invoke("keyring_set_paused", { paused: busy }).catch(() => {
+      /* 壳内命令恒成功（纯置位）；catch 仅防未注册态 reject 冒泡 */
+    });
+  }, [incomingRequest, state]);
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -391,9 +410,10 @@ export default function App() {
 
   return (
     <div>
-      {/* T3 触发闸 + send-event 桥 + recv-event 桥（顶层常驻，无渲染输出） */}
+      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥（顶层常驻，无渲染输出） */}
       <SendBridge />
       <RecvBridge />
+      <KeyringPauseBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">

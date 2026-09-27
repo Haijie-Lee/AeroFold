@@ -35,6 +35,9 @@ ed25519-dalek = { version = "2.2", features = ["rand_core"] }
 rand = "0.8"
 base64 = "0.23.1"
 sha2 = "0.10"
+# U-R-03 T1（C-2）：expires_at RFC3339 解析（剩余 TTL 换算腿）；0.3.55 已在 lock
+# 传递依赖，零新下载面；default-features 关闭恰留 std+parsing（禁拉 macros/格式化面）
+time = { version = "0.3", default-features = false, features = ["std", "parsing"] }
 # U-C-03 C-1：跨 workspace path 依赖接入发送链四件；path 依赖禁写版本/特性字段（禁版本双源），
 # crates 侧 workspace=true 继承由根 workspace 解析（T0 cargo check 实证）
 aerofold-transport = { path = "../../crates/aerofold-transport" }

@@ -110,6 +110,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
+ "time",
  "tokio",
  "tokio-tungstenite",
 ]
