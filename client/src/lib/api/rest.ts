@@ -240,6 +240,49 @@ export async function rejectSession(sessionId: string, reason: string): Promise<
   if (!res.ok) throw new Error(`session reject failed: HTTP ${res.status}`);
 }
 
+/* ---- 白名单三封装（U-R-03 T2，契约 §3.4）----
+   字段名/包络 = server/internal/httpapi/allowlist.go 实文（2026-09-27 核对）：
+   列表 {entries:[{sender_device_id,fingerprint,created_at,last_delivered_at}],cursor}
+   （last_delivered_at 无会话为 null）；POST body {sender_device_id,public_key_fingerprint}
+   → 201 {}；DELETE /{sender_device_id} → 200 {}（幂等，无 404 面）。 */
+
+export interface AllowlistEntry {
+  sender_device_id: string;
+  fingerprint: string;
+  created_at: string;
+  last_delivered_at: string | null;
+}
+
+export interface AllowlistResp {
+  entries: AllowlistEntry[];
+  cursor: string;
+}
+
+export async function getAllowlist(cursor?: string): Promise<AllowlistResp> {
+  const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  const res = await apiFetch(`/api/v1/allowlist${qs}`);
+  if (!res.ok) throw new Error(`allowlist get failed: HTTP ${res.status}`);
+  return (await res.json()) as AllowlistResp;
+}
+
+export async function addAllowlist(sender: string, fingerprint: string): Promise<void> {
+  const res = await apiFetch("/api/v1/allowlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sender_device_id: sender, public_key_fingerprint: fingerprint }),
+  });
+  if (!res.ok) throw new Error(`allowlist add failed: HTTP ${res.status}`);
+}
+
+export async function removeAllowlist(sender: string): Promise<void> {
+  // encodeURIComponent 兜底：服务端校验 charset [A-Za-z0-9_-] 本就 URL 安全，
+  // 编码仅为防御非契约路径段进 URL（chi 单段匹配语义）
+  const res = await apiFetch(`/api/v1/allowlist/${encodeURIComponent(sender)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`allowlist remove failed: HTTP ${res.status}`);
+}
+
 /* /__mock 控制面（MOCK-ONLY，免鉴权） */
 
 /** @internal demo-only——生产路径禁用（U-C-03 退场闸） */

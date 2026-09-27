@@ -1,9 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import { isTauri } from "../lib/api/invoke";
+import { addAllowlist, getAllowlist, removeAllowlist, type AllowlistEntry } from "../lib/api/rest";
 
-/* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建（纯静态；槽位表为字面 5 行 JSX，禁 .map）
-   开关为纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转，关联静态文案联动挂起 M3+。 */
+/* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建。
+   U-R-03 起接收侧静态壳按 plan 逐卡实化（发送侧零动）：白名单卡（T2）isTauri 分支
+   真数据（GET/POST/DELETE /api/v1/allowlist），浏览器分支保留静态壳——client-mock
+   无 allowlist 端点（reconcile/registry.go 仅登记「接收端域」），浏览器真数据必 404，
+   双态不沿用 SendScreen「数据层共用」模式（其成立前提=mock 有对位端点）。槽位/暂停
+   卡与开关交互仍为 D-24 纯组件态演示（实化范围以 plan §5 为准，挂起后续批）。 */
 export function ReceiveScreen() {
   /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
   const [switches, setSwitches] = useState({
@@ -456,93 +462,323 @@ export function ReceiveScreen() {
         <span className="af-tag">未暂停 · 正常待命中</span>
       </div>
 
-      <div className="af-card" style={{ marginTop: "24px" }}>
-        <div className="af-card-h">
-          <span className="af-card-t">发送端白名单</span>
-          <span className="af-card-d">
-            固定密钥免确认的强制叠加项 · 绑定设备公钥指纹而非设备名 / IP
-          </span>
-          <div className="af-card-h-right">
-            <Button variant="primary" size="sm">
-              + 录入设备指纹
-            </Button>
-          </div>
-        </div>
-        <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
-          <div className="af-tbl-wrap">
-            <table className="af-tbl">
-              <thead>
-                <tr>
-                  <th>设备名</th>
-                  <th>平台</th>
-                  <th>公钥指纹</th>
-                  <th>最近投递</th>
-                  <th>状态</th>
-                  <th style={{ width: "100px" }}>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>
-                    <b>WIN-OFFICE-BJ</b>
-                  </td>
-                  <td>
-                    <span className="af-tag">Windows</span>
-                  </td>
-                  <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
-                    3F:9A:C2:8E:…
-                  </td>
-                  <td className="af-num">今天 14:02</td>
-                  <td>
-                    <span className="inline-flex items-center gap-2">
-                      <StatusDot state="online" />
-                      已授权
-                    </span>
-                  </td>
-                  <td>
-                    <Button variant="ghost" size="sm">
-                      移除
-                    </Button>
-                  </td>
-                </tr>
-                <tr>
-                  <td>
-                    <b>Lab-WS-01</b>
-                  </td>
-                  <td>
-                    <span className="af-tag">Windows</span>
-                  </td>
-                  <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
-                    7C:21:99:0B:…
-                  </td>
-                  <td className="af-num">今天 11:20</td>
-                  <td>
-                    <span className="inline-flex items-center gap-2">
-                      <StatusDot state="online" />
-                      已授权
-                    </span>
-                  </td>
-                  <td>
-                    <Button variant="ghost" size="sm">
-                      移除
-                    </Button>
-                  </td>
-                </tr>
-                <tr>
-                  <td
-                    colSpan={6}
-                    className="af-mono"
-                    style={{ fontSize: "var(--fs-12)", lineHeight: 2 }}
-                  >
-                    非白名单设备即使密钥正确，也一律降级为人工确认（不直接拒绝）·
-                    变更即时生效，不影响进行中会话
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+      {/* 白名单卡（U-R-03 T2）：isTauri 真数据 / 浏览器保留静态壳（demo 面，JSX 原样） */}
+      {isTauri() ? <AllowlistCardLive /> : <AllowlistCardStatic />}
     </section>
   );
+}
+
+/* 浏览器/demo 分支静态壳：原白名单卡 JSX 原样内迁（demo 线零改动面） */
+function AllowlistCardStatic() {
+  return (
+    <div className="af-card" style={{ marginTop: "24px" }}>
+      <div className="af-card-h">
+        <span className="af-card-t">发送端白名单</span>
+        <span className="af-card-d">
+          固定密钥免确认的强制叠加项 · 绑定设备公钥指纹而非设备名 / IP
+        </span>
+        <div className="af-card-h-right">
+          <Button variant="primary" size="sm">
+            + 录入设备指纹
+          </Button>
+        </div>
+      </div>
+      <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+        <div className="af-tbl-wrap">
+          <table className="af-tbl">
+            <thead>
+              <tr>
+                <th>设备名</th>
+                <th>平台</th>
+                <th>公钥指纹</th>
+                <th>最近投递</th>
+                <th>状态</th>
+                <th style={{ width: "100px" }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <b>WIN-OFFICE-BJ</b>
+                </td>
+                <td>
+                  <span className="af-tag">Windows</span>
+                </td>
+                <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                  3F:9A:C2:8E:…
+                </td>
+                <td className="af-num">今天 14:02</td>
+                <td>
+                  <span className="inline-flex items-center gap-2">
+                    <StatusDot state="online" />
+                    已授权
+                  </span>
+                </td>
+                <td>
+                  <Button variant="ghost" size="sm">
+                    移除
+                  </Button>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <b>Lab-WS-01</b>
+                </td>
+                <td>
+                  <span className="af-tag">Windows</span>
+                </td>
+                <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                  7C:21:99:0B:…
+                </td>
+                <td className="af-num">今天 11:20</td>
+                <td>
+                  <span className="inline-flex items-center gap-2">
+                    <StatusDot state="online" />
+                    已授权
+                  </span>
+                </td>
+                <td>
+                  <Button variant="ghost" size="sm">
+                    移除
+                  </Button>
+                </td>
+              </tr>
+              <tr>
+                <td
+                  colSpan={6}
+                  className="af-mono"
+                  style={{ fontSize: "var(--fs-12)", lineHeight: 2 }}
+                >
+                  非白名单设备即使密钥正确，也一律降级为人工确认（不直接拒绝）·
+                  变更即时生效，不影响进行中会话
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* 白名单卡实化分支（U-R-03 T2，契约 §3.4）：数据源 = GET/POST/DELETE /api/v1/allowlist
+   （rest.ts 三封装，apiFetch 双形态鉴权自理）。列取实文四字段（sender_device_id/fingerprint
+   缩略 8 位/last_delivered_at/操作）——静态壳的设备名/平台/状态列在契约载荷无源，不伪造。
+   移除确认 = 行内两击（首击置 confirmId 换「确认移除」，再击执行）；录入表单前端校验
+   文案逐字对齐 allowlist.go 400 面（:139/:142/:145 三条 literal）。 */
+function AllowlistCardLive() {
+  const [entries, setEntries] = useState<AllowlistEntry[] | null>(null);
+  const [cursor, setCursor] = useState("");
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [sender, setSender] = useState("");
+  const [fingerprint, setFingerprint] = useState("");
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  const loadPage = (c: string) => {
+    void getAllowlist(c || undefined)
+      .then((r) => {
+        // cursor 非空 = 加载更多追加；空 = 首页/变更后刷新整表
+        setEntries((prev) => (c ? [...(prev ?? []), ...r.entries] : r.entries));
+        setCursor(r.cursor);
+        setLoadErr(null);
+      })
+      .catch((e) => setLoadErr(String(e)));
+  };
+
+  useEffect(() => {
+    loadPage("");
+  }, []);
+
+  const submit = () => {
+    // 文案逐字 = allowlist.go writeError message（:139/:142/:145）——前端先行拦下
+    // 同一 400 面，文案不二义
+    if (sender === "") {
+      setFormErr("sender_device_id is required");
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]+$/.test(sender)) {
+      setFormErr("sender_device_id contains invalid characters");
+      return;
+    }
+    if (!/^[0-9a-f]{64}$/.test(fingerprint)) {
+      setFormErr("public_key_fingerprint must be 64 lowercase hex characters");
+      return;
+    }
+    setFormErr(null);
+    setBusy(true);
+    void addAllowlist(sender, fingerprint)
+      .then(() => {
+        setSender("");
+        setFingerprint("");
+        setFormOpen(false);
+        loadPage("");
+      })
+      .catch((e) => setFormErr(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const remove = (deviceId: string) => {
+    if (confirmId !== deviceId) {
+      setConfirmId(deviceId); // 首击仅置确认位（换行内按钮文案），不发生请求
+      return;
+    }
+    setConfirmId(null);
+    setBusy(true);
+    void removeAllowlist(deviceId)
+      .then(() => loadPage(""))
+      .catch((e) => setLoadErr(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="af-card" style={{ marginTop: "24px" }}>
+      <div className="af-card-h">
+        <span className="af-card-t">发送端白名单</span>
+        <span className="af-card-d">
+          固定密钥免确认的强制叠加项 · 绑定设备公钥指纹而非设备名 / IP
+        </span>
+        <div className="af-card-h-right">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              setFormOpen(!formOpen);
+              setFormErr(null);
+            }}
+          >
+            {formOpen ? "收起录入" : "+ 录入设备指纹"}
+          </Button>
+        </div>
+      </div>
+      <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+        {formOpen && (
+          <div
+            style={{
+              border: "1px dashed var(--color-text-secondary)",
+              borderRadius: "4px",
+              padding: "14px 18px",
+              margin: "14px 0",
+              display: "flex",
+              gap: "10px",
+              alignItems: "center",
+              flexWrap: "wrap",
+            }}
+          >
+            <input
+              className="af-input"
+              style={{ flex: "1", minWidth: "160px", fontSize: "var(--fs-12)" }}
+              placeholder="sender_device_id（发送端设备号）"
+              value={sender}
+              onChange={(e) => setSender(e.target.value.trim())}
+            />
+            <input
+              className="af-input af-mono"
+              style={{ flex: "2", minWidth: "280px", fontSize: "var(--fs-12)" }}
+              placeholder="public_key_fingerprint（64 位小写 hex）"
+              value={fingerprint}
+              onChange={(e) => setFingerprint(e.target.value.trim())}
+            />
+            <Button variant="default" size="sm" disabled={busy} onClick={submit}>
+              {busy ? "提交中…" : "录入"}
+            </Button>
+          </div>
+        )}
+        {formErr && (
+          <div className="af-alert af-alert-warn" style={{ margin: "0 0 14px" }}>
+            <div className="af-alert-t">录入被拒</div>
+            <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
+              {formErr}
+            </div>
+          </div>
+        )}
+        {loadErr && (
+          <div className="af-alert af-alert-warn" style={{ margin: "0 0 14px" }}>
+            <div className="af-alert-t">白名单加载失败</div>
+            <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
+              {loadErr}
+            </div>
+          </div>
+        )}
+        <div className="af-tbl-wrap">
+          <table className="af-tbl">
+            <thead>
+              <tr>
+                <th>设备</th>
+                <th>公钥指纹</th>
+                <th>最近投递</th>
+                <th style={{ width: "120px" }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries === null ? (
+                <tr>
+                  <td colSpan={4} className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                    加载中…
+                  </td>
+                </tr>
+              ) : entries.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                    白名单为空 · 非白名单设备将一律走人工确认
+                  </td>
+                </tr>
+              ) : (
+                entries.map((e) => (
+                  <tr key={e.sender_device_id}>
+                    <td>
+                      <b className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                        {e.sender_device_id}
+                      </b>
+                    </td>
+                    <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                      {e.fingerprint.slice(0, 8)}…
+                    </td>
+                    <td className="af-num">{fmtDelivered(e.last_delivered_at)}</td>
+                    <td>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => remove(e.sender_device_id)}
+                      >
+                        {confirmId === e.sender_device_id ? "确认移除" : "移除"}
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+              <tr>
+                <td
+                  colSpan={4}
+                  className="af-mono"
+                  style={{ fontSize: "var(--fs-12)", lineHeight: 2 }}
+                >
+                  非白名单设备即使密钥正确，也一律降级为人工确认（不直接拒绝）·
+                  变更即时生效，不影响进行中会话
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        {cursor !== "" && (
+          <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 14px" }}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => loadPage(cursor)}>
+              加载更多
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* 最近投递格式化：null（无会话）→ —；RFC3339 → 本地时区可读形态；坏值原样显
+   （禁伪造占位日期）。 */
+function fmtDelivered(iso: string | null): string {
+  if (iso === null) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
