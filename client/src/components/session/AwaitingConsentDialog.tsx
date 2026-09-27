@@ -29,6 +29,12 @@ import { answerStart, getSettings } from "../../lib/api/invoke";
 // reject body 的 reason 契约 §3.6 必填 ≤256；无 reason 采集面，取简固定文案
 const REJECT_REASON = "declined by receiver";
 
+// 409 死锁闸（U-R-02 终审 Fix-1）：server accept 一次性迁移非幂等（sessions.go 非
+// pending 再 accept → 409 SESSION_STATE_CONFLICT），链失败（如 offer 15s 超时）后重试
+// 若重复 POST accept 必吃 409 死锁。req 级 acceptedDone：已 accept 的 session 重试跳过
+// accept 直入 offer 等待——409=已 accepted（本端或前次成功），继续 offer 链。
+const acceptedDone = new Set<string>();
+
 // guest offer 等待窗（任务钉：15s 超时）与轮询步长；窗尽走 GET relay-offer 兜底
 const OFFER_WAIT_MS = 15_000;
 const OFFER_POLL_MS = 200;
@@ -123,7 +129,11 @@ export default function AwaitingConsentDialog() {
         return;
       }
       try {
-        await acceptSession(req.session_id);
+        // 已 accept 过（本组件前次链尝试）不重复 POST：重试直入 offer 等待（Fix-1 闸）
+        if (!acceptedDone.has(req.session_id)) {
+          await acceptSession(req.session_id);
+          acceptedDone.add(req.session_id);
+        }
         // offer 到达后起跑接收应答（strict 读壳内持久化开关；recvRoot Rust 派生零传参）
         const offer = await waitForGuestOffer(req.session_id);
         const strict = (await getSettings()).strict_direct;
@@ -144,7 +154,15 @@ export default function AwaitingConsentDialog() {
         useSessionStore.getState().set({ incomingRequest: null });
       } catch (err) {
         console.error("[aerofold-consent] accept/answer 链失败：", err);
-        setOfferError(err instanceof Error ? err.message : String(err));
+        // G4 对齐（send 线 App.tsx SendBridge catch 同纪律，终审 Fix-3）：禁直显
+        // err.message（REST/invoke 报错可含完整 session_id 的 URL 路径/本机路径）——
+        // 只取 err.code 短码入 UI（无 code 的 REST fetch Error 落 INTERNAL_ERROR
+        // 兜底码，原文只进 console 不上屏；三分类码中文映射在 SessionCard failed 臂）
+        setOfferError(
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR",
+        );
         // 不清 incomingRequest：弹窗保持，用户可重试 accept
       } finally {
         setPending(false);

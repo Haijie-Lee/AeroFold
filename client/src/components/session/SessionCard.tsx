@@ -194,7 +194,13 @@ export default function SessionCard() {
           <div style={{ marginTop: "8px", fontSize: "var(--fs-14)" }}>
             {state === "completed" ? (
               <b style={{ color: "var(--color-state-success)" }}>
-                传输完成 · 共 {fmtSize(progress.total_bytes)}
+                {/* 终审 Fix-4：字节面按线取源——接收会话（recvProgress 非空）用 recv 线
+                    session-done 落档 bytes_total（send 线 progress 对接收线恒 0 → 0B 卡
+                    根因）；引擎无源（0）隐藏字节数，禁伪造 0B（G 纪律）。发送线不变。 */}
+                传输完成
+                {recvProgress
+                  ? recvProgress.bytes_total > 0 && ` · 共 ${fmtSize(recvProgress.bytes_total)}`
+                  : ` · 共 ${fmtSize(progress.total_bytes)}`}
               </b>
             ) : (
               <b style={{ color: "var(--color-state-danger)" }}>

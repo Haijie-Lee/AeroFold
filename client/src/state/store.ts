@@ -113,6 +113,10 @@ export interface RecvProgress {
   total_in_file: number;
   files_verified: number;
   done: boolean;
+  // 接收总字节（终审 Fix-4）：session-done 事件落档（App.tsx RecvBridge），接收卡
+  // completed 字节面唯一 recv 源——send 线 progress 对接收线恒 0（0B 卡根因）；
+  // 0=引擎无源，UI 隐藏字节数（禁伪造 0B）
+  bytes_total: number;
 }
 
 interface SessionStore {

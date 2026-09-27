@@ -281,6 +281,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           total_in_file: 0,
           files_verified: 0,
           done: false,
+          bytes_total: 0, // 引擎无源期占 0：UI 侧 0=隐藏字节面（store.ts Fix-4 注记）
         },
         lastReason: null,
       });
@@ -293,6 +294,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           total_in_file: p.total_in_file,
           files_verified: st.recvProgress?.files_verified ?? 0,
           done: false,
+          bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
         },
       });
       break;
@@ -305,6 +307,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           total_in_file: st.recvProgress?.total_in_file ?? 0,
           files_verified: (st.recvProgress?.files_verified ?? 0) + 1,
           done: false,
+          bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
         },
       });
       break;
@@ -317,6 +320,8 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           total_in_file: st.recvProgress?.total_in_file ?? 0,
           files_verified: p.files_verified,
           done: true,
+          // 接收总字节落档（终审 Fix-4）：SessionCard completed 字节面唯一 recv 源
+          bytes_total: p.bytes_total,
         },
       });
       break;

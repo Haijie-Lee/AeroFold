@@ -226,7 +226,14 @@ function dispatchToStore(ev: WSEvent): void {
       st.set({ state: "rejected", lastReason: payloadStr(p, "reason") });
       break;
     case "pair.timeout":
-      st.set({ state: "expired" });
+      // 终审 Fix-2：过期会话若正挂着同意弹窗（incomingRequest 同 session），一并清位
+      // 关窗——防幽灵弹窗（会话已 expired 仍可点接受，accept 必吃 409）。载荷恰 1 键
+      // session_id（sweeper.go pairTimeoutEvent 实文）；不匹配（他窗会话）不动本窗。
+      if (st.incomingRequest?.session_id === payloadStr(p, "session_id")) {
+        st.set({ state: "expired", incomingRequest: null });
+      } else {
+        st.set({ state: "expired" });
+      }
       break;
     case "connect.progress":
       st.set({ lastEvent: p }); // 仅透传，不驱动状态
