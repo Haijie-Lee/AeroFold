@@ -1,6 +1,7 @@
 /* WS 接线层 — mock 单连接语义（契约 §4）：升级后 5s 内发 device.auth 首帧，
    收 device.authed 后进入事件流；事件按「WS 事件→store 映射」全 16 条 mock 分发进
-   sessionStore，另消费真服务端 connect.session_offer（真/mock 按 type 名自然分流）。
+   sessionStore，另消费真服务端 connect.session_offer/pair.request（真/mock 按 type
+   名自然分流）。
    鉴权通过后每 15s 发应用层心跳文本帧（浏览器 WebSocket 无法发协议层 ping；服务端
    45s 判死只看入站数据帧，未知 type 容忍不关连——文本帧即续命）。
    断线重连 2s 间隔上限 5 次；耗尽 → receiverOnline=false + console.error + REST 轮询兜底
@@ -261,6 +262,35 @@ function dispatchToStore(ev: WSEvent): void {
         rate_hint: payloadNum(p, "rate_hint"),
       };
       st.set({ relayOffer: offer });
+      break;
+    }
+    case "pair.request": {
+      // U-R-02 T3（C-4/F1 重钉）：真服务端 temp 密钥链接收端开窗事件——载荷字段逐字
+      // = pair.go pairRequestEvent 实文；入 incomingRequest 位供弹窗消费（不再等
+      // offer：offer 只在 accept 后双推）。宽容解析沿既有 case 惯例（缺键落零值不炸）。
+      const rawFiles = Array.isArray(p.files) ? (p.files as unknown[]) : [];
+      // sender 三元组嵌套面：宽容解析（非对象落空对象 → 零值），避免对方载荷缺 sender 炸解析
+      const sender = (p.sender ?? {}) as Record<string, unknown>;
+      st.set({
+        incomingRequest: {
+          session_id: payloadStr(p, "session_id"),
+          sender: {
+            device_id: payloadStr(sender, "device_id"),
+            name: payloadStr(sender, "name"),
+            platform: payloadStr(sender, "platform"),
+          },
+          ip: payloadStr(p, "ip"),
+          files: rawFiles.map((f) => {
+            const o = (f ?? {}) as Record<string, unknown>;
+            return {
+              rel_path: payloadStr(o, "rel_path"),
+              size: payloadNum(o, "size"),
+              hash: payloadStr(o, "hash"),
+            };
+          }),
+          total_bytes: payloadNum(p, "total_bytes"),
+        },
+      });
       break;
     }
     case "path.changed":

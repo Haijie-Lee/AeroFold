@@ -12,7 +12,9 @@ import {
   sendStart,
   sendStatus,
   onSendEvent,
+  onRecvEvent,
   type SendEventPayload,
+  type RecvEventPayload,
 } from "./lib/api/invoke";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
@@ -262,6 +264,94 @@ function SendBridge(): null {
   return null;
 }
 
+/* ---- U-R-02 T3（F10 落点）：recv-event → recvProgress/状态映射 ----
+   RecvBridge 挂 App 顶层常驻（SendBridge 同形态）：接收端引擎事件驱动接收卡数据源
+   recvProgress + 会话状态（session-started→transferring、session-done/recv-report→
+   终态）；浏览器/demo 零进（isTauri 闸），发送线 recvProgress 恒 null 零回归。 */
+
+function onRecvEventPayload(p: RecvEventPayload): void {
+  const st = useSessionStore.getState();
+  switch (p.type) {
+    case "session-started":
+      st.set({
+        state: "transferring",
+        recvProgress: {
+          file_id: 0,
+          acked_in_file: 0,
+          total_in_file: 0,
+          files_verified: 0,
+          done: false,
+        },
+        lastReason: null,
+      });
+      break;
+    case "file-progress":
+      st.set({
+        recvProgress: {
+          file_id: p.file_id,
+          acked_in_file: p.acked_in_file,
+          total_in_file: p.total_in_file,
+          files_verified: st.recvProgress?.files_verified ?? 0,
+          done: false,
+        },
+      });
+      break;
+    case "file-verified":
+      st.set({
+        recvProgress: {
+          // 缺位兜底（乱序/首帧即 verified）：零基分片位 + 累计 +1
+          file_id: p.file_id,
+          acked_in_file: st.recvProgress?.acked_in_file ?? 0,
+          total_in_file: st.recvProgress?.total_in_file ?? 0,
+          files_verified: (st.recvProgress?.files_verified ?? 0) + 1,
+          done: false,
+        },
+      });
+      break;
+    case "session-done":
+      st.set({
+        state: "completed",
+        recvProgress: {
+          file_id: st.recvProgress?.file_id ?? 0,
+          acked_in_file: st.recvProgress?.acked_in_file ?? 0,
+          total_in_file: st.recvProgress?.total_in_file ?? 0,
+          files_verified: p.files_verified,
+          done: true,
+        },
+      });
+      break;
+    case "recv-report":
+      // 终态载荷（run_recv 返回面）：ok 终值校正对齐 session-done，error 落 failed
+      //（G4：error_code 只给变体名，SessionCard 原样直显——send 线同判例）
+      if (p.result === "ok") {
+        st.set({ state: "completed", lastReason: null });
+      } else {
+        st.set({ state: "failed", lastReason: p.error_code });
+      }
+      break;
+    default:
+      break; // protocol-note：无 store 动作（C-2 F8 表「—」臂）
+  }
+}
+
+function RecvBridge(): null {
+  // recv-event 订阅（F10）：挂载一次，卸载即 unlisten（含 resolve 竞态自弃，SendBridge 同形）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void onRecvEvent(onRecvEventPayload).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -296,8 +386,9 @@ export default function App() {
 
   return (
     <div>
-      {/* T3 触发闸 + send-event 桥（顶层常驻，无渲染输出） */}
+      {/* T3 触发闸 + send-event 桥 + recv-event 桥（顶层常驻，无渲染输出） */}
       <SendBridge />
+      <RecvBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">

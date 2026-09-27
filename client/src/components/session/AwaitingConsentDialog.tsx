@@ -1,27 +1,37 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useState } from "react";
-import { useSessionStore } from "../../state/store";
+import { useSessionStore, type RelayOffer } from "../../state/store";
 import {
   acceptSession,
+  getRelayOffer,
   postConsent,
   rejectSession,
   type ConsentDecision,
 } from "../../lib/api/rest";
+import { answerStart, getSettings } from "../../lib/api/invoke";
 
-/* 降级确认（C8 知情三选）— Radix 受控，双开窗路径：
-   mock 路径 = state==awaiting_consent（fallback.verdict below_floor 推入；真服务端不发
-   该事件）+ MOCK_MODE 闸，内容三要素：relay_region + measured_mbps + 预计耗时
-   （total_bytes×8/(measured_mbps×1e6)，示例锚：100 MiB @ 3.2 mbps → 262.1s）+ 服务端
-   带宽占用声明；三 data-demo 按钮为 demo 录证专用（demoRun.ts 定位消费），保留。
-   真路径（T8b）= store.relayOffer 到位且 role=guest（真服务端 connect.session_offer
-   推入）即弹窗，accept/reject 走真 REST 封装（C-J）；mock 线恒不发该事件，零回归。
-   Radix onOpenChange(false)（Esc/遮罩）：mock 路径 = cancel；真路径 = 关即弃票清
-   relayOffer 位（P1：真链弹窗必须可关）。
+/* 同意弹窗 — Radix 受控，双开窗路径：
+   mock 路径 = state==awaiting_consent（fallback.verdict below_floor 推入）+ MOCK 闸，
+   内容三要素：relay_region + measured_mbps + 预计耗时 + 服务端带宽占用声明；三
+   data-demo 按钮为 demo 录证专用（demoRun.ts 定位消费），保留。
+   真路径（U-R-02 T3，C-4/F1 重钉）= store.incomingRequest 非空（真服务端 pair.request
+   推入）即弹窗——不再等 offer：offer 只在 accept 成功后双推，弹窗若以 offer 为开窗
+   源则 accept 只能发自弹窗 = 生产死链（plan §9-0 F1）。文案用 incomingRequest 载荷
+   （sender 三元组/IP/文件清单/总大小，SRS :2112）。accept 链：acceptSession →
+   等 guest offer（store.relayOffer 轮询 + deadline 尽 GET relay-offer 兜底）→
+   answerStart（recvRoot Rust 侧派生，前端零路径面）；offer 等待/answer 失败 →
+   错误提示不清弹窗可重试。mock 线恒不发 pair.request，零回归。
+   Radix onOpenChange(false)（Esc/遮罩）：mock 路径 = cancel；真路径 = 关即弃请求清
+   incomingRequest 位（请求链必须可关；pending 期间关窗忽略——链进行中禁弃）。
    台账（T8b）：mock 判定形态 = 显式 dev 开关 import.meta.env.DEV（vite dev 才有
    /__mock 控制面可打，checklist §2-2；生产构建下 postConsent 分支整体不可达）。 */
 
-// reject body 的 reason 契约 §3.6 必填 ≤256；T8b 无 reason 采集面，取简固定文案
+// reject body 的 reason 契约 §3.6 必填 ≤256；无 reason 采集面，取简固定文案
 const REJECT_REASON = "declined by receiver";
+
+// guest offer 等待窗（任务钉：15s 超时）与轮询步长；窗尽走 GET relay-offer 兜底
+const OFFER_WAIT_MS = 15_000;
+const OFFER_POLL_MS = 200;
 
 const overlayStyle: React.CSSProperties = {
   position: "fixed",
@@ -49,20 +59,38 @@ const btnRow: React.CSSProperties = {
   justifyContent: "flex-end",
 };
 
+/* guest offer 到达等待（C-4/F1 重钉）：accept 后 server 双推 connect.session_offer
+   （ws.ts 写 store.relayOffer），按 session_id+role 双匹配轮询消费；deadline 尽做
+   一次 GET relay-offer 兜底（server 确定性重取面——晚建连/推送丢达同形重铸），
+   仍败则 reject 归 offerError（弹窗保持可重试）。 */
+async function waitForGuestOffer(sessionId: string): Promise<RelayOffer> {
+  const deadline = Date.now() + OFFER_WAIT_MS;
+  for (;;) {
+    const offer = useSessionStore.getState().relayOffer;
+    if (offer && offer.role === "guest" && offer.session_id === sessionId) return offer;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, OFFER_POLL_MS));
+  }
+  return getRelayOffer(sessionId);
+}
+
 export default function AwaitingConsentDialog() {
   const state = useSessionStore((s) => s.state);
   const awaiting = useSessionStore((s) => s.awaiting);
   const sessionId = useSessionStore((s) => s.sessionId);
   const totalBytes = useSessionStore((s) => s.progress.total_bytes);
-  const relayOffer = useSessionStore((s) => s.relayOffer);
+  const incomingRequest = useSessionStore((s) => s.incomingRequest);
 
-  // mock 路径加 relayOffer===null 守卫：真/mock 开窗源互斥，防两套按钮同屏
+  // mock 路径加 incomingRequest===null 守卫：真/mock 开窗源互斥，防两套按钮同屏
   const mockOpen =
-    import.meta.env.DEV && state === "awaiting_consent" && awaiting !== null && relayOffer === null;
-  // 角色表（P1 终审，钉点 1/2，另一处在 App.tsx SendBridge 触发闸）：
-  // host = 发送端自动跑（SendBridge 起跑发送）/ guest = 弹窗（本组件，接收端 UI）——
-  // host 票不进本弹窗，发送端壳不再出现不可关闭的接收端确认框
-  const realOpen = relayOffer !== null && relayOffer.role === "guest";
+    import.meta.env.DEV &&
+    state === "awaiting_consent" &&
+    awaiting !== null &&
+    incomingRequest === null;
+  // 角色表（P1 终审，钉点 1/2，另一处在 App.tsx SendBridge 触发闸）：host = 发送端
+  // 自动跑（SendBridge 起跑发送）/ guest = 弹窗（本组件，接收端 UI）。开窗源 =
+  // incomingRequest（F1 重钉）；guest offer 到位后不再驱动开窗（本组件 accept 链内消费）
+  const realOpen = incomingRequest !== null;
   const open = mockOpen || realOpen;
   const etaSec =
     awaiting && awaiting.measured_mbps > 0
@@ -73,24 +101,55 @@ export default function AwaitingConsentDialog() {
     if (sessionId) void postConsent(sessionId, decision);
   };
 
-  // 真路径 accept/reject：成败皆清 relayOffer 关弹窗（P1：失败路径 404 等重试无意义，
-  // 位残留 = 不可关弹窗回归）；请求期间按钮禁用（双击防抖），失败 console 留痕
+  // 真路径按钮状态：pending = accept/reject 或其后的 offer 等待/answerStart 链进行中
+  //（双击防抖）；offerError = 链失败提示（不清弹窗可重试——任务钉 15s 超时语义）
   const [pending, setPending] = useState(false);
+  const [offerError, setOfferError] = useState<string | null>(null);
   const decideReal = (accept: boolean) => {
-    if (!relayOffer || pending) return;
+    const req = incomingRequest;
+    if (!req || pending) return;
     setPending(true);
-    void (
-      accept
-        ? acceptSession(relayOffer.session_id)
-        : rejectSession(relayOffer.session_id, REJECT_REASON)
-    )
-      .catch((err) => {
-        console.error("[aerofold-consent] session accept/reject 失败：", err);
-      })
-      .finally(() => {
-        useSessionStore.getState().set({ relayOffer: null });
+    setOfferError(null);
+    void (async () => {
+      if (!accept) {
+        // reject 分支（C-4 不变）：拒绝 REST 落账后弃请求关弹窗
+        try {
+          await rejectSession(req.session_id, REJECT_REASON);
+        } catch (err) {
+          console.error("[aerofold-consent] session reject 失败：", err);
+        }
+        useSessionStore.getState().set({ incomingRequest: null });
         setPending(false);
-      });
+        return;
+      }
+      try {
+        await acceptSession(req.session_id);
+        // offer 到达后起跑接收应答（strict 读壳内持久化开关；recvRoot Rust 派生零传参）
+        const offer = await waitForGuestOffer(req.session_id);
+        const strict = (await getSettings()).strict_direct;
+        // sessionId 先落：SessionCard 挂载判据（recv session-started 才置 transferring）
+        useSessionStore.getState().set({ sessionId: req.session_id });
+        await answerStart({
+          session_id: offer.session_id,
+          ticket: offer.ticket,
+          relay_urls: offer.relay_urls,
+          sid: offer.sid,
+          // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
+          rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
+          strict,
+          stun_servers: offer.stun_servers,
+        });
+        // 全链成功才清位关弹窗（失败路径位残留 = 不可关弹窗回归的反面：位清早了
+        // 链没起来 = 假成功，故清位时点后置到 answerStart resolve）
+        useSessionStore.getState().set({ incomingRequest: null });
+      } catch (err) {
+        console.error("[aerofold-consent] accept/answer 链失败：", err);
+        setOfferError(err instanceof Error ? err.message : String(err));
+        // 不清 incomingRequest：弹窗保持，用户可重试 accept
+      } finally {
+        setPending(false);
+      }
+    })();
   };
 
   return (
@@ -99,15 +158,16 @@ export default function AwaitingConsentDialog() {
       onOpenChange={(o) => {
         if (o) return;
         if (mockOpen) decide("cancel");
-        // 真路径 Esc/遮罩可关（P1）：关即弃票清位，防 offer 位残留成幽灵弹窗
-        else if (realOpen) useSessionStore.getState().set({ relayOffer: null });
+        // 真路径 Esc/遮罩可关（P1）：关即弃请求清位；pending 期间忽略（链进行中禁弃，
+        // 防 15s 等待窗内误关产生孤儿 answer 会话）
+        else if (realOpen && !pending) useSessionStore.getState().set({ incomingRequest: null });
       }}
     >
       <Dialog.Portal>
         <Dialog.Overlay style={overlayStyle} />
         <Dialog.Content style={contentStyle} aria-describedby={undefined}>
           <Dialog.Title style={{ fontSize: "var(--fs-16)", fontWeight: 700 }}>
-            {mockOpen ? "直连未达标 · 是否改走中继？" : "收到中继会话 · 是否接受？"}
+            {mockOpen ? "直连未达标 · 是否改走中继？" : "收到传输请求 · 是否接受？"}
           </Dialog.Title>
           {awaiting && (
             <div style={{ marginTop: "14px", fontSize: "var(--fs-13)", lineHeight: 1.9 }}>
@@ -124,16 +184,28 @@ export default function AwaitingConsentDialog() {
               </div>
             </div>
           )}
-          {realOpen && relayOffer && (
+          {realOpen && incomingRequest && (
             <div style={{ marginTop: "14px", fontSize: "var(--fs-13)", lineHeight: 1.9 }}>
               <div>
-                中继节点 <b className="af-num">{relayOffer.relay_urls.length}</b> 个 · 速率提示
-                <b className="af-num">{relayOffer.rate_hint}</b> Mbps
+                来自 <b>{incomingRequest.sender.name || incomingRequest.sender.device_id}</b>（
+                {incomingRequest.sender.platform || "未知平台"}）的传输请求
               </div>
-              <div>票面有效期至 {relayOffer.expires_at}</div>
-              <div style={{ color: "var(--color-state-danger)" }}>
-                注意：中继兜底将占用服务端带宽，速率受中继节点限制。
+              <div>
+                <b className="af-num">{incomingRequest.files.length}</b> 个文件 · 共{" "}
+                <b className="af-num">{fmtBytes(incomingRequest.total_bytes)}</b> · 来源 IP{" "}
+                <b className="af-num">{incomingRequest.ip || "未知"}</b>
               </div>
+              {incomingRequest.files.length > 0 && (
+                <div style={{ color: "var(--color-text-secondary)" }}>
+                  首个文件：{incomingRequest.files[0].rel_path}
+                  {incomingRequest.files.length > 1 && ` 等共 ${incomingRequest.files.length} 项`}
+                </div>
+              )}
+              {offerError && (
+                <div style={{ color: "var(--color-state-danger)" }}>
+                  接收链未就绪（{offerError}）——可重试接受
+                </div>
+              )}
             </div>
           )}
           {mockOpen ? (

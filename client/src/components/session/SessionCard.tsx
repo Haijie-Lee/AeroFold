@@ -1,8 +1,13 @@
 import { useState } from "react";
-import { useSessionStore, type PrevPoint, type Progress } from "../../state/store";
+import {
+  useSessionStore,
+  type PrevPoint,
+  type Progress,
+  type RecvProgress,
+} from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
 import Button from "../ui/Button";
-import { isTauri, sendCancel } from "../../lib/api/invoke";
+import { isTauri, sendCancel, answerCancel } from "../../lib/api/invoke";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -56,7 +61,8 @@ const barWrap: React.CSSProperties = {
 };
 
 export default function SessionCard() {
-  const { sessionId, state, progress, prev, pathType, lastReason, resumeHint } = useSessionStore();
+  const { sessionId, state, progress, prev, pathType, lastReason, resumeHint, recvProgress } =
+    useSessionStore();
   const [cancelling, setCancelling] = useState(false);
 
   /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
@@ -82,6 +88,26 @@ export default function SessionCard() {
       .finally(() => setCancelling(false));
   };
 
+  /* 接收会话取消（U-R-02 T3 最小分支）：answerCancel 幂等对偶（recvProgress 判据——
+     发送线恒 null 不走此臂）；成功复位清接收两位（引擎取消臂同样静默，UI 自理）。 */
+  const onCancelRecv = () => {
+    if (!sessionId || cancelling) return;
+    setCancelling(true);
+    void answerCancel(sessionId)
+      .then((ok) => {
+        if (ok) {
+          useSessionStore.getState().set({
+            state: "idle",
+            sessionId: null,
+            recvProgress: null,
+            incomingRequest: null,
+            lastReason: null,
+          });
+        }
+      })
+      .finally(() => setCancelling(false));
+  };
+
   if (!sessionId || state === "idle") return null;
 
   const pct = progress.total_bytes > 0 ? (progress.bytes_sent / progress.total_bytes) * 100 : 0;
@@ -95,8 +121,13 @@ export default function SessionCard() {
         <span className="af-tag af-mono">{sessionId}</span>
         {isTauri() && state === "transferring" && (
           <div className="af-card-h-right">
-            <Button variant="ghost" size="sm" disabled={cancelling} onClick={onCancel}>
-              {cancelling ? "取消中…" : "取消发送"}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={cancelling}
+              onClick={recvProgress ? onCancelRecv : onCancel}
+            >
+              {cancelling ? "取消中…" : recvProgress ? "取消接收" : "取消发送"}
             </Button>
           </div>
         )}
@@ -108,7 +139,14 @@ export default function SessionCard() {
           </div>
         )}
 
-        {state === "transferring" && (
+        {state === "transferring" && recvProgress && (
+          <RecvTransferBody
+            recv={recvProgress}
+            pathText={pathType ? (PATH_LABEL[pathType] ?? pathType) : "接收中"}
+          />
+        )}
+
+        {state === "transferring" && !recvProgress && (
           <div>
             <div
               style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}
@@ -194,6 +232,40 @@ export default function SessionCard() {
             {resumeHint}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/* 接收卡正文（U-R-02 T3 最小分支）：数据源 = recvProgress（recv-event 引擎事件，
+   App.tsx RecvBridge 写入）。分片计数为引擎权威口径，字节/速率面在 C-2 载荷无源，
+   禁折算伪造（G 纪律）——只呈现 file/分片/已校验文件三要素。 */
+function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: string }) {
+  const recvPct = recv.total_in_file > 0 ? (recv.acked_in_file / recv.total_in_file) * 100 : 0;
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}>
+        <span>
+          文件 <b className="af-num">{recv.file_id + 1}</b>：
+          <b className="af-num">{recv.acked_in_file}</b> /{" "}
+          <b className="af-num">{recv.total_in_file}</b> 分片
+        </span>
+        <span className="af-num">
+          已校验 <b className="af-num">{recv.files_verified}</b> 个文件
+        </span>
+      </div>
+      <div style={barWrap}>
+        <div
+          style={{
+            height: "100%",
+            width: `${Math.min(100, Math.max(0, recvPct))}%`,
+            background: "var(--color-action-primary)",
+            transition: "width 400ms linear",
+          }}
+        />
+      </div>
+      <div style={{ marginTop: "10px" }}>
+        <span className="af-badge af-badge-solid">{pathText}</span>
       </div>
     </div>
   );

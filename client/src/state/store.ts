@@ -92,6 +92,29 @@ export interface RelayOffer {
   rate_hint: number;
 }
 
+/* pair.request 载荷（U-R-02 T3，C-4/F1 重钉）：六字段 json tag 逐字 =
+   server/internal/httpapi/pair.go pairRequestEvent/wsSenderFull/wsFileFull 实文
+   （temp 密钥需确认链的接收端开窗源）。ws.ts 解析写入 incomingRequest 位，
+   AwaitingConsentDialog 消费；mock 线不发该事件，恒 null 零回归。 */
+export interface PairRequestPayload {
+  session_id: string;
+  sender: { device_id: string; name: string; platform: string };
+  ip: string;
+  files: Array<{ rel_path: string; size: number; hash: string }>;
+  total_bytes: number;
+}
+
+/* 接收进度位（U-R-02 T3，F10 落点）：recv-event 引擎事件的 UI 聚合——file-progress
+   刷分片计数、file-verified 累计已校验文件、session-done 置 done。非 null 即接收
+   会话活跃（SessionCard 接收卡判据，发送线恒 null 零回归）。 */
+export interface RecvProgress {
+  file_id: number;
+  acked_in_file: number;
+  total_in_file: number;
+  files_verified: number;
+  done: boolean;
+}
+
 interface SessionStore {
   sessionId: string | null;
   state: SessionPhase;
@@ -102,6 +125,11 @@ interface SessionStore {
   awaiting: AwaitingConsent | null;
   // 真服务端 connect.session_offer 消费位（mock 线不发该事件，恒 null 零回归）
   relayOffer: RelayOffer | null;
+  // 真服务端 pair.request 消费位（U-R-02 T3）：接收端同意弹窗开窗源（F1 重钉——
+  // 弹窗不再等 offer，accept 后 offer 才双推）
+  incomingRequest: PairRequestPayload | null;
+  // 引擎接收进度聚合位（U-R-02 T3）：App.tsx RecvBridge 消费 recv-event 写入
+  recvProgress: RecvProgress | null;
   narrative: Narrative | null;
   resumeHint: string | null;
   receiverOnline: boolean;
@@ -119,6 +147,8 @@ export const useSessionStore = create<SessionStore>((set) => ({
   pathType: null,
   awaiting: null,
   relayOffer: null,
+  incomingRequest: null,
+  recvProgress: null,
   narrative: null,
   resumeHint: null,
   receiverOnline: false,
