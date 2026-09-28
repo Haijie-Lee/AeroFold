@@ -40,6 +40,10 @@ macmini 无 Rust 工具链时，rustup 官方脚本用户级安装（~/.cargo+~/
 
 初判「openssl 放行、rustls 被切」易滑向「按 TLS 库白名单」结论；但 OpenSSL 3.5.5（默认组含 X25519MLKEM768）与 OpenSSL 3.0/WSL（无 PQ 组）行为分裂（前者过后者死）揭示真正分界可能是**ClientHello 是否携带抗量子混合交换扩展**——Chrome/Firefox 新版均默认带 PQ，与「浏览器放行」观察完全兼容。验证法：`openssl s_client -groups X25519`（关 PQ 组）对照默认组——若前者被切即坐实（本实验因源 IP 被入口拉黑冷却未跑完，待复跑）。**先对照同库不同算法组，再谈库/浏览器白名单**。
 
+## 教训六（U-P-01 补）：cargo fmt --all 的 workspace 爬升与 cargo metadata 不一致
+
+从独立 workspace 的成员目录（client/src-tauri，空 [workspace] 表脱离根）跑 `cargo fmt --check --all` 会**向上爬到根 workspace**把 crates/ 全部债（158 处）误判入本包闸——而 `cargo metadata` 对同一位置正确解析 workspace_root=src-tauri。两工具的 workspace 发现规则不同。修法：fmt 闸一律 `-p <包名>` 显式选包（U-P-01 T2 段二实证）。凡「独立 workspace+根 workspace 并存」的双层仓，fmt/clippy 闸禁裸 --all。
+
 ## 验证纪律回写
 
 - e2e 件终报三态（ok/error/blocked-env）+errors 码表设计在夜班归因中兑现了价值：83ms vs 15s 的 duration_millis 差异直接暴露了「即断」vs「超时」两种不同失败形态——**终报里带时序数据=免费归因信号**。

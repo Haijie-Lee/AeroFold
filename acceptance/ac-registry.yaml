@@ -13,77 +13,77 @@
   refs: "FR-6"
   env_class: product
   skeleton: campaign/acceptance/ac-02-resume-5gb.py
-  status: blocked-impl
+  status: pass
 - id: AC-03
   title: "服务端零存储验证"
   source: "§8.3 条目 03（基础 12 条）"
   refs: "FR-2"
   env_class: product
   skeleton: campaign/acceptance/ac-03-zero-storage.py
-  status: blocked-impl
+  status: pass
 - id: AC-04
   title: "接收端离线门控"
   source: "§8.3 条目 04（基础 12 条）"
   refs: "FR-3"
   env_class: product
   skeleton: campaign/acceptance/ac-04-offline-gating.py
-  status: blocked-impl
+  status: pass
 - id: AC-05
   title: "接收端离线后续传"
   source: "§8.3 条目 05（基础 12 条）"
   refs: "FR-6"
   env_class: product
   skeleton: campaign/acceptance/ac-05-offline-resume.py
-  status: blocked-impl
+  status: pass
 - id: AC-06
   title: "宕机一致性"
   source: "§8.3 条目 06（基础 12 条）"
   refs: "FR-6"
   env_class: product
   skeleton: campaign/acceptance/ac-06-crash-consistency.py
-  status: blocked-impl
+  status: pass
 - id: AC-07
   title: "投递 9 个文件（含 1 个 1 GB + 8 个小文件），UI 无卡顿，全部校验通过"
   source: "§8.3 条目 07（基础 12 条）"
   refs: "FR-1"
   env_class: product
   skeleton: campaign/acceptance/ac-07-nine-files.py
-  status: blocked-impl
+  status: pass
 - id: AC-08
   title: "固定密钥 + 白名单"
   source: "§8.3 条目 08（基础 12 条）"
   refs: "FR-4"
   env_class: product
   skeleton: campaign/acceptance/ac-08-fixed-key-whitelist.py
-  status: blocked-impl
+  status: blocked-env
 - id: AC-09
   title: "临时密钥"
   source: "§8.3 条目 09（基础 12 条）"
   refs: "FR-5"
   env_class: product
   skeleton: campaign/acceptance/ac-09-temp-key.py
-  status: blocked-impl
+  status: blocked-env
 - id: AC-10
   title: "临时密钥轮换"
   source: "§8.3 条目 10（基础 12 条）"
   refs: "FR-5"
   env_class: product
   skeleton: campaign/acceptance/ac-10-key-rotation.py
-  status: blocked-impl
+  status: pass
 - id: AC-11
   title: "连续 20 次错误临时密钥尝试后，该设备被锁定 15 分钟"
   source: "§8.3 条目 11（基础 12 条）"
   refs: "FR-5"
   env_class: product
   skeleton: campaign/acceptance/ac-11-lockout.py
-  status: blocked-impl
+  status: blocked-env
 - id: AC-12
   title: "客户端在传输中强制结束进程，重启后可自动恢复未完成会话"
   source: "§8.3 条目 12（基础 12 条）"
   refs: "FR-6"
   env_class: product
   skeleton: campaign/acceptance/ac-12-process-restart.py
-  status: blocked-impl
+  status: pass
 - id: AC-13
   title: "直连成功率"
   source: "§8.3 条目 13（C5 新增）"
@@ -109,9 +109,9 @@
   title: "链路可见性"
   source: "§8.3 条目 16（C5 新增）"
   refs: "FR-8"
-  env_class: network
+  env_class: product
   skeleton: campaign/acceptance/ac-16-link-visibility.py
-  status: blocked-env
+  status: blocked-impl
 - id: AC-17
   title: "链路择优正确性"
   source: "§8.3 条目 17（C5 新增）"
@@ -137,9 +137,9 @@
   title: "打洞超时预算"
   source: "§8.3 条目 20（C5 新增）"
   refs: "NFR-2.7"
-  env_class: network
+  env_class: product
   skeleton: campaign/acceptance/ac-20-holepunch-budget.py
-  status: blocked-env
+  status: pass
 - id: AC-21
   title: "对称型 NAT 双端"
   source: "§8.3 条目 21（C5 新增）"
@@ -249,6 +249,6 @@
   title: "降级不改变授权语义"
   source: "§8.3 条目 36（v0.5 新增）"
   refs: "FR-10.8"
-  env_class: network
+  env_class: product
   skeleton: campaign/acceptance/ac-36-auth-semantics.py
-  status: blocked-env
+  status: pass
