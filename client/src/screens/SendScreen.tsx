@@ -4,9 +4,14 @@ import Button from "../components/ui/Button";
 import SessionCard from "../components/session/SessionCard";
 import AwaitingConsentDialog from "../components/session/AwaitingConsentDialog";
 import { useSenderStore, useSessionStore } from "../state/store";
-import { ensureDevice, getPresence, pair, pairPrepare } from "../lib/api/rest";
+import { ensureDevice, pair, pairPrepare } from "../lib/api/rest";
 import { connectWS } from "../lib/api/ws";
-import { isTauri } from "../lib/api/invoke";
+import {
+  isTauri,
+  getServerBase,
+  pairPrepare as invokePairPrepare,
+  type PairReceiverIdent,
+} from "../lib/api/invoke";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 /* 发送屏：hifi.html #sub-send 骨架保真 + U-UI-03 真数据接线
@@ -54,34 +59,66 @@ export function SendScreen() {
   const [rejectMsg, setRejectMsg] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [remind, setRemind] = useState(false); // 上线提醒 checkbox 纯组件态（挂起①，无通知实现）
+  const [peer, setPeer] = useState<PairReceiverIdent | null>(null); // prepare 解析出的对端真值
+  const [keyInvalid, setKeyInvalid] = useState(false); // 密钥无效/prepare 失败面（区别于离线）
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  /* 在线态双通道（FR-4.6b）：WS device.presence 推送 + 5s REST presence 轮询兜底。
-     连接预置双态（T3 §9-2 裁定①伴生）：Tauri 形态身份在 Rust 侧（connectWS 内
+  /* 连接预置（T3 §9-2 裁定①伴生，原样保留）：Tauri 形态身份在 Rust 侧（connectWS 内
      tauriAuthFrame 自理），跳过 TS ensureDevice——其相对 fetch 在壳内 origin 必失败，
      会把 connectWS 短路掉（WS 腿死锁面）；浏览器形态保留原序。 */
   useEffect(() => {
-    let alive = true;
     void (async () => {
       if (!isTauri()) await ensureDevice();
       void connectWS();
     })();
-    const tick = () => {
-      void getPresence()
-        .then((p) => {
-          if (alive) useSessionStore.getState().set({ receiverOnline: p.online });
-        })
-        .catch(() => {
-          /* mock 不可达时保持现态，避免轮询噪声覆盖 WS 真值 */
-        });
+  }, []);
+
+  /* 在线门控数据源（2026-09-28 hotfix）：pair/prepare 密钥预检——原 getPresence 硬编码
+     dev-receiver-01 假设备恒离线致 canSend 恒锁，密钥→对端解析唯一真值面是 prepare。
+     双驱动：keyInput 变更 300ms 防抖即查 + 5s 轮询续查（effect 以 keyInput 为 dep 逐键
+     重装、清旧定时器=天然防抖）。壳内走 invoke pair_prepare（webview 跨源 + 服务端零
+     CORS → apiFetch 确定性必挂，U-C-01 T9 判例）；浏览器线保留 rest.ts 同源面。
+     prepare 失败置「密钥无效或已过期」面且在线闸复位，不清输入（防抖轮询继续试）。 */
+  useEffect(() => {
+    const key = keyInput.trim();
+    // 逐键重置：旧钥对端信息不得跨键残留，防抖窗内统一呈「等待密钥校验…」
+    setPeer(null);
+    setKeyInvalid(false);
+    if (!key) {
+      // 密钥清空即回落未校验态：在线闸复位（canSend 公式不动，过期真值不得残留）
+      useSessionStore.getState().set({ receiverOnline: false });
+      return;
+    }
+    let alive = true;
+    const check = () => {
+      void (async () => {
+        try {
+          const prep = isTauri()
+            ? await invokePairPrepare(await getServerBase(), key)
+            : await pairPrepare(key);
+          if (!alive) return;
+          setPeer(prep.receiver);
+          setKeyInvalid(false);
+          setNeedConfirm(prep.need_confirm);
+          useSessionStore.getState().set({ receiverOnline: prep.online });
+        } catch {
+          if (!alive) return;
+          // prepare 失败（含 403 KEY_INVALID/KEY_EXPIRED 契约码）：对端卡呈无效面，
+          // 在线闸保守复位（服务端是唯一权威，按钮锁定 ≤5s 至下轮轮询自愈）
+          setPeer(null);
+          setKeyInvalid(true);
+          useSessionStore.getState().set({ receiverOnline: false });
+        }
+      })();
     };
-    void tick();
-    const h = window.setInterval(tick, 5000);
+    const debounce = window.setTimeout(check, 300);
+    const poll = window.setInterval(check, 5000);
     return () => {
       alive = false;
-      window.clearInterval(h);
+      window.clearTimeout(debounce);
+      window.clearInterval(poll);
     };
-  }, []);
+  }, [keyInput, setNeedConfirm]);
 
   const commitFiles = (list: File[]) => {
     if (list.length === 0) return;
@@ -386,27 +423,64 @@ export function SendScreen() {
                   style={{ width: "38px", height: "38px", borderRadius: "50%" }}
                 ></div>
                 <div style={{ flex: 1 }}>
-                  <div style={{ color: "var(--color-text-primary)", fontWeight: 700 }}>
-                    MockReceiver <span className="af-tag">windows</span>
-                    {needConfirm && <span className="af-tag">临时密钥 · 等待对方确认</span>}
-                  </div>
-                  <div
-                    className="af-mono"
-                    style={{
-                      fontSize: "var(--fs-11)",
-                      color: "var(--color-text-secondary)",
-                      marginTop: "4px",
-                    }}
-                  >
-                    dev-receiver-01 · 发送前置检查决定可发性
-                  </div>
+                  {keyInvalid ? (
+                    <>
+                      <div style={{ color: "var(--color-state-danger)", fontWeight: 700 }}>
+                        密钥无效或已过期
+                      </div>
+                      <div
+                        style={{
+                          fontSize: "var(--fs-11)",
+                          color: "var(--color-text-secondary)",
+                          marginTop: "4px",
+                        }}
+                      >
+                        请检查密钥是否正确，或让接收端重新生成
+                      </div>
+                    </>
+                  ) : peer ? (
+                    <>
+                      <div style={{ color: "var(--color-text-primary)", fontWeight: 700 }}>
+                        {peer.name || peer.device_id}{" "}
+                        <span className="af-tag">{peer.platform}</span>
+                        {needConfirm && <span className="af-tag">临时密钥 · 等待对方确认</span>}
+                      </div>
+                      <div
+                        className="af-mono"
+                        style={{
+                          fontSize: "var(--fs-11)",
+                          color: "var(--color-text-secondary)",
+                          marginTop: "4px",
+                        }}
+                      >
+                        {peer.device_id} · 发送前置检查决定可发性
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ color: "var(--color-text-primary)", fontWeight: 700 }}>
+                        等待密钥校验…
+                      </div>
+                      <div
+                        style={{
+                          fontSize: "var(--fs-11)",
+                          color: "var(--color-text-secondary)",
+                          marginTop: "4px",
+                        }}
+                      >
+                        输入密钥后自动校验对端身份与在线状态
+                      </div>
+                    </>
+                  )}
                 </div>
                 <span className={`af-badge ${receiverOnline ? "af-badge-solid" : ""}`}>
                   <StatusDot state={receiverOnline ? "online" : "offline"} />
                   {receiverOnline ? "在线" : "离线"}
                 </span>
               </div>
-              {!receiverOnline && (
+              {/* 备选状态仅在密钥已解析出对端（peer 非空）且离线时呈现——密钥无效/
+                  未校验态由上方对端卡主面表达，不再叠发「离线」误导信息 */}
+              {!receiverOnline && peer && (
                 <div
                   style={{
                     border: "1px dashed var(--color-text-secondary)",
@@ -467,7 +541,7 @@ export function SendScreen() {
               {sending
                 ? "发起中…"
                 : files.length > 0
-                  ? `发送（${fmtSize(totalSize)} → MockReceiver）`
+                  ? `发送（${fmtSize(totalSize)} → ${peer?.name || "接收端"}）`
                   : "发送"}
             </Button>
             <span style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}>

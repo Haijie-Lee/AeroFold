@@ -85,6 +85,33 @@ export function getDeviceToken(): Promise<string> {
   return invoke<string>("get_device_token");
 }
 
+/* ---- 2026-09-28 hotfix（send-gating）：pair/prepare 门控预检 invoke 面 ---- */
+
+/** receiver 三元组（server pair.go pairReceiverIdent json tag 逐字镜像）。 */
+export interface PairReceiverIdent {
+  device_id: string;
+  name: string;
+  platform: string;
+}
+
+/** PairPrepareResult（server pair.go pairPrepareResponse 六字段逐字；rest.ts
+    PairPrepareResp 为其同形子集——浏览器线仍走 TS 面，壳内走本 invoke 面）。 */
+export interface PairPrepareResult {
+  receiver: PairReceiverIdent;
+  online: boolean;
+  last_seen_at: string | null;
+  key_type: string;
+  need_confirm: boolean;
+  allowed: boolean;
+}
+
+/** pair/prepare 预检（Bearer 壳内身份 token，Rust reqwest 面）：密钥→对端解析唯一
+    真值源。壳内 webview 跨源 + 服务端零 CORS 头 → apiFetch 确定性必挂（U-C-01 T9
+    判例），门控轮询禁走 rest.ts 面；server 取值唯一源 get_server_base。 */
+export function pairPrepare(server: string, key: string): Promise<PairPrepareResult> {
+  return invoke<PairPrepareResult>("pair_prepare", { server, key });
+}
+
 /** WS 鉴权帧签名（U-C-03 T3，§9-2 裁定①）：Rust identity 私钥 ed25519 签
     "aerofold:device-auth:"+nonce（rest.rs 前缀单源，server ws.go:186 验签同串）；
     device_id 与壳内身份不符 reject IDENTITY_MISMATCH。ws.ts Tauri 分支消费。 */

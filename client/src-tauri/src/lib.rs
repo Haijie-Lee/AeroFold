@@ -100,11 +100,13 @@ pub fn run() {
         // + U-R-03 T4 三命令（C-5/F5：生效接收目录/落档目录/落档 TTL 档）
         // + U-P-03 T1 一命令（开机自启翻转：OS 注册项+settings 镜像同步——漏注册
         // 零编译告警=全闸假绿，彩排 F2）
+        // + 2026-09-28 hotfix 一命令（pair/prepare 门控预检——apiFetch 壳内跨源死路）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
             commands::presence_status,
             commands::session_get,
+            commands::pair_prepare,
             commands::send_start,
             commands::send_cancel,
             commands::send_status,

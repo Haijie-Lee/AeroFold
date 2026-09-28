@@ -301,6 +301,70 @@ pub fn get_device_token(app: tauri::AppHandle) -> Result<String, CmdError> {
     device_token(&app)
 }
 
+// ---- 2026-09-28 hotfix（send-gating）：pair/prepare 门控预检命令 ----
+// 壳内 webview 跨源 + 服务端零 CORS 头 → TS fetch 对公网 base_url 确定性必挂
+// （U-C-01 T9 判例，docs/learnings/2026-09-26），故门控轮询走本命令而非 apiFetch。
+
+/// pair/prepare 请求体（契约端点表逐字单键；server pair.go pairPrepareRequest 同形）。
+#[derive(Serialize)]
+struct PairPrepareRequest<'a> {
+    key: &'a str,
+}
+
+/// receiver 三元组（server pair.go pairReceiverIdent json tag 逐字；serde 默认
+/// snake_case 同形，TS invoke.ts PairReceiverIdent 镜像）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PairReceiverIdent {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+}
+
+/// pair/prepare 响应（server pair.go pairPrepareResponse 六字段逐字；last_seen_at
+/// 可空——TS PairPrepareResult 镜像）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PairPrepareInfo {
+    pub receiver: PairReceiverIdent,
+    pub online: bool,
+    pub last_seen_at: Option<String>,
+    pub key_type: String,
+    pub need_confirm: bool,
+    pub allowed: bool,
+}
+
+/// pair_prepare 内核：Bearer 取壳内身份 token → REST POST。预检只读（不下发凭证/
+/// 不消耗密钥/不建会话——server pair.go:165 同口径）；无效/过期密钥 403 KEY_INVALID/
+/// KEY_EXPIRED 由 to_cmd_error 信封透传（CONVENTIONS 优先级 1）。
+pub async fn pair_prepare_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    key: &str,
+) -> Result<PairPrepareInfo, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    rest.post_json(
+        "/api/v1/pair/prepare",
+        &PairPrepareRequest { key },
+        Some(&id.token),
+    )
+    .await
+    .map_err(to_cmd_error)
+}
+
+/// pair_prepare 壳：SendScreen 门控轮询消费。server 显式入参同 session_get 族判例
+///（前端取值唯一源 get_server_base），AppHandle 壳不入单测。
+#[tauri::command]
+pub async fn pair_prepare(
+    server: String,
+    key: String,
+    app: tauri::AppHandle,
+) -> Result<PairPrepareInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    pair_prepare_core(&client, &dir, &server, &key).await
+}
+
 // ---- U-P-03 T1：开机自启翻转（OS 注册项真源 + settings 镜像同步） ----
 
 /// toggle_autostart 壳（U-P-03 T1/plan §4）：先翻 OS 自启注册项（tauri-plugin-autostart
@@ -1017,6 +1081,69 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         let err = validate_recv_dir(&file).unwrap_err();
         assert_eq!(err.code, "RECV_DIR_NOT_DIR");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑨ pair/prepare 成功面（2026-09-28 hotfix）：请求路径/体逐字 + 响应六字段
+    /// 解析（receiver 三元组/online/last_seen_at 可空/key_type/need_confirm/allowed）；
+    /// 身份缺失 → IDENTITY_MISSING（轮询先于注册完成的瞬态面，无出站）。
+    #[tokio::test]
+    async fn pair_prepare_success_and_identity_missing() {
+        let dir = temp_dir("pairprep-none");
+        let missing = pair_prepare_core(&http_client_test(), &dir, "http://127.0.0.1:1", "k")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"receiver":{"device_id":"dev_recv0000000000000000","name":"客厅接收端","platform":"windows"},"online":true,"last_seen_at":null,"key_type":"temp","need_confirm":true,"allowed":false}"#
+                .to_string(),
+        )])
+        .await;
+        let mut id = identity::generate();
+        id.device_id = "dev_pairprep000000000000".to_string();
+        id.token = "tok-prep".to_string();
+        id.save(&dir).unwrap();
+        let info = pair_prepare_core(&http_client_test(), &dir, &base, "key-plain")
+            .await
+            .unwrap();
+        assert_eq!(info.receiver.device_id, "dev_recv0000000000000000");
+        assert_eq!(info.receiver.name, "客厅接收端");
+        assert_eq!(info.receiver.platform, "windows");
+        assert!(info.online);
+        assert!(info.need_confirm);
+        assert!(!info.allowed);
+        assert_eq!(info.last_seen_at, None);
+        assert_eq!(info.key_type, "temp");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "恰一请求 prepare");
+        assert_eq!(rec[0].path, "/api/v1/pair/prepare");
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(body["key"], "key-plain");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑩ pair/prepare 错误透传（2026-09-28 hotfix）：403 KEY_INVALID 服务端信封
+    /// 原样上抛（CONVENTIONS 优先级 1——前端据 code 出「密钥无效或已过期」面）。
+    #[tokio::test]
+    async fn pair_prepare_key_invalid_passthrough() {
+        let (base, _log) = test_http::spawn_server(vec![(
+            403,
+            r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("pairprep-403");
+        let mut id = identity::generate();
+        id.device_id = "dev_pairprep403000000000".to_string();
+        id.token = "tok-prep".to_string();
+        id.save(&dir).unwrap();
+        let err = pair_prepare_core(&http_client_test(), &dir, &base, "bad-key")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "KEY_INVALID");
+        assert_eq!(err.message, "key invalid");
         fs::remove_dir_all(&dir).ok();
     }
 }
