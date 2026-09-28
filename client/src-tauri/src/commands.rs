@@ -301,6 +301,229 @@ pub fn get_device_token(app: tauri::AppHandle) -> Result<String, CmdError> {
     device_token(&app)
 }
 
+// ---- 2026-09-28 hotfix（send-gating）：pair/prepare 门控预检命令 ----
+// 壳内 webview 跨源 + 服务端零 CORS 头 → TS fetch 对公网 base_url 确定性必挂
+// （U-C-01 T9 判例，docs/learnings/2026-09-26），故门控轮询走本命令而非 apiFetch。
+
+/// pair/prepare 请求体（契约端点表逐字单键；server pair.go pairPrepareRequest 同形）。
+#[derive(Serialize)]
+struct PairPrepareRequest<'a> {
+    key: &'a str,
+}
+
+/// receiver 三元组（server pair.go pairReceiverIdent json tag 逐字；serde 默认
+/// snake_case 同形，TS invoke.ts PairReceiverIdent 镜像）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PairReceiverIdent {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+}
+
+/// pair/prepare 响应（server pair.go pairPrepareResponse 六字段逐字；last_seen_at
+/// 可空——TS PairPrepareResult 镜像）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PairPrepareInfo {
+    pub receiver: PairReceiverIdent,
+    pub online: bool,
+    pub last_seen_at: Option<String>,
+    pub key_type: String,
+    pub need_confirm: bool,
+    pub allowed: bool,
+}
+
+/// pair_prepare 内核：Bearer 取壳内身份 token → REST POST。预检只读（不下发凭证/
+/// 不消耗密钥/不建会话——server pair.go:165 同口径）；无效/过期密钥 403 KEY_INVALID/
+/// KEY_EXPIRED 由 to_cmd_error 信封透传（CONVENTIONS 优先级 1）。
+pub async fn pair_prepare_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    key: &str,
+) -> Result<PairPrepareInfo, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    rest.post_json(
+        "/api/v1/pair/prepare",
+        &PairPrepareRequest { key },
+        Some(&id.token),
+    )
+    .await
+    .map_err(to_cmd_error)
+}
+
+/// pair_prepare 壳：SendScreen 门控轮询消费。server 显式入参同 session_get 族判例
+///（前端取值唯一源 get_server_base），AppHandle 壳不入单测。
+#[tauri::command]
+pub async fn pair_prepare(
+    server: String,
+    key: String,
+    app: tauri::AppHandle,
+) -> Result<PairPrepareInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    pair_prepare_core(&client, &dir, &server, &key).await
+}
+
+// ---- 2026-09-28 hotfix（发起链二段）：pair 发起命令 ----
+// onSend 实际发起链原走 TS apiFetch——壳内 webview 跨源 + 服务端零 CORS 头确定性
+// 必挂（U-C-01 T9 判例，与一段门控同因），POST /api/v1/pair 整体迁入壳内。
+
+/// pair 发起清单项（TS SenderFile 收窄三键；嵌套对象不经 Tauri 桥大小写映射，
+/// serde 直解 snake_case 原形）。
+#[derive(Deserialize, Debug)]
+pub struct PairFileIn {
+    pub rel_path: String,
+    pub size: i64,
+    pub abs_path: Option<String>,
+}
+
+/// /pair 文件项出站形（server pair.go pairFile 三键同形；hash 未算不送——Go 解码
+/// 缺省即空串，TS 浏览器线同款两键）。
+#[derive(Serialize)]
+struct PairFileBody {
+    rel_path: String,
+    size: i64,
+}
+
+/// /pair 请求体（server pair.go pairRequest 键形；device_id 仅审计留痕不送——归属
+/// 判定唯一权威是 Bearer 主体，TS 浏览器线同款；ipv6_enabled 照 TS 线送 true）。
+#[derive(Serialize)]
+struct PairRequest<'a> {
+    key: &'a str,
+    files: Vec<PairFileBody>,
+    ipv6_enabled: bool,
+}
+
+/// 发起清单尺寸实测（store.ts「真实字节由 Rust 实测」纪律的发起点落位）：abs_path
+/// 在档即 metadata().len 覆盖 TS 占位 0——服务端 validatePairFiles 拒 size≤0
+///（pair.go:481），占位直送必 400；stat 失败（拾取后文件被移走）保留 TS 值走服务端
+/// 400 同一错误面，不新增本地分支。
+fn resolve_pair_files(files: &[PairFileIn]) -> Vec<PairFileBody> {
+    files
+        .iter()
+        .map(|f| PairFileBody {
+            rel_path: f.rel_path.clone(),
+            size: f
+                .abs_path
+                .as_deref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map(|m| m.len() as i64)
+                .unwrap_or(f.size),
+        })
+        .collect()
+}
+
+/// Idempotency-Key（uuid v4 每击新生成）：幂等键语义 = 重放回放（防重放不防双击），
+/// 每次点击新键合法即「新发起」；rand 0.8 已在档不引 uuid crate（热修零新依赖），
+/// v4 版本/变体位按 RFC 4122 §4.1 钉位。
+fn idempotency_key() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4：高 4 位 = 0100
+    b[8] = (b[8] & 0x3f) | 0x80; // variant：高 2 位 = 10
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
+        b[14], b[15]
+    )
+}
+
+/// pair 发起响应两态（契约 §3.5；server pair.go pairAcceptedResponse 恰
+/// {"session_id"} 一键 / pairPendingResponse 四字段——pending 实文亦带 session_id
+/// 且 UI 原 rest 行为两态同回填 sessionId，故两态均携带）。kind 内部 tag 供 TS
+/// 联合类型判别。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PairStartOutcome {
+    Session {
+        session_id: String,
+    },
+    Pending {
+        session_id: String,
+        expires_at: String,
+        confirm_timeout_seconds: i64,
+    },
+}
+
+/// 服务端两态原始形 → PairStartOutcome：判别键 = state，pending 三要素齐备才入
+/// Pending 臂（缺任一按 Session 收敛——未知/缺字段形态不臆造）。
+#[derive(Deserialize)]
+struct PairStartRaw {
+    session_id: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    expires_at: Option<String>,
+    #[serde(default)]
+    confirm_timeout_seconds: Option<i64>,
+}
+
+impl PairStartRaw {
+    fn into_outcome(self) -> PairStartOutcome {
+        match (
+            self.state.as_deref(),
+            self.expires_at,
+            self.confirm_timeout_seconds,
+        ) {
+            (Some("pending"), Some(expires_at), Some(confirm_timeout_seconds)) => {
+                PairStartOutcome::Pending {
+                    session_id: self.session_id,
+                    expires_at,
+                    confirm_timeout_seconds,
+                }
+            }
+            _ => PairStartOutcome::Session {
+                session_id: self.session_id,
+            },
+        }
+    }
+}
+
+/// pair 发起内核：Bearer 取壳内身份 token → REST POST /api/v1/pair（Idempotency-Key
+/// 每击新生成）；响应两态解析 PairStartOutcome。KEY_INVALID/RECEIVER_OFFLINE 等契约
+/// 信封由 to_cmd_error 透传（CONVENTIONS 优先级 1）。
+pub async fn pair_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    key: &str,
+    files: &[PairFileIn],
+) -> Result<PairStartOutcome, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    let raw: PairStartRaw = rest
+        .post_json_with_headers(
+            "/api/v1/pair",
+            &PairRequest {
+                key,
+                files: resolve_pair_files(files),
+                ipv6_enabled: true,
+            },
+            Some(&id.token),
+            &[("Idempotency-Key", &idempotency_key())],
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    Ok(raw.into_outcome())
+}
+
+/// pair 壳：SendScreen onSend 消费。server+key+清单三入参（清单必传——/pair 体
+/// files 服务端强制非空且 size>0，占位 0 由壳内实测覆盖）；Bearer 同 pair_prepare
+/// 形态，AppHandle 壳不入单测（⑤ 判例）。
+#[tauri::command]
+pub async fn pair(
+    server: String,
+    key: String,
+    files: Vec<PairFileIn>,
+    app: tauri::AppHandle,
+) -> Result<PairStartOutcome, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    pair_core(&client, &dir, &server, &key, &files).await
+}
+
 // ---- U-P-03 T1：开机自启翻转（OS 注册项真源 + settings 镜像同步） ----
 
 /// toggle_autostart 壳（U-P-03 T1/plan §4）：先翻 OS 自启注册项（tauri-plugin-autostart
@@ -709,6 +932,9 @@ pub(crate) mod test_http {
     pub struct Recorded {
         pub path: String,
         pub body: String,
+        /// 原始请求头块（含请求行）：发起链 Idempotency-Key/Bearer 头断言面
+        ///（pair 发起测试新增；既有测试只读 path/body 零涟漪）。
+        pub head: String,
     }
 
     pub type Log = Arc<Mutex<Vec<Recorded>>>;
@@ -731,6 +957,7 @@ pub(crate) mod test_http {
             log.lock().unwrap().push(Recorded {
                 path: "<connect>".to_string(),
                 body: String::new(),
+                head: String::new(),
             });
             if let Some(req) = read_request(&mut stream).await {
                 let mut guard = log.lock().unwrap();
@@ -774,7 +1001,7 @@ pub(crate) mod test_http {
             buf.extend_from_slice(&chunk[..n]);
         }
         let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
-        Some(Recorded { path, body })
+        Some(Recorded { path, body, head })
     }
 
     async fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
@@ -1017,6 +1244,216 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         let err = validate_recv_dir(&file).unwrap_err();
         assert_eq!(err.code, "RECV_DIR_NOT_DIR");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑨ pair/prepare 成功面（2026-09-28 hotfix）：请求路径/体逐字 + 响应六字段
+    /// 解析（receiver 三元组/online/last_seen_at 可空/key_type/need_confirm/allowed）；
+    /// 身份缺失 → IDENTITY_MISSING（轮询先于注册完成的瞬态面，无出站）。
+    #[tokio::test]
+    async fn pair_prepare_success_and_identity_missing() {
+        let dir = temp_dir("pairprep-none");
+        let missing = pair_prepare_core(&http_client_test(), &dir, "http://127.0.0.1:1", "k")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"receiver":{"device_id":"dev_recv0000000000000000","name":"客厅接收端","platform":"windows"},"online":true,"last_seen_at":null,"key_type":"temp","need_confirm":true,"allowed":false}"#
+                .to_string(),
+        )])
+        .await;
+        let mut id = identity::generate();
+        id.device_id = "dev_pairprep000000000000".to_string();
+        id.token = "tok-prep".to_string();
+        id.save(&dir).unwrap();
+        let info = pair_prepare_core(&http_client_test(), &dir, &base, "key-plain")
+            .await
+            .unwrap();
+        assert_eq!(info.receiver.device_id, "dev_recv0000000000000000");
+        assert_eq!(info.receiver.name, "客厅接收端");
+        assert_eq!(info.receiver.platform, "windows");
+        assert!(info.online);
+        assert!(info.need_confirm);
+        assert!(!info.allowed);
+        assert_eq!(info.last_seen_at, None);
+        assert_eq!(info.key_type, "temp");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "恰一请求 prepare");
+        assert_eq!(rec[0].path, "/api/v1/pair/prepare");
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(body["key"], "key-plain");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑩ pair/prepare 错误透传（2026-09-28 hotfix）：403 KEY_INVALID 服务端信封
+    /// 原样上抛（CONVENTIONS 优先级 1——前端据 code 出「密钥无效或已过期」面）。
+    #[tokio::test]
+    async fn pair_prepare_key_invalid_passthrough() {
+        let (base, _log) = test_http::spawn_server(vec![(
+            403,
+            r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("pairprep-403");
+        let mut id = identity::generate();
+        id.device_id = "dev_pairprep403000000000".to_string();
+        id.token = "tok-prep".to_string();
+        id.save(&dir).unwrap();
+        let err = pair_prepare_core(&http_client_test(), &dir, &base, "bad-key")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "KEY_INVALID");
+        assert_eq!(err.message, "key invalid");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑪ pair 发起两态解析（2026-09-28 hotfix 二段）：pending 四字段 → Pending 臂
+    /// （session_id 保留——server pairPendingResponse 实文，UI 两态同回填）；
+    /// accepted 恰一键 → Session 臂；请求头含 Idempotency-Key（uuid v4 形）+ Bearer；
+    /// 体三键 + abs_path 实测尺寸覆盖 TS 占位 0；身份缺失 → IDENTITY_MISSING 零出站。
+    #[tokio::test]
+    async fn pair_success_two_states_parsed() {
+        let dir = temp_dir("pair-none");
+        let missing = pair_core(&http_client_test(), &dir, "http://127.0.0.1:1", "k", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        // 待发两响应按连接序消耗：第一击 pending（temp 密钥恒 pending）、二击 accepted
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"session_id":"sess_pending000000000000","state":"pending","expires_at":"2026-09-28T10:00:00Z","confirm_timeout_seconds":120}"#
+                    .to_string(),
+            ),
+            (
+                200,
+                r#"{"session_id":"sess_accept000000000000"}"#.to_string(),
+            ),
+        ])
+        .await;
+        let mut id = identity::generate();
+        id.device_id = "dev_pairsend000000000000".to_string();
+        id.token = "tok-pair".to_string();
+        id.save(&dir).unwrap();
+
+        // abs_path 指向真实 7 字节文件：TS size 占位 0 → 实测覆盖（store.ts 纪律）
+        let f = dir.join("payload.bin");
+        fs::write(&f, [0u8; 7]).unwrap();
+        let out = pair_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "key-plain",
+            &[PairFileIn {
+                rel_path: "payload.bin".to_string(),
+                size: 0,
+                abs_path: Some(f.to_string_lossy().into_owned()),
+            }],
+        )
+        .await
+        .unwrap();
+        match out {
+            PairStartOutcome::Pending {
+                session_id,
+                expires_at,
+                confirm_timeout_seconds,
+            } => {
+                assert_eq!(session_id, "sess_pending000000000000");
+                assert_eq!(expires_at, "2026-09-28T10:00:00Z");
+                assert_eq!(confirm_timeout_seconds, 120);
+            }
+            other => panic!("expected pending, got {other:?}"),
+        }
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "身份缺失臂零出站，此处置恰一请求");
+        assert!(rec[0].head.starts_with("POST /api/v1/pair"));
+        assert!(rec[0].head.contains("Bearer tok-pair"));
+        // 幂等键头在档且为 uuid v4 形（36 字符/连字定位/version-4/variant 10xx）
+        let idem = rec[0]
+            .head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("idempotency-key")
+                    .then(|| v.trim().to_string())
+            })
+            .unwrap_or_else(|| panic!("Idempotency-Key 头缺失: {}", rec[0].head));
+        {
+            let k = idempotency_key();
+            assert_eq!(k.len(), 36);
+            let bytes: Vec<char> = k.chars().collect();
+            assert_eq!(bytes[8], '-');
+            assert_eq!(bytes[13], '-');
+            assert_eq!(bytes[18], '-');
+            assert_eq!(bytes[23], '-');
+            assert_eq!(bytes[14], '4', "version nibble 恒 4");
+            assert!(matches!(bytes[19], '8' | '9' | 'a' | 'b'), "variant 10xx");
+        }
+        assert_eq!(idem.len(), 36, "响应侧头值同为 uuid 形");
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(body["key"], "key-plain");
+        assert_eq!(body["ipv6_enabled"], true);
+        assert_eq!(body["files"][0]["rel_path"], "payload.bin");
+        assert_eq!(body["files"][0]["size"], 7, "实测覆盖占位 0");
+
+        // 二击 accepted：恰一键 → Session 臂；无 abs_path 保留 TS size
+        let out2 = pair_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "key-plain",
+            &[PairFileIn {
+                rel_path: "a.txt".to_string(),
+                size: 42,
+                abs_path: None,
+            }],
+        )
+        .await
+        .unwrap();
+        match out2 {
+            PairStartOutcome::Session { session_id } => {
+                assert_eq!(session_id, "sess_accept000000000000")
+            }
+            other => panic!("expected session, got {other:?}"),
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑫ pair 发起错误透传（2026-09-28 hotfix 二段）：403 KEY_INVALID 服务端信封
+    /// 原样上抛（CONVENTIONS 优先级 1，pair_prepare ⑩ 同判例——onSend 据 code 出
+    /// 可辨识失败面）。
+    #[tokio::test]
+    async fn pair_key_invalid_passthrough() {
+        let (base, _log) = test_http::spawn_server(vec![(
+            403,
+            r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("pair-403");
+        let mut id = identity::generate();
+        id.device_id = "dev_pair403000000000000".to_string();
+        id.token = "tok-pair".to_string();
+        id.save(&dir).unwrap();
+        let err = pair_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "bad-key",
+            &[PairFileIn {
+                rel_path: "a.txt".to_string(),
+                size: 1,
+                abs_path: None,
+            }],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "KEY_INVALID");
+        assert_eq!(err.message, "key invalid");
         fs::remove_dir_all(&dir).ok();
     }
 }

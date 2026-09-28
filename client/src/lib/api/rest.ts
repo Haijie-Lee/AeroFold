@@ -131,18 +131,9 @@ export async function apiFetch(
 }
 
 /* ---- 七封装（plan 契约矩阵 REST 面，路径逐字） ---- */
-
-export interface PresenceResp {
-  device_id: string;
-  online: boolean;
-  last_seen_at: string | null;
-}
-
-export async function getPresence(): Promise<PresenceResp> {
-  const res = await apiFetch("/api/v1/devices/dev-receiver-01/presence");
-  if (!res.ok) throw new Error(`presence failed: HTTP ${res.status}`);
-  return (await res.json()) as PresenceResp;
-}
+/* getPresence（dev-receiver-01 硬编码假设备轮询）已删（2026-09-28 hotfix）：门控
+   真值面收敛到 pairPrepare（rest.ts 浏览器线 + invoke.ts 壳内 pair_prepare 双形态），
+   唯一消费点 SendScreen 已改接线。 */
 
 export interface PairPrepareResp {
   receiver: { device_id: string; name: string; platform: string };
