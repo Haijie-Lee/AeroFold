@@ -4,8 +4,10 @@
    名自然分流）。
    鉴权通过后每 15s 发应用层心跳文本帧（浏览器 WebSocket 无法发协议层 ping；服务端
    45s 判死只看入站数据帧，未知 type 容忍不关连——文本帧即续命）。
-   断线重连 2s 间隔上限 5 次；耗尽 → receiverOnline=false + console.error + REST 轮询兜底
-   （SendScreen 的 5s presence 轮询通道承担）。
+   断线重连不封顶（2026-09-28 热修）：前 5 次 2s 快速间隔，之后转 30s 慢周期无限重试
+   （转入慢周期那次 receiverOnline=false + console.error 降级，REST presence 轮询兜底
+   照旧；原「耗尽即永久死亡」在长驻接收端呈假健康态——presence 在线由 Rust 侧独立
+   连接维持，双机实证 2026-09-28）。
    U-C-03 T3（§9-2 裁定①）鉴权腿双态：Tauri = 真服务端扁平三键 {device_id,nonce,signature}
    （server httpapi/ws.go wsAuthFrame 实形；nonce 取自 challenge 新鲜下发，签名走 invoke
    sign_ws_nonce——Rust identity 私钥，前缀/编码 rest.rs 单源），鉴权成功=服务端静默，
@@ -29,6 +31,9 @@ export interface WSEvent {
 
 const RETRY_INTERVAL_MS = 2000;
 const MAX_RETRIES = 5;
+// 快速窗耗尽后的慢周期无限重试间隔（重连不封顶，2026-09-28 热修——值对齐 SendScreen
+// presence 轮询 30s 节拍，两条腿同频不自旋）
+const SLOW_RETRY_INTERVAL_MS = 30000;
 const AUTH_DEADLINE_MS = 5000; // 对端 wsAuthTimeout 同值：超时未过验签即 4401
 const HEARTBEAT_INTERVAL_MS = 15000; // C-I 定案：15s 双向心跳（值锚契约 :181）
 
@@ -200,13 +205,23 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
       });
       return;
     }
+    // 断线重连不封顶（2026-09-28 热修）：前 MAX_RETRIES 次 2s 快速重试，之后转 30s 慢
+    // 周期无限重试。根因：原「耗尽即永久死亡」（onclose 不再重连）叠加 presence 在线
+    // 由 Rust 侧独立连接（presence.rs）维持——长驻接收端 WS 腿死透后呈「显示在线却
+    // 收不到 pair.request」假健康态（双机实证 2026-09-28）。retries 计数语义保留
+    // （4401 自愈/device.authed 归零不动），仅转入慢周期那次落 receiverOnline=false
+    // 降级真值（REST 轮询兜底）。
     if (retries < MAX_RETRIES) {
       retries += 1;
       window.setTimeout(() => void connectWS(onEvent), RETRY_INTERVAL_MS);
     } else {
-      // 重连耗尽：在线态降级交给 REST presence 轮询兜底
-      useSessionStore.getState().set({ receiverOnline: false });
-      console.error("[aerofold-ws] 重连耗尽（5 次），降级 REST 轮询兜底");
+      if (retries === MAX_RETRIES) {
+        // 首转只报一次：30s 周期逐轮 error 会刷屏
+        useSessionStore.getState().set({ receiverOnline: false });
+        console.error("[aerofold-ws] 快速重连窗耗尽，转 30s 周期无限重试（REST 轮询兜底）");
+      }
+      retries += 1;
+      window.setTimeout(() => void connectWS(onEvent), SLOW_RETRY_INTERVAL_MS);
     }
   };
 }

@@ -4,8 +4,7 @@ import Button from "../components/ui/Button";
 import SessionCard from "../components/session/SessionCard";
 import AwaitingConsentDialog from "../components/session/AwaitingConsentDialog";
 import { useSenderStore, useSessionStore } from "../state/store";
-import { ensureDevice, pair, pairPrepare } from "../lib/api/rest";
-import { connectWS } from "../lib/api/ws";
+import { pair, pairPrepare } from "../lib/api/rest";
 import {
   isTauri,
   getServerBase,
@@ -135,15 +134,10 @@ export function SendScreen() {
   const [keyErr, setKeyErr] = useState<{ title: string; hint: string | null } | null>(null); // prepare 失败分类面（区别于离线）
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  /* 连接预置（T3 §9-2 裁定①伴生，原样保留）：Tauri 形态身份在 Rust 侧（connectWS 内
-     tauriAuthFrame 自理），跳过 TS ensureDevice——其相对 fetch 在壳内 origin 必失败，
-     会把 connectWS 短路掉（WS 腿死锁面）；浏览器形态保留原序。 */
-  useEffect(() => {
-    void (async () => {
-      if (!isTauri()) await ensureDevice();
-      void connectWS();
-    })();
-  }, []);
+  /* WS 连接职责已上移 App 层 WsBridge 常驻桥（2026-09-28 热修）：本屏不再 connectWS/
+     ensureDevice 预置——此处曾是 connectWS 唯一调用点，接收端冷启动/长驻永不建连
+     （App.tsx WsBridge 注记载根因）；ws.ts 单例 socket 语义下双 connectWS 幂等，删除
+     只为职责归一。浏览器身份预置由 connectWS 入口 ensureDevice 吸收，语义不变。 */
 
   /* 在线门控数据源（2026-09-28 hotfix）：pair/prepare 密钥预检——原 getPresence 硬编码
      dev-receiver-01 假设备恒离线致 canSend 恒锁，密钥→对端解析唯一真值面是 prepare。

@@ -22,6 +22,7 @@ import {
   type SendEventPayload,
   type RecvEventPayload,
 } from "./lib/api/invoke";
+import { connectWS } from "./lib/api/ws";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -455,6 +456,20 @@ function NotificationBridge(): null {
   return null;
 }
 
+/* ---- WS 常驻桥（2026-09-28 热修）：connectWS 职责上移 App 层 ----
+   原唯一调用点 = SendScreen 挂载（发送页）——冷启动进接收端/长驻接收端的用户 TS 侧
+   WS 从不连接或随视图切换失养，pair.request 弹窗链零到达；而 presence 在线由 Rust 侧
+   独立连接（presence.rs）维持，呈「显示在线却收不到请求」假健康态（双机实证
+   2026-09-28）。mount 即连，isTauri 与浏览器都连（弹窗链两侧都需要）；应用生命周期
+   常驻、无卸载断开（App 卸载即进程退出，disconnectWS 无调用面）。connectWS 单例
+   socket 语义幂等（ws.ts 重入闸），重复挂载/重连竞态零副作用。 */
+function WsBridge(): null {
+  useEffect(() => {
+    void connectWS();
+  }, []);
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -489,12 +504,13 @@ export default function App() {
 
   return (
     <div>
-      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥 + 系统通知桥
-          （顶层常驻，无渲染输出） */}
+      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥 + 系统通知桥 +
+          WS 常驻桥（顶层常驻，无渲染输出） */}
       <SendBridge />
       <RecvBridge />
       <KeyringPauseBridge />
       <NotificationBridge />
+      <WsBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">
