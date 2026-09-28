@@ -14,7 +14,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{self, IdentityError};
-use crate::rest::{self, RestClient, RestError};
+// C-1 换票 wire 面单源 rest.rs（七段下沉 refresh 链时迁出；注册链同消费）
+use crate::rest::{
+    self, ChallengeRequest, ChallengeResponse, RestClient, RestError, TokenRequest, TokenResponse,
+};
 
 /// C-4 逐字：`DeviceInfo{device_id, created}`（serde 字段名=JSON 形态）。
 #[derive(Serialize, Debug)]
@@ -68,28 +71,6 @@ struct RegisterResponse {
     #[allow(dead_code)]
     // server_nonce 仅注册响应留痕；T7 链用 challenge 换新鲜 nonce（C-1：独立 challenge）
     server_nonce: String,
-}
-
-#[derive(Serialize)]
-struct ChallengeRequest<'a> {
-    device_id: &'a str,
-}
-
-#[derive(Deserialize)]
-struct ChallengeResponse {
-    nonce: String,
-}
-
-#[derive(Serialize)]
-struct TokenRequest<'a> {
-    device_id: &'a str,
-    nonce: &'a str,
-    signature: &'a str,
-}
-
-#[derive(Deserialize)]
-struct TokenResponse {
-    device_token: String,
 }
 
 /// 注册链内核（C-3 签名逐字）：已注册短路返回 `created:false`（零出站）；否则走
@@ -197,9 +178,10 @@ pub async fn session_get(
     session_get_core(&client, &dir, &server, &session_id).await
 }
 
-/// C-10 dir 解析序（壳层专用）：`AEROFOLD_IDENTITY_DIR` env 优先（单测/T10 live
+/// C-10 dir 解析序（壳层专用；keyring::start 后台循环同消费——七段起 authed 面
+/// RestClient 需目录上下文）：`AEROFOLD_IDENTITY_DIR` env 优先（单测/T10 live
 /// smoke 注入通道）→ `{app_data_dir}/aerofold`。
-fn resolve_identity_dir(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
+pub(crate) fn resolve_identity_dir(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
     if let Ok(dir) = std::env::var("AEROFOLD_IDENTITY_DIR") {
         if !dir.is_empty() {
             return Ok(PathBuf::from(dir));
@@ -332,86 +314,19 @@ pub struct PairPrepareInfo {
     pub allowed: bool,
 }
 
-/// REST token 刷新内核（2026-09-28 hotfix 三段）：identity.json 的 token 是注册时
-/// 一次性 JWT（契约 §2.2 十分钟时效），死后 REST 全线 401 DEVICE_AUTH_FAILED——WS 面
-/// 每次现签 nonce 故不受累（用户实测「presence 正常/REST 全挂」假「密钥无效」根因）。
-/// challenge→sign_nonce→token 口径照 register_device_core 逐字（签名串 =
-/// CANONICAL_NONCE_PREFIX+nonce，rest.rs 单源）；成功后 load-modify-save 只回写 token
-///（Identity::save 是全量覆写，故整份 load 后改字段——禁手搓半份身份覆档抹 device_id）。
-pub(crate) async fn refresh_device_token(
-    client: &reqwest::Client,
-    dir: &Path,
-    server: &str,
-) -> Result<(), CmdError> {
-    let mut id = identity_or_missing(dir)?;
-    let rest = RestClient::new(client.clone(), server);
-    let ch: ChallengeResponse = rest
-        .post_json(
-            "/api/v1/devices/auth/challenge",
-            &ChallengeRequest {
-                device_id: &id.device_id,
-            },
-            None,
-        )
-        .await
-        .map_err(to_cmd_error)?;
-    let signature = rest::sign_nonce(&id.secret_key, &ch.nonce);
-    let tok: TokenResponse = rest
-        .post_json(
-            "/api/v1/devices/auth/token",
-            &TokenRequest {
-                device_id: &id.device_id,
-                nonce: &ch.nonce,
-                signature: &signature,
-            },
-            None,
-        )
-        .await
-        .map_err(to_cmd_error)?;
-    id.token = tok.device_token;
-    id.save(dir)?;
-    Ok(())
-}
-
-/// pair_prepare 内核：Bearer 取壳内身份 token → REST POST。预检只读（不下发凭证/
-/// 不消耗密钥/不建会话——server pair.go:165 同口径）；无效/过期密钥 403 KEY_INVALID/
-/// KEY_EXPIRED 由 to_cmd_error 信封透传（CONVENTIONS 优先级 1）。
-/// 401 感知单次重试（2026-09-28 hotfix 三段）：DEVICE_AUTH_FAILED = 死 token（与密钥
-/// 真伪无关）→ refresh_device_token 重签回写后重试恰一次；再 401 属设备真失效，如实
-/// 上抛（防循环）。
+/// pair_prepare 内核（七段切 authed 统一层）：预检只读（不下发凭证/不消耗密钥/
+/// 不建会话——server pair.go:165 同口径）；无效/过期密钥 403 KEY_INVALID/KEY_EXPIRED
+/// 由信封透传（CONVENTIONS 优先级 1）。401 死 token 的重签回写+单次重试由 rest.rs
+/// 统一层承担（原三段手工分支收编，行为等价由单测 ⑭⑯ 锚定）。
 pub async fn pair_prepare_core(
     client: &reqwest::Client,
     dir: &Path,
     server: &str,
     key: &str,
 ) -> Result<PairPrepareInfo, CmdError> {
-    let id = identity_or_missing(dir)?;
-    let rest = RestClient::new(client.clone(), server);
-    let first = rest
-        .post_json(
-            "/api/v1/pair/prepare",
-            &PairPrepareRequest { key },
-            Some(&id.token),
-        )
-        .await;
-    match first {
-        Ok(v) => Ok(v),
-        Err(e) => {
-            let err = to_cmd_error(e);
-            if err.code != "DEVICE_AUTH_FAILED" {
-                return Err(err);
-            }
-            refresh_device_token(client, dir, server).await?;
-            let fresh = identity_or_missing(dir)?;
-            rest.post_json(
-                "/api/v1/pair/prepare",
-                &PairPrepareRequest { key },
-                Some(&fresh.token),
-            )
-            .await
-            .map_err(to_cmd_error)
-        }
-    }
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_post_json("/api/v1/pair/prepare", &PairPrepareRequest { key })
+        .await
 }
 
 /// pair_prepare 壳：SendScreen 门控轮询消费。server 显式入参同 session_get 族判例
@@ -543,31 +458,28 @@ impl PairStartRaw {
     }
 }
 
-/// /pair 单击出站（三段拆出）：401 重试臂复用同一构造面；幂等键每击新生成仍合法
-/// ——401 = 服务端未受理（请求未生效），重试按「新发起」出键（契约 §2.4 防重放不防双击）。
+/// /pair 单击出站（七段切 authed 统一层）：头值闭包**每击现生成**幂等键——401 重试
+/// 按新发起出键（契约 §2.4 防重放不防双击；静态切片会让重试复用同键，单测 ⑮ 锚定）。
 async fn pair_once(
     rest: &RestClient,
     key: &str,
     files: &[PairFileIn],
-    token: &str,
-) -> Result<PairStartRaw, RestError> {
-    rest.post_json_with_headers(
+) -> Result<PairStartRaw, CmdError> {
+    rest.authed_post_json_with_headers(
         "/api/v1/pair",
         &PairRequest {
             key,
             files: resolve_pair_files(files),
             ipv6_enabled: true,
         },
-        Some(token),
-        &[("Idempotency-Key", &idempotency_key())],
+        || vec![("Idempotency-Key", idempotency_key())],
     )
     .await
 }
 
-/// pair 发起内核：Bearer 取壳内身份 token → REST POST /api/v1/pair（Idempotency-Key
-/// 每击新生成）；响应两态解析 PairStartOutcome。KEY_INVALID/RECEIVER_OFFLINE 等契约
-/// 信封由 to_cmd_error 透传（CONVENTIONS 优先级 1）。401 感知单次重试（三段）与
-/// pair_prepare_core 同口径：死 token 重签回写后重试恰一次，再 401 如实上抛。
+/// pair 发起内核（七段切 authed 统一层）：REST POST /api/v1/pair；响应两态解析
+/// PairStartOutcome。KEY_INVALID/RECEIVER_OFFLINE 等契约信封透传（CONVENTIONS 优先级
+/// 1）；401 死 token 的重签回写+单次重试由统一层承担（单测 ⑮⑯ 锚定）。
 pub async fn pair_core(
     client: &reqwest::Client,
     dir: &Path,
@@ -575,22 +487,8 @@ pub async fn pair_core(
     key: &str,
     files: &[PairFileIn],
 ) -> Result<PairStartOutcome, CmdError> {
-    let id = identity_or_missing(dir)?;
-    let rest = RestClient::new(client.clone(), server);
-    let raw = match pair_once(&rest, key, files, &id.token).await {
-        Ok(raw) => raw,
-        Err(e) => {
-            let err = to_cmd_error(e);
-            if err.code != "DEVICE_AUTH_FAILED" {
-                return Err(err);
-            }
-            refresh_device_token(client, dir, server).await?;
-            let fresh = identity_or_missing(dir)?;
-            pair_once(&rest, key, files, &fresh.token)
-                .await
-                .map_err(to_cmd_error)?
-        }
-    };
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    let raw = pair_once(&rest, key, files).await?;
     Ok(raw.into_outcome())
 }
 
@@ -630,35 +528,20 @@ pub struct RelayOfferInfo {
     pub rate_hint: i64,
 }
 
-/// fetch_relay_offer 内核：Bearer 取壳内身份 token → REST GET。pending/终态 409
+/// fetch_relay_offer 内核（七段切 authed 统一层）：REST GET。pending/终态 409
 /// SESSION_STATE_CONFLICT、非当事方 404、key 未配 503（纯文本面走信封兜底表→
-/// INTERNAL_ERROR）均经 to_cmd_error 透传（CONVENTIONS 优先级 1）——轮询调用方据
-/// code 分诊（409/网络错续试、KEY_INVALID/SESSION_NOT_FOUND 停）。401 感知单次重试
-/// 与 pair_prepare_core 同口径：死 token 重签回写后重试恰一次，再 401 如实上抛。
+/// INTERNAL_ERROR）均经信封透传（CONVENTIONS 优先级 1）——轮询调用方据 code 分诊
+///（409/网络错续试、KEY_INVALID/SESSION_NOT_FOUND 停）；401 死 token 的重签回写+
+/// 单次重试由统一层承担（单测 ⑱⑲ 锚定）。
 pub async fn fetch_relay_offer_core(
     client: &reqwest::Client,
     dir: &Path,
     server: &str,
     session_id: &str,
 ) -> Result<RelayOfferInfo, CmdError> {
-    let id = identity_or_missing(dir)?;
-    let rest = RestClient::new(client.clone(), server);
-    let path = format!("/api/v1/sessions/{session_id}/relay-offer");
-    let first = rest.get_json(&path, &id.token).await;
-    match first {
-        Ok(v) => Ok(v),
-        Err(e) => {
-            let err = to_cmd_error(e);
-            if err.code != "DEVICE_AUTH_FAILED" {
-                return Err(err);
-            }
-            refresh_device_token(client, dir, server).await?;
-            let fresh = identity_or_missing(dir)?;
-            rest.get_json(&path, &fresh.token)
-                .await
-                .map_err(to_cmd_error)
-        }
-    }
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_get_json(&format!("/api/v1/sessions/{session_id}/relay-offer"))
+        .await
 }
 
 /// fetch_relay_offer 壳：SendScreen onSend 兜底轮询消费。server+session_id 入参同
@@ -959,29 +842,27 @@ pub fn set_key_ttl(
 
 // ---- U-R-03 T1（C-2）：密钥轮换三命令 ----
 
-/// key_rotate_now 壳（FR-3.6c 手动刷新）：fetch current → rotate immediate=true
+/// key_rotate_now 壳（FR-3.6c 手动刷新；七段起走 authed 统一层——token 死不再致命，
+/// 401 重签回写就地自愈，「立即刷新」按钮复活）：fetch current → rotate immediate=true
 ///（旧钥即刻 revoked）/无钥 create 自举；成功即更新内存明文缓存 + emit key-rotated
 ///（与后台轮换同一事件面，前端密钥卡 listen 单源）。明文经事件与缓存走（G4：返回值
 /// 不带明文，复制面唯一入口 key_copy_current）。
 #[tauri::command]
 pub async fn key_rotate_now(app: tauri::AppHandle) -> Result<crate::keyring::KeyState, CmdError> {
-    let token = device_token(&app)?;
+    let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
-    let base = server_base();
-    let current = crate::keyring::fetch_current(&client, &base, &token)
-        .await
-        .map_err(to_cmd_error)?;
+    let rest_client = RestClient::with_identity(client, &server_base(), &dir);
+    let current = crate::keyring::fetch_current(&rest_client).await?;
     let rotated = match &current {
-        Some(k) => crate::keyring::rotate_key(&client, &base, &token, &k.key_id, true).await,
+        Some(k) => crate::keyring::rotate_key(&rest_client, &k.key_id, true).await,
         None => {
             // T4 接线（F5）：自举 create 的 TTL 与后台循环同源 settings.key_ttl_minutes
             let ttl = crate::keyring::ttl_target_from_settings(
                 crate::settings::load(&app).key_ttl_minutes,
             );
-            crate::keyring::create_key(&client, &base, &token, ttl).await
+            crate::keyring::create_key(&rest_client, ttl).await
         }
-    }
-    .map_err(to_cmd_error)?;
+    }?;
     if let Some(payload) = crate::keyring::cache_and_payload(&rotated) {
         use tauri::Emitter;
         let _ = app.emit("key-rotated", &payload);
@@ -1001,6 +882,127 @@ pub fn key_copy_current() -> Option<String> {
 #[tauri::command]
 pub fn keyring_set_paused(paused: bool) {
     crate::keyring::set_paused(paused);
+}
+
+// ---- 2026-09-28 hotfix（七段 B）：接收端固定密钥槽位/生成接真 ----
+// 槽位卡原为静态假数据（S1-S5 假行 + 「生成新密钥」按钮无 onClick）——本段接真：
+// GET 列表投影 + POST type=fixed 生成（明文一次性回显，G3 纪律）。
+
+/// 列表单页拉取量（server 上限 200，keys.go 钳制面；fixed 槽位上限 5、量级远小，
+/// 单页足够，不追 cursor 分页——keyring.rs LIST 同判例）。
+const KEYS_LIST_LIMIT: u32 = 200;
+
+/// 固定密钥槽位投影（server keys.go keyListItem 七字段子集；契约文档 §3.3 载有
+/// last_used_at 但 server 实文无此字段（keys.go:104-112）——投影不含，UI「最近使用」
+/// 列恒 —，禁伪造）。
+#[derive(Serialize, Debug, Clone)]
+pub struct KeySlotInfo {
+    pub key_id: String,
+    pub r#type: String,
+    pub prefix: String,
+    pub state: String,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// 列表响应 wire（server keyListResponse：keys/cursor；rotated_from 本面不消费，
+/// serde 默认忽略未知字段）。
+#[derive(Deserialize)]
+struct KeySlotListWire {
+    #[serde(default)]
+    keys: Vec<KeySlotWire>,
+}
+
+#[derive(Deserialize)]
+struct KeySlotWire {
+    key_id: String,
+    r#type: String,
+    #[serde(default)]
+    prefix: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    expires_at: String,
+}
+
+/// keys_list 内核（七段 B）：GET /api/v1/receive/keys?limit=200 列表投影；全 type
+/// 原样返回（fixed 过滤留给 UI——temp 钥归临时卡，Rust 不越权裁剪信息）。401 由
+/// authed 统一层自愈。
+pub(crate) async fn keys_list_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+) -> Result<Vec<KeySlotInfo>, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    let list: KeySlotListWire = rest
+        .authed_get_json(&format!("/api/v1/receive/keys?limit={KEYS_LIST_LIMIT}"))
+        .await?;
+    Ok(list
+        .keys
+        .into_iter()
+        .map(|w| KeySlotInfo {
+            key_id: w.key_id,
+            r#type: w.r#type,
+            prefix: w.prefix,
+            state: w.state,
+            created_at: w.created_at,
+            expires_at: w.expires_at,
+        })
+        .collect())
+}
+
+/// keys_list 壳：ReceiveScreen 槽位卡挂载消费。server 显式入参同 session_get 族判例。
+#[tauri::command]
+pub async fn keys_list(
+    server: String,
+    app: tauri::AppHandle,
+) -> Result<Vec<KeySlotInfo>, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    keys_list_core(&client, &dir, &server).await
+}
+
+/// keys_create_fixed 响应（server keyCreateResponse 五字段逐字，keys.go:35-41）；
+/// plaintext 仅此一次回显——G3：只随本响应上抛 UI 一次性展示，禁落盘禁日志不 emit
+/// 不进内存缓存（与 temp 轮换的 G4 缓存面无关：fixed 明文消费完即弃）。
+/// Deserialize = wire 面（authed_post_json 解析响应），Serialize = Tauri 桥出站面。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct KeyCreateFixedInfo {
+    pub key_id: String,
+    pub r#type: String,
+    pub prefix: String,
+    pub plaintext: String,
+    pub expires_at: String,
+}
+
+/// keys_create_fixed 内核（七段 B）：POST /api/v1/receive/keys body 恰 `{"type":"fixed"}`
+/// 单键——fixed 不得带 ttl_seconds（server keys.go:61 400 VALIDATION_FAILED 面）；
+/// 槽位满 409 KEY_SLOT_LIMIT_REACHED 信封透传（FixedKeyMaxSlots=5，codec.go:22）。
+pub(crate) async fn keys_create_fixed_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+) -> Result<KeyCreateFixedInfo, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_post_json(
+        "/api/v1/receive/keys",
+        &serde_json::json!({ "type": "fixed" }),
+    )
+    .await
+}
+
+/// keys_create_fixed 壳：ReceiveScreen「+ 生成新密钥」onClick 消费（成功后 UI 一次性
+/// 展示明文+复制，关闭即弃）。server 显式入参同 keys_list 判例。
+#[tauri::command]
+pub async fn keys_create_fixed(
+    server: String,
+    app: tauri::AppHandle,
+) -> Result<KeyCreateFixedInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    keys_create_fixed_core(&client, &dir, &server).await
 }
 
 // ---- U-R-03 T3（C-4/F9）：打开接收目录 ----
@@ -1607,9 +1609,10 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// ⑬ token 刷新（2026-09-28 hotfix 三段）：challenge/token 两请求形态逐一断言 +
-    /// load-modify-save 只换 token（device_id/种子/server/registered_at 原样，签名对
-    /// 既有种子可验）；challenge 404 信封透传且旧 token 不动、无 token 腿出站。
+    /// ⑬ token 刷新（2026-09-28 hotfix 三段；七段起单源 rest.rs，此处仍锁行为）：
+    /// challenge/token 两请求形态逐一断言 + load-modify-save 只换 token（device_id/
+    /// 种子/server/registered_at 原样，签名对既有种子可验）+ 返回新 token；
+    /// challenge 404 信封透传且旧 token 不动、无 token 腿出站。
     #[tokio::test]
     async fn refresh_device_token_rewrites_and_passthrough() {
         // 成功臂：challenge + token
@@ -1634,9 +1637,13 @@ mod tests {
         id.server = format!("{base}/trimmed/");
         id.save(&dir).unwrap();
 
-        refresh_device_token(&http_client_test(), &dir, &base)
+        let fresh_token = rest::refresh_device_token(&http_client_test(), &dir, &base)
             .await
             .unwrap();
+        assert_eq!(
+            fresh_token, "tok-new",
+            "刷新返回新 token（统一层重试面消费）"
+        );
 
         let rec = log.lock().unwrap().clone();
         assert_eq!(rec.len(), 2, "恰两请求 challenge/token");
@@ -1686,7 +1693,7 @@ mod tests {
         id.device_id = "dev_refresh404000000000".to_string();
         id.token = "tok-keep".to_string();
         id.save(&dir).unwrap();
-        let err = refresh_device_token(&http_client_test(), &dir, &base)
+        let err = rest::refresh_device_token(&http_client_test(), &dir, &base)
             .await
             .unwrap_err();
         assert_eq!(err.code, "SESSION_NOT_FOUND");
@@ -1986,6 +1993,132 @@ mod tests {
         assert_eq!(err.code, "SESSION_STATE_CONFLICT");
         assert_eq!(err.message, "session state does not allow relay offer");
         assert_eq!(log.lock().unwrap().len(), 1, "非 401 零刷新零重试");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑳ keys_list 投影（2026-09-28 hotfix 七段 B）：列表七字段→投影六字段
+    ///（rotated_from 不消费）、path 带 limit=200、Bearer 在档；身份缺失 →
+    /// IDENTITY_MISSING 零出站；死 token 401 由统一层自愈（四请求重签重试）。
+    #[tokio::test]
+    async fn keys_list_projection_and_identity_missing() {
+        let dir = temp_dir("keyslist-none");
+        let missing = keys_list_core(&http_client_test(), &dir, "http://127.0.0.1:1")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"keys":[
+                {"key_id":"key_fixed000000000000001","type":"fixed","prefix":"AF-7","created_at":"2026-09-27T00:00:00Z","expires_at":"9999-12-31T23:59:59Z","state":"active","rotated_from":null},
+                {"key_id":"key_temp0000000000000001","type":"temp","prefix":"TeMp","created_at":"2026-09-27T09:00:00Z","expires_at":"2026-09-27T09:10:00Z","state":"grace","rotated_from":"key_old"}
+            ],"cursor":""}"#
+                .to_string(),
+        )])
+        .await;
+        let mut id = identity::generate();
+        id.device_id = "dev_keyslist00000000000".to_string();
+        id.token = "tok-list".to_string();
+        id.save(&dir).unwrap();
+        let slots = keys_list_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert_eq!(slots.len(), 2, "全 type 投影返回（fixed 过滤在 UI）");
+        assert_eq!(slots[0].key_id, "key_fixed000000000000001");
+        assert_eq!(slots[0].r#type, "fixed");
+        assert_eq!(slots[0].prefix, "AF-7");
+        assert_eq!(slots[0].state, "active");
+        assert_eq!(slots[0].expires_at, "9999-12-31T23:59:59Z");
+        assert_eq!(slots[1].state, "grace");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/receive/keys?limit=200");
+        assert!(rec[0].head.contains("Bearer tok-list"));
+        fs::remove_dir_all(&dir).ok();
+
+        // 401 自愈臂：首击死 token → 统一层重签回写 → 重试取列表
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n7"}"#.to_string()),
+            (200, r#"{"device_token":"tok-new7"}"#.to_string()),
+            (200, r#"{"keys":[],"cursor":""}"#.to_string()),
+        ])
+        .await;
+        let dir = temp_dir("keyslist-401");
+        let mut id = identity::generate();
+        id.device_id = "dev_keyslist401000000000".to_string();
+        id.token = "tok-dead".to_string();
+        id.save(&dir).unwrap();
+        let slots = keys_list_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert!(slots.is_empty());
+        assert_eq!(
+            identity::load_or_none(&dir).unwrap().unwrap().token,
+            "tok-new7",
+            "列表腿死 token 已自愈回写"
+        );
+        assert_eq!(log.lock().unwrap().len(), 4, "list/挑战/换票/list 恰四请求");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉑ keys_create_fixed（2026-09-28 hotfix 七段 B）：body 恰 {"type":"fixed"} 单键
+    ///（fixed 带 ttl_seconds 即 400——server keys.go:61，故禁多送）；201 五字段解析
+    /// 含一次性明文（G3：仅随响应上抛，Rust 面零缓存零落盘零日志）；槽位满 409 信封
+    /// 透传（FixedKeyMaxSlots=5，codec.go:22）。
+    #[tokio::test]
+    async fn keys_create_fixed_body_and_parse() {
+        let (base, log) = test_http::spawn_server(vec![(
+            201,
+            r#"{"key_id":"key_newfix0000000000001","type":"fixed","prefix":"XR8N","plaintext":"AF-XR8N-2QLM-VD4P-K7TC-0000","expires_at":"9999-12-31T23:59:59Z"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("keysfix");
+        let mut id = identity::generate();
+        id.device_id = "dev_keysfix000000000000".to_string();
+        id.token = "tok-fix".to_string();
+        id.save(&dir).unwrap();
+        let info = keys_create_fixed_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert_eq!(info.key_id, "key_newfix0000000000001");
+        assert_eq!(info.r#type, "fixed");
+        assert_eq!(info.prefix, "XR8N");
+        assert_eq!(info.plaintext, "AF-XR8N-2QLM-VD4P-K7TC-0000");
+        assert_eq!(info.expires_at, "9999-12-31T23:59:59Z");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/receive/keys");
+        assert!(rec[0].head.contains("Bearer tok-fix"));
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "type": "fixed" }),
+            "body 恰 type 单键（fixed 带 ttl_seconds 即 400，keys.go:61）"
+        );
+        fs::remove_dir_all(&dir).ok();
+
+        // 槽位满：409 KEY_SLOT_LIMIT_REACHED 原样透传（FixedKeyMaxSlots=5，codec.go:22）
+        let (base, _log) = test_http::spawn_server(vec![(
+            409,
+            r#"{"error":"KEY_SLOT_LIMIT_REACHED","message":"fixed key slot limit reached"}"#
+                .to_string(),
+        )])
+        .await;
+        let dir = temp_dir("keysfix-409");
+        let mut id = identity::generate();
+        id.device_id = "dev_keysfix409000000000".to_string();
+        id.token = "tok-fix".to_string();
+        id.save(&dir).unwrap();
+        let err = keys_create_fixed_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "KEY_SLOT_LIMIT_REACHED");
         fs::remove_dir_all(&dir).ok();
     }
 }

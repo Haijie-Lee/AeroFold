@@ -2,11 +2,16 @@ import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 import {
+  getServerBase,
   isTauri,
+  keysCreateFixed,
+  keysList,
   keyCopyCurrent,
   keyRotateNow,
   onKeyRotated,
+  type KeyCreateFixedResult,
   type KeyRotatedPayload,
+  type KeySlotInfo,
 } from "../lib/api/invoke";
 import { useSessionStore } from "../state/store";
 import { addAllowlist, getAllowlist, removeAllowlist, type AllowlistEntry } from "../lib/api/rest";
@@ -16,8 +21,10 @@ import { addAllowlist, getAllowlist, removeAllowlist, type AllowlistEntry } from
    真数据（GET/POST/DELETE /api/v1/allowlist），浏览器分支保留静态壳——client-mock
    无 allowlist 端点（reconcile/registry.go 仅登记「接收端域」），浏览器真数据必 404，
    双态不沿用 SendScreen「数据层共用」模式（其成立前提=mock 有对位端点）。临时密钥卡
-   （T3）isTauri 分支实化（key-rotated 事件→组件态倒计时/复制/手动刷新）。槽位/暂停
-   卡与开关交互仍为 D-24 纯组件态演示（实化范围以 plan §5 为准，挂起后续批）。 */
+   （T3）isTauri 分支实化（key-rotated 事件→组件态倒计时/复制/手动刷新）。固定密钥
+   槽位卡（2026-09-28 hotfix 七段 B）isTauri 分支实化（keys_list 投影 + keys_create_fixed
+   一次性明文——原 S1-S5 假行与无 onClick 假按钮清场，浏览器线静态保留）；暂停卡与
+   开关交互仍为 D-24 纯组件态演示（实化范围以 plan §5 为准，挂起后续批）。 */
 export function ReceiveScreen() {
   /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
   const [switches, setSwitches] = useState({
@@ -49,254 +56,261 @@ export function ReceiveScreen() {
           <TempKeyCardStatic switches={switches} onToggle={() => toggleSwitch("autoRefresh")} />
         )}
 
-        <div className="af-card" style={{ marginBottom: 0 }}>
-          <div className="af-card-h">
-            <span className="af-card-t">固定密钥 · 槽位管理</span>
-            <span className="af-tag">5 个槽位</span>
-            <div className="af-card-h-right">
-              <Button variant="primary" size="sm">
-                + 生成新密钥
-              </Button>
-            </div>
-          </div>
-          <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
-            <div className="af-tbl-wrap">
-              <table className="af-tbl">
-                <thead>
-                  <tr>
-                    <th style={{ width: "44px" }}>槽位</th>
-                    <th>密钥</th>
-                    <th>状态</th>
-                    <th>最近使用</th>
-                    <th style={{ width: "100px" }}>操作</th>
-                    <th style={{ width: "56px" }}>启用</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td className="af-num">S1</td>
-                    <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
-                      AF-7K2M-9QXC-…
-                    </td>
-                    <td>
-                      <span className="inline-flex items-center gap-2">
-                        <StatusDot state="online" />
-                        生效中
-                      </span>
-                    </td>
-                    <td className="af-num">今天 14:02</td>
-                    <td>
-                      <Button variant="ghost" size="sm">
-                        更换密钥
-                      </Button>
-                    </td>
-                    <td>
-                      <span
-                        className={switches.slot1 ? "af-switch af-switch-on" : "af-switch"}
-                        role="switch"
-                        aria-checked={switches.slot1 ? "true" : "false"}
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            toggleSwitch("slot1");
-                          }
-                        }}
-                      >
-                        <i></i>
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="af-num">S2</td>
-                    <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
-                      AF-M4PD-8HKN-…
-                    </td>
-                    <td>
-                      <span className="inline-flex items-center gap-2">
-                        <StatusDot state="online" />
-                        生效中
-                      </span>
-                    </td>
-                    <td className="af-num">昨天 21:37</td>
-                    <td>
-                      <Button variant="ghost" size="sm">
-                        更换密钥
-                      </Button>
-                    </td>
-                    <td>
-                      <span
-                        className={switches.slot2 ? "af-switch af-switch-on" : "af-switch"}
-                        role="switch"
-                        aria-checked={switches.slot2 ? "true" : "false"}
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            toggleSwitch("slot2");
-                          }
-                        }}
-                      >
-                        <i></i>
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="af-num">S3</td>
-                    <td
-                      className="af-mono"
-                      style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}
-                    >
-                      AF-C29X-4TQE-…
-                    </td>
-                    <td>
-                      <span className="inline-flex items-center gap-2">
-                        <StatusDot state="offline" />
-                        已禁用 · 暂停校验
-                      </span>
-                    </td>
-                    <td className="af-num">09-15</td>
-                    <td>
-                      <Button variant="ghost" size="sm">
-                        更换密钥
-                      </Button>
-                    </td>
-                    <td>
-                      <span
-                        className={switches.slot3 ? "af-switch af-switch-on" : "af-switch"}
-                        role="switch"
-                        aria-checked={switches.slot3 ? "true" : "false"}
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            toggleSwitch("slot3");
-                          }
-                        }}
-                      >
-                        <i></i>
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="af-num">S4</td>
-                    <td
-                      className="af-mono"
-                      style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)" }}
-                    >
-                      空槽位
-                    </td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>
-                      <Button variant="ghost" size="sm">
-                        放入密钥
-                      </Button>
-                    </td>
-                    <td>
-                      <span
-                        className={switches.slot4 ? "af-switch af-switch-on" : "af-switch"}
-                        role="switch"
-                        aria-checked={switches.slot4 ? "true" : "false"}
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            toggleSwitch("slot4");
-                          }
-                        }}
-                      >
-                        <i></i>
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="af-num">S5</td>
-                    <td
-                      className="af-mono"
-                      style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)" }}
-                    >
-                      空槽位
-                    </td>
-                    <td>—</td>
-                    <td>—</td>
-                    <td>
-                      <Button variant="ghost" size="sm">
-                        放入密钥
-                      </Button>
-                    </td>
-                    <td>
-                      <span
-                        className={switches.slot5 ? "af-switch af-switch-on" : "af-switch"}
-                        role="switch"
-                        aria-checked={switches.slot5 ? "true" : "false"}
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            toggleSwitch("slot5");
-                          }
-                        }}
-                      >
-                        <i></i>
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div
-              style={{
-                border: "1px dashed var(--color-text-secondary)",
-                borderRadius: "4px",
-                padding: "14px 18px",
-                margin: "14px 0",
-                display: "flex",
-                alignItems: "center",
-                gap: "14px",
-                flexWrap: "wrap",
-              }}
-            >
-              <span className="af-tag">新密钥暂存区 · 生成后出现</span>
-              <span
-                className="af-mono"
-                style={{
-                  fontSize: "var(--fs-15)",
-                  fontWeight: 700,
-                  letterSpacing: "1.5px",
-                  color: "var(--color-text-primary)",
-                }}
-              >
-                AF-XR8N-2QLM-VD4P-K7TC
-              </span>
-              <span
-                className="af-mono"
-                style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)" }}
-              >
-                尚未放入槽位，暂不生效
-              </span>
-              <div
-                style={{ marginLeft: "auto", display: "flex", gap: "8px", alignItems: "center" }}
-              >
-                <Button variant="default" size="sm">
-                  放入槽位…
-                </Button>
+        {/* 固定密钥槽位卡（2026-09-28 hotfix 七段 B）：isTauri 真数据（keys_list 投影 +
+           keys_create_fixed 一次性明文，S1-S5 假行与无 onClick 假按钮清场）/ 浏览器线
+           保留原静态壳（demo 面，JSX 原样） */}
+        {isTauri() ? (
+          <SlotCardLive />
+        ) : (
+          <div className="af-card" style={{ marginBottom: 0 }}>
+            <div className="af-card-h">
+              <span className="af-card-t">固定密钥 · 槽位管理</span>
+              <span className="af-tag">5 个槽位</span>
+              <div className="af-card-h-right">
                 <Button variant="primary" size="sm">
-                  放入
-                </Button>
-                <Button variant="ghost" size="sm">
-                  丢弃
+                  + 生成新密钥
                 </Button>
               </div>
             </div>
-            <div className="af-annot">
-              ① 槽位独立启停，禁用即暂停校验（不删除，可随时恢复）；②
-              更换后旧密钥立即失效，白名单不受影响（白名单绑定本机设备而非密钥）；③
-              新密钥须手动放入槽位才生效；④ 免确认 = 槽位启用 <b>且</b> 密钥正确 <b>且</b> 白名单{" "}
-              <b>且</b> 本机在线
+            <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+              <div className="af-tbl-wrap">
+                <table className="af-tbl">
+                  <thead>
+                    <tr>
+                      <th style={{ width: "44px" }}>槽位</th>
+                      <th>密钥</th>
+                      <th>状态</th>
+                      <th>最近使用</th>
+                      <th style={{ width: "100px" }}>操作</th>
+                      <th style={{ width: "56px" }}>启用</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="af-num">S1</td>
+                      <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                        AF-7K2M-9QXC-…
+                      </td>
+                      <td>
+                        <span className="inline-flex items-center gap-2">
+                          <StatusDot state="online" />
+                          生效中
+                        </span>
+                      </td>
+                      <td className="af-num">今天 14:02</td>
+                      <td>
+                        <Button variant="ghost" size="sm">
+                          更换密钥
+                        </Button>
+                      </td>
+                      <td>
+                        <span
+                          className={switches.slot1 ? "af-switch af-switch-on" : "af-switch"}
+                          role="switch"
+                          aria-checked={switches.slot1 ? "true" : "false"}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggleSwitch("slot1");
+                            }
+                          }}
+                        >
+                          <i></i>
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="af-num">S2</td>
+                      <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                        AF-M4PD-8HKN-…
+                      </td>
+                      <td>
+                        <span className="inline-flex items-center gap-2">
+                          <StatusDot state="online" />
+                          生效中
+                        </span>
+                      </td>
+                      <td className="af-num">昨天 21:37</td>
+                      <td>
+                        <Button variant="ghost" size="sm">
+                          更换密钥
+                        </Button>
+                      </td>
+                      <td>
+                        <span
+                          className={switches.slot2 ? "af-switch af-switch-on" : "af-switch"}
+                          role="switch"
+                          aria-checked={switches.slot2 ? "true" : "false"}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggleSwitch("slot2");
+                            }
+                          }}
+                        >
+                          <i></i>
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="af-num">S3</td>
+                      <td
+                        className="af-mono"
+                        style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}
+                      >
+                        AF-C29X-4TQE-…
+                      </td>
+                      <td>
+                        <span className="inline-flex items-center gap-2">
+                          <StatusDot state="offline" />
+                          已禁用 · 暂停校验
+                        </span>
+                      </td>
+                      <td className="af-num">09-15</td>
+                      <td>
+                        <Button variant="ghost" size="sm">
+                          更换密钥
+                        </Button>
+                      </td>
+                      <td>
+                        <span
+                          className={switches.slot3 ? "af-switch af-switch-on" : "af-switch"}
+                          role="switch"
+                          aria-checked={switches.slot3 ? "true" : "false"}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggleSwitch("slot3");
+                            }
+                          }}
+                        >
+                          <i></i>
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="af-num">S4</td>
+                      <td
+                        className="af-mono"
+                        style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)" }}
+                      >
+                        空槽位
+                      </td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>
+                        <Button variant="ghost" size="sm">
+                          放入密钥
+                        </Button>
+                      </td>
+                      <td>
+                        <span
+                          className={switches.slot4 ? "af-switch af-switch-on" : "af-switch"}
+                          role="switch"
+                          aria-checked={switches.slot4 ? "true" : "false"}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggleSwitch("slot4");
+                            }
+                          }}
+                        >
+                          <i></i>
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="af-num">S5</td>
+                      <td
+                        className="af-mono"
+                        style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)" }}
+                      >
+                        空槽位
+                      </td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>
+                        <Button variant="ghost" size="sm">
+                          放入密钥
+                        </Button>
+                      </td>
+                      <td>
+                        <span
+                          className={switches.slot5 ? "af-switch af-switch-on" : "af-switch"}
+                          role="switch"
+                          aria-checked={switches.slot5 ? "true" : "false"}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggleSwitch("slot5");
+                            }
+                          }}
+                        >
+                          <i></i>
+                        </span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div
+                style={{
+                  border: "1px dashed var(--color-text-secondary)",
+                  borderRadius: "4px",
+                  padding: "14px 18px",
+                  margin: "14px 0",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "14px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span className="af-tag">新密钥暂存区 · 生成后出现</span>
+                <span
+                  className="af-mono"
+                  style={{
+                    fontSize: "var(--fs-15)",
+                    fontWeight: 700,
+                    letterSpacing: "1.5px",
+                    color: "var(--color-text-primary)",
+                  }}
+                >
+                  AF-XR8N-2QLM-VD4P-K7TC
+                </span>
+                <span
+                  className="af-mono"
+                  style={{ fontSize: "var(--fs-11)", color: "var(--color-text-secondary)" }}
+                >
+                  尚未放入槽位，暂不生效
+                </span>
+                <div
+                  style={{ marginLeft: "auto", display: "flex", gap: "8px", alignItems: "center" }}
+                >
+                  <Button variant="default" size="sm">
+                    放入槽位…
+                  </Button>
+                  <Button variant="primary" size="sm">
+                    放入
+                  </Button>
+                  <Button variant="ghost" size="sm">
+                    丢弃
+                  </Button>
+                </div>
+              </div>
+              <div className="af-annot">
+                ① 槽位独立启停，禁用即暂停校验（不删除，可随时恢复）；②
+                更换后旧密钥立即失效，白名单不受影响（白名单绑定本机设备而非密钥）；③
+                新密钥须手动放入槽位才生效；④ 免确认 = 槽位启用 <b>且</b> 密钥正确 <b>且</b> 白名单{" "}
+                <b>且</b> 本机在线
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       <div
@@ -1068,6 +1082,231 @@ function TempKeyCardLive() {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/* invoke reject（CmdError{code,message}）→ 展示串：String(e) 会落 "[object Object]"
+   （AllowlistCardLive 既有病灶此处不回改），新接真面统一取 code+message。 */
+function cmdErrMsg(e: unknown): string {
+  if (typeof e === "object" && e !== null && "code" in e) {
+    const c = e as { code: unknown; message?: unknown };
+    const msg = typeof c.message === "string" && c.message ? ` · ${c.message}` : "";
+    return `${String(c.code)}${msg}`;
+  }
+  return String(e);
+}
+
+/* server 派生态五值（keys/service.go State 枚举逐字）→ 点态 + 中文标签；未知值原样显
+   （禁伪造标签）。active=生效 / grace=轮换宽限 / expired|used|revoked=终态。 */
+function slotStateView(state: string): { dot: "online" | "offline" | "pending"; label: string } {
+  switch (state) {
+    case "active":
+      return { dot: "online", label: "生效中" };
+    case "grace":
+      return { dot: "pending", label: "宽限期" };
+    case "revoked":
+      return { dot: "offline", label: "已撤销" };
+    case "expired":
+      return { dot: "offline", label: "已过期" };
+    case "used":
+      return { dot: "offline", label: "已使用" };
+    default:
+      return { dot: "offline", label: state };
+  }
+}
+
+/* 过期时间：fixed 恒 NeverExpires 哨兵 9999-…（server keys/service.go:22-24）→
+   「永不过期」；其余 RFC3339 → 本地日期；坏值原样显（禁伪造占位日期，fmtDelivered 同判例）。 */
+function fmtExpires(iso: string): string {
+  if (iso.startsWith("9999-")) return "永不过期";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
+}
+
+/* 固定密钥槽位卡实化分支（2026-09-28 hotfix 七段 B）：数据源 = keys_list（GET
+   /receive/keys 投影，Bearer 壳内 token、401 统一层自愈）+ keys_create_fixed（POST
+   type=fixed，明文一次性回显）。fixed 过滤在此（temp 钥归临时卡）；「最近使用」列在
+   server 实文无源（契约文档 §3.3 载有但 keys.go 列表投影未实现），恒 — 不伪造
+   （AllowlistCardLive「不伪造无源列」同判例）。生成成功 → 一次性明文面板（复制 +
+   「关闭后无法再次查看」，G3：组件态持有、关闭即弃，禁入 store/日志/磁盘）+ 列表刷新。
+   错误面不静默：list/create 失败均 af-alert 显码（「点击无效」教训）。 */
+function SlotCardLive() {
+  const [slots, setSlots] = useState<KeySlotInfo[] | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [createErr, setCreateErr] = useState<string | null>(null);
+  // 一次性明文面板态（G3：仅组件态，关闭置 null 随渲染树销毁；不写 store 不落 console）
+  const [fresh, setFresh] = useState<KeyCreateFixedResult | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const load = () => {
+    void getServerBase()
+      .then((server) => keysList(server))
+      .then((list) => {
+        setSlots(list);
+        setLoadErr(null);
+      })
+      .catch((e) => setLoadErr(cmdErrMsg(e)));
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  // fixed 过滤在此：列表全 type 投影返回（Rust 面不越权裁剪），temp 钥归临时密钥卡
+  const fixed = (slots ?? []).filter((s) => s.type === "fixed");
+
+  const create = () => {
+    if (creating) return;
+    setCreating(true);
+    setCreateErr(null);
+    setCopied(false);
+    void getServerBase()
+      .then((server) => keysCreateFixed(server))
+      .then((r) => {
+        setFresh(r);
+        load();
+      })
+      .catch((e) => setCreateErr(cmdErrMsg(e)))
+      .finally(() => setCreating(false));
+  };
+
+  const copyFresh = () => {
+    if (!fresh) return;
+    // 剪贴板写入沿 SendScreen 粘贴钮既有 catch 静默口径，结果落按钮文案
+    void navigator.clipboard
+      .writeText(fresh.plaintext)
+      .then(() => setCopied(true))
+      .catch(() => setCopied(false));
+  };
+
+  return (
+    <div className="af-card" style={{ marginBottom: 0 }}>
+      <div className="af-card-h">
+        <span className="af-card-t">固定密钥 · 槽位管理</span>
+        <span className="af-tag">{fixed.length} / 5 个槽位</span>
+        <div className="af-card-h-right">
+          <Button variant="primary" size="sm" disabled={creating} onClick={create}>
+            {creating ? "生成中…" : "+ 生成新密钥"}
+          </Button>
+        </div>
+      </div>
+      <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+        {fresh && (
+          <div
+            style={{
+              border: "1px solid var(--color-action-primary)",
+              borderRadius: "4px",
+              padding: "14px 18px",
+              margin: "14px 0",
+              display: "flex",
+              alignItems: "center",
+              gap: "14px",
+              flexWrap: "wrap",
+            }}
+          >
+            <span className="af-tag">新密钥已生成 · 仅此一次展示</span>
+            <span
+              className="af-mono"
+              style={{
+                fontSize: "var(--fs-15)",
+                fontWeight: 700,
+                letterSpacing: "1.5px",
+                color: "var(--color-text-primary)",
+                wordBreak: "break-all",
+              }}
+            >
+              {fresh.plaintext}
+            </span>
+            <span style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}>
+              关闭后无法再次查看，请立即复制保存
+            </span>
+            <div style={{ marginLeft: "auto", display: "flex", gap: "8px", alignItems: "center" }}>
+              <Button variant="default" size="sm" onClick={copyFresh}>
+                {copied ? "已复制" : "复制"}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setFresh(null)}>
+                关闭
+              </Button>
+            </div>
+          </div>
+        )}
+        {createErr && (
+          <div className="af-alert af-alert-warn" style={{ margin: "14px 0 0" }}>
+            <div className="af-alert-t">生成被拒</div>
+            <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
+              {createErr}
+            </div>
+          </div>
+        )}
+        {loadErr && (
+          <div className="af-alert af-alert-warn" style={{ margin: "14px 0 0" }}>
+            <div className="af-alert-t">槽位加载失败</div>
+            <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
+              {loadErr}
+            </div>
+          </div>
+        )}
+        <div className="af-tbl-wrap">
+          <table className="af-tbl">
+            <thead>
+              <tr>
+                <th style={{ width: "44px" }}>槽位</th>
+                <th>密钥</th>
+                <th>状态</th>
+                <th>最近使用</th>
+                <th style={{ width: "110px" }}>过期时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              {slots === null ? (
+                <tr>
+                  <td colSpan={5} className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                    加载中…
+                  </td>
+                </tr>
+              ) : fixed.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                    暂无固定密钥 · 点「+ 生成新密钥」创建首把
+                  </td>
+                </tr>
+              ) : (
+                fixed.map((s, i) => {
+                  const st = slotStateView(s.state);
+                  return (
+                    <tr key={s.key_id}>
+                      <td className="af-num">S{i + 1}</td>
+                      <td className="af-mono" style={{ fontSize: "var(--fs-12)" }}>
+                        {s.prefix ? `${s.prefix}…` : "—"}
+                      </td>
+                      <td>
+                        <span className="inline-flex items-center gap-2">
+                          <StatusDot state={st.dot} />
+                          {st.label}
+                        </span>
+                      </td>
+                      <td className="af-num">—</td>
+                      <td className="af-num">{fmtExpires(s.expires_at)}</td>
+                    </tr>
+                  );
+                })
+              )}
+              <tr>
+                <td
+                  colSpan={5}
+                  className="af-mono"
+                  style={{ fontSize: "var(--fs-12)", lineHeight: 2 }}
+                >
+                  「最近使用」暂无数据源（服务端列表未回传该字段）· 密钥明文仅在生成时一次性展示 ·
+                  槽位上限 5，占位 = 生效中 + 宽限期（超出返回 KEY_SLOT_LIMIT_REACHED）
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

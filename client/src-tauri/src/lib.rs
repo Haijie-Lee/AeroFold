@@ -130,6 +130,9 @@ pub fn run() {
             commands::key_rotate_now,
             commands::key_copy_current,
             commands::keyring_set_paused,
+            // 2026-09-28 hotfix 七段 B：接收端固定密钥槽位/生成接真（槽位卡假数据清场）
+            commands::keys_list,
+            commands::keys_create_fixed,
             commands::open_recv_dir,
             commands::toggle_autostart
         ])

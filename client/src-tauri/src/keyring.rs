@@ -12,10 +12,12 @@
 //!    内存缓存 + 事件 payload，禁日志禁磁盘。
 //!
 //! 结构（plan F12 可测 seam）：`decide` 纯函数（显式收 `now: Instant`——虚拟时钟
-//! seam，单测手动流逝，无 tokio 时钟耦合）；HTTP 腿 fetch/rotate/create 直调内核
-//! （commands.rs `test_http` 手卷应答器）；`KeyRing::start` 薄壳循环（setup 启动，
-//! 壳不测——commands.rs 判例）。暂停桥：`AtomicBool` 静态单源（Rust 读不到 TS store，
-//! 彩排 F2——TS 侧 App.tsx 桥接 invoke keyring_set_paused）。
+//! seam，单测手动流逝，无 tokio 时钟耦合）；HTTP 腿 fetch/rotate/create 走 rest.rs
+//! authed 统一层（2026-09-28 hotfix 七段：401 死 token 重签回写就地自愈——后台轮换
+//! 与 key_rotate_now 手动刷新同享，原「token 从 identity 现读但死后全链 401」病灶
+//! 收敛单点；commands.rs `test_http` 手卷应答器）；`KeyRing::start` 薄壳循环（setup
+//! 启动，壳不测——commands.rs 判例）。暂停桥：`AtomicBool` 静态单源（Rust 读不到
+//! TS store，彩排 F2——TS 侧 App.tsx 桥接 invoke keyring_set_paused）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+use crate::commands::{to_cmd_error, CmdError};
 use crate::rest::{RestClient, RestError};
 
 /// 提前轮换窗上界（FR-3.6a：剩余 ≤ 窗生成新钥，旧钥入 120s grace——与 server
@@ -187,22 +190,18 @@ fn key_state_from(w: RotateKeyWire) -> Result<KeyState, RestError> {
     })
 }
 
-/// fetch_current：GET /api/v1/receive/keys?limit=200（Bearer）→ 客户端过滤
-/// type=="temp" && state=="active" 取首条（server 无 type 过滤参数、created_at
-/// DESC 序，plan C-2 彩排 F1 回填；首条即当前钥）。
-pub async fn fetch_current(
-    http: &reqwest::Client,
-    base: &str,
-    token: &str,
-) -> Result<Option<KeyState>, RestError> {
-    let rest = RestClient::new(http.clone(), base);
+/// fetch_current：GET /api/v1/receive/keys?limit=200（authed 统一层——token 取自
+/// with_identity 目录，401 重签自愈）→ 客户端过滤 type=="temp" && state=="active"
+/// 取首条（server 无 type 过滤参数、created_at DESC 序，plan C-2 彩排 F1 回填；
+/// 首条即当前钥）。
+pub async fn fetch_current(rest: &RestClient) -> Result<Option<KeyState>, CmdError> {
     let list: KeyListWire = rest
-        .get_json(&format!("/api/v1/receive/keys?limit={LIST_LIMIT}"), token)
+        .authed_get_json(&format!("/api/v1/receive/keys?limit={LIST_LIMIT}"))
         .await?;
     let now = SystemTime::now();
     for w in list.keys {
         if w.r#type == "temp" && w.state == "active" {
-            let ttl = ttl_remaining(&w.expires_at, now)?;
+            let ttl = ttl_remaining(&w.expires_at, now).map_err(to_cmd_error)?;
             return Ok(Some(KeyState {
                 key_id: w.key_id,
                 r#type: w.r#type,
@@ -223,42 +222,31 @@ pub async fn fetch_current(
 /// immediate=false（FR-3.6a：旧钥 grace 120s）；手动刷新 immediate=true（FR-3.6c：
 /// 旧钥即刻 revoked）。
 pub async fn rotate_key(
-    http: &reqwest::Client,
-    base: &str,
-    token: &str,
+    rest: &RestClient,
     key_id: &str,
     immediate: bool,
-) -> Result<KeyState, RestError> {
-    let rest = RestClient::new(http.clone(), base);
+) -> Result<KeyState, CmdError> {
     let resp: RotateWire = rest
-        .post_json(
+        .authed_post_json(
             &format!("/api/v1/receive/keys/{key_id}/rotate"),
             &serde_json::json!({ "immediate": immediate }),
-            Some(token),
         )
         .await?;
-    key_state_from(resp.key)
+    key_state_from(resp.key).map_err(to_cmd_error)
 }
 
 /// create_key（自举腿）：无当前钥时 decide→Rotate 在循环层映射为本调用（rotate 端点
 /// 需 key_id，无钥只能建；server temp 无槽限——ErrSlotLimit 仅约束 fixed，service.go:31
 /// 实文）。ttl_seconds = ttl_target 钳 [60,3600]（server 校验面逐字，keys.go:70）。
-pub async fn create_key(
-    http: &reqwest::Client,
-    base: &str,
-    token: &str,
-    ttl_target: Duration,
-) -> Result<KeyState, RestError> {
-    let rest = RestClient::new(http.clone(), base);
+pub async fn create_key(rest: &RestClient, ttl_target: Duration) -> Result<KeyState, CmdError> {
     let ttl = (ttl_target.as_secs() as i64).clamp(60, 3600);
     let resp: RotateKeyWire = rest
-        .post_json(
+        .authed_post_json(
             "/api/v1/receive/keys",
             &serde_json::json!({ "type": "temp", "ttl_seconds": ttl }),
-            Some(token),
         )
         .await?;
-    key_state_from(resp)
+    key_state_from(resp).map_err(to_cmd_error)
 }
 
 // ---- 暂停桥（彩排 F2：AtomicBool 静态单源）+ 明文缓存（G4 内存面） ----
@@ -325,17 +313,21 @@ pub fn start(app: tauri::AppHandle) {
                 tokio::time::sleep(POLL_IDLE).await;
                 continue;
             }
-            let token = match crate::commands::device_token(&app) {
-                Ok(t) => t,
+            // dir 上下文每轮现解（authed 统一层的 401 重签回写落点；token 面已由
+            // authed_send 现取——原 device_token 显式预取臂收编）。解析失败 = 壳态
+            // 异常（极罕见），原 token 缺失同族 TOKEN_BACKOFF 退避
+            let rest = match crate::commands::resolve_identity_dir(&app) {
+                Ok(dir) => RestClient::with_identity(client.clone(), &base, &dir),
                 Err(_) => {
                     tokio::time::sleep(TOKEN_BACKOFF).await;
                     continue;
                 }
             };
-            let current = match fetch_current(&client, &base, &token).await {
+            let current = match fetch_current(&rest).await {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("keyring fetch backoff: {e}");
+                    // G4：只记错误码族，token/明文禁入日志（Debug 面仅 code+message）
+                    eprintln!("keyring fetch backoff: {e:?}");
                     tokio::time::sleep(POLL_IDLE).await;
                     continue;
                 }
@@ -348,8 +340,8 @@ pub fn start(app: tauri::AppHandle) {
                 Action::Rotate { immediate } => {
                     // 有钥 rotate（手动 immediate=true 同腿）/无钥 create 自举
                     let result = match &current {
-                        Some(k) => rotate_key(&client, &base, &token, &k.key_id, immediate).await,
-                        None => create_key(&client, &base, &token, ttl_target).await,
+                        Some(k) => rotate_key(&rest, &k.key_id, immediate).await,
+                        None => create_key(&rest, ttl_target).await,
                     };
                     match result {
                         Ok(k) => {
@@ -365,7 +357,7 @@ pub fn start(app: tauri::AppHandle) {
                         Err(e) => {
                             // KEY_INVALID（旧钥已 used/revoked/expired）等：退避后下一轮
                             // fetch 刷新 current 自愈，不在此重试旋转
-                            eprintln!("keyring rotate backoff: {e}");
+                            eprintln!("keyring rotate backoff: {e:?}");
                             tokio::time::sleep(POLL_IDLE).await;
                         }
                     }
@@ -380,6 +372,8 @@ mod tests {
     use super::*;
     use crate::commands::test_http;
     use crate::rest::http_client_test;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// KeyState 构造辅助：fetched_at=Instant::now()，剩余 TTL 手填（虚拟时钟 seam）
     fn key(remaining: Duration, typ: &str, state: &str) -> KeyState {
@@ -393,6 +387,28 @@ mod tests {
             ttl_at_fetch: remaining,
             plaintext: None,
         }
+    }
+
+    /// 隔离身份目录（七段起 HTTP 腿走 authed 统一层，token 供给源=identity.json）：
+    /// 落盘带指定 token 的合法身份，返回目录供 with_identity 构造。
+    fn identity_dir(tag: &str, token: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aerofold-keyring-test-{tag}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut id = crate::identity::generate();
+        id.device_id = format!("dev_keyring{tag}00000000");
+        id.token = token.to_string();
+        id.save(&dir).unwrap();
+        dir
+    }
+
+    /// with_identity 便捷构造（测试面）
+    fn rest_for(dir: &Path, base: &str) -> RestClient {
+        RestClient::with_identity(http_client_test(), base, dir)
     }
 
     /// decide 暂停面（FR-3.6b）：paused 压倒轮换窗——即使剩余 0 也 Wait 不转
@@ -577,7 +593,8 @@ mod tests {
     }
 
     /// fetch 过滤（彩排 F1）：混合列表（fixed active + temp grace + temp revoked +
-    /// temp active ×2）只取 temp+active 首条；请求 path 带 limit=200（单页口径）。
+    /// temp active ×2）只取 temp+active 首条；请求 path 带 limit=200（单页口径）+
+    /// Bearer 取自身份档（七段起 authed 面）。
     #[tokio::test]
     async fn fetch_current_filters_mixed_list() {
         let body = r#"{"keys":[
@@ -588,7 +605,8 @@ mod tests {
             {"key_id":"k_old","type":"temp","prefix":"OldA","created_at":"2026-09-27T08:00:00Z","expires_at":"2099-01-01T00:00:00Z","state":"active","rotated_from":"k_cur"}
         ],"cursor":""}"#;
         let (base, log) = test_http::spawn_server(vec![(200, body.to_string())]).await;
-        let k = fetch_current(&http_client_test(), &base, "tok-1")
+        let dir = identity_dir("fetch", "tok-1");
+        let k = fetch_current(&rest_for(&dir, &base))
             .await
             .unwrap()
             .expect("恰一条 temp+active 可选中（DESC 首条 k_cur）");
@@ -599,6 +617,8 @@ mod tests {
         let rec = log.lock().unwrap();
         assert_eq!(rec.len(), 1);
         assert_eq!(rec[0].path, "/api/v1/receive/keys?limit=200");
+        assert!(rec[0].head.contains("Bearer tok-1"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// fetch 空列表 → None（自举触发面）
@@ -606,10 +626,48 @@ mod tests {
     async fn fetch_current_empty_list_returns_none() {
         let (base, _log) =
             test_http::spawn_server(vec![(200, r#"{"keys":[],"cursor":""}"#.to_string())]).await;
-        assert!(fetch_current(&http_client_test(), &base, "tok")
+        let dir = identity_dir("fetchempty", "tok");
+        assert!(fetch_current(&rest_for(&dir, &base))
             .await
             .unwrap()
             .is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// fetch 死 token 401 自愈（七段：keyring 链复活锚）——首击 401 DEVICE_AUTH_FAILED
+    /// → 统一层 challenge/token 重签回写 → 重试取列表成功（恰四请求），「立即刷新」
+    /// 按钮与后台轮换自此免疫死令牌。
+    #[tokio::test]
+    async fn fetch_current_401_refreshes_and_retries() {
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"kn1"}"#.to_string()),
+            (200, r#"{"device_token":"tok-fresh"}"#.to_string()),
+            (
+                200,
+                r#"{"keys":[{"key_id":"k_cur","type":"temp","prefix":"Curr","created_at":"2026-09-27T09:00:00Z","expires_at":"2099-01-01T00:00:00Z","state":"active","rotated_from":null}],"cursor":""}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = identity_dir("fetch401", "tok-dead");
+        let k = fetch_current(&rest_for(&dir, &base))
+            .await
+            .unwrap()
+            .expect("401 自愈后取到当前钥");
+        assert_eq!(k.key_id, "k_cur");
+        assert_eq!(
+            crate::identity::load_or_none(&dir).unwrap().unwrap().token,
+            "tok-fresh",
+            "重签 token 已回写"
+        );
+        let rec = log.lock().unwrap();
+        assert_eq!(rec.len(), 4, "list/挑战/换票/list 恰四请求");
+        assert!(rec[3].head.contains("Bearer tok-fresh"), "重试新 token");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// rotate body 两形态（FR-3.6a/c）+ 响应换算：path 逐字、body 恰 {"immediate":…}、
@@ -619,7 +677,8 @@ mod tests {
         let resp = r#"{"key":{"key_id":"k_new","type":"temp","prefix":"NewP","plaintext":"NewPlaintext1234","expires_at":"2099-01-01T00:00:00Z"},"old_key":{"key_id":"k_old","state":"grace"}}"#;
         for immediate in [true, false] {
             let (base, log) = test_http::spawn_server(vec![(200, resp.to_string())]).await;
-            let k = rotate_key(&http_client_test(), &base, "tok-2", "k_old", immediate)
+            let dir = identity_dir("rotate", "tok-2");
+            let k = rotate_key(&rest_for(&dir, &base), "k_old", immediate)
                 .await
                 .unwrap();
             assert_eq!(k.key_id, "k_new");
@@ -634,6 +693,7 @@ mod tests {
                 serde_json::json!({ "immediate": immediate }),
                 "body 恰 immediate 单字段（keys.go:190 形态）"
             );
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 
@@ -645,7 +705,8 @@ mod tests {
             r#"{"key_id":"k_boot","type":"temp","prefix":"Boot","plaintext":"BootPlaintext99","expires_at":"2099-01-01T00:00:00Z"}"#.to_string(),
         )])
         .await;
-        let k = create_key(&http_client_test(), &base, "tok-3", DEFAULT_TTL_TARGET)
+        let dir = identity_dir("create", "tok-3");
+        let k = create_key(&rest_for(&dir, &base), DEFAULT_TTL_TARGET)
             .await
             .unwrap();
         assert_eq!(k.key_id, "k_boot");
@@ -657,6 +718,7 @@ mod tests {
             body,
             serde_json::json!({ "type": "temp", "ttl_seconds": 600 })
         );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// ttl 钳面：ttl_target 30s（低于下限）→ 发 60；7200s → 发 3600（server 校验
@@ -672,12 +734,12 @@ mod tests {
                 r#"{"key_id":"k","type":"temp","prefix":"P","plaintext":"Plain0000","expires_at":"2099-01-01T00:00:00Z"}"#.to_string(),
             )])
             .await;
-            create_key(&http_client_test(), &base, "tok", target)
-                .await
-                .unwrap();
+            let dir = identity_dir("clmp", "tok");
+            create_key(&rest_for(&dir, &base), target).await.unwrap();
             let rec = log.lock().unwrap();
             let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
             assert_eq!(body["ttl_seconds"], expect);
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 

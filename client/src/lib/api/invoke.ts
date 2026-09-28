@@ -415,6 +415,44 @@ export function keyCopyCurrent(): Promise<string | null> {
   return invoke<string | null>("key_copy_current");
 }
 
+/* ---- 2026-09-28 hotfix（七段 B）：接收端固定密钥槽位/生成 invoke 面 ---- */
+
+/** 固定密钥槽位投影（server keys.go keyListItem 实文七字段子集；契约文档 §3.3 载有
+    last_used_at 但 server 实文无此字段（keys.go:104-112）——不伪造，UI「最近使用」
+    列恒 —）。state = server 现算派生态五值：active|grace|expired|used|revoked。 */
+export interface KeySlotInfo {
+  key_id: string;
+  type: string;
+  prefix: string;
+  state: string;
+  created_at: string;
+  expires_at: string;
+}
+
+/** GET /api/v1/receive/keys?limit=200 列表（Bearer 壳内身份 token；401 死 token 由
+    Rust authed 统一层重签自愈）。全 type 投影返回，fixed 过滤在 UI（temp 钥归临时卡）。 */
+export function keysList(server: string): Promise<KeySlotInfo[]> {
+  return invoke<KeySlotInfo[]>("keys_list", { server });
+}
+
+/** keys_create_fixed 响应（server keyCreateResponse 五字段逐字，keys.go:35-41）；
+    plaintext 一次性回显——G3：只随本响应走 UI 一次性展示（复制后关闭即弃），禁入
+    store/日志/磁盘。expires_at 恒 NeverExpires 哨兵 9999-12-31T23:59:59Z（fixed 不过期）。 */
+export interface KeyCreateFixedResult {
+  key_id: string;
+  type: string;
+  prefix: string;
+  plaintext: string;
+  expires_at: string;
+}
+
+/** 生成固定密钥（POST /api/v1/receive/keys body 恰 {"type":"fixed"}——fixed 带
+    ttl_seconds 即 400；槽位满 409 KEY_SLOT_LIMIT_REACHED，上限 5，codec.go:22）。
+    成功后明文仅此一次，调用方必须一次性展示。 */
+export function keysCreateFixed(server: string): Promise<KeyCreateFixedResult> {
+  return invoke<KeyCreateFixedResult>("keys_create_fixed", { server });
+}
+
 /** 打开接收目录（F9）：壳内 explorer 拉起（windows 面）；目录缺失/非目录 reject
     RECV_DIR_MISSING/RECV_DIR_NOT_DIR。T4 前目录源 = recv 根默认解析（T4 换 settings）。 */
 export function openRecvDir(): Promise<void> {
