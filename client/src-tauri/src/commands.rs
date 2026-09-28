@@ -609,6 +609,71 @@ pub async fn pair(
     pair_core(&client, &dir, &server, &key, &files).await
 }
 
+// ---- 2026-09-28 hotfix（五段）：GET relay-offer 兜底拉取命令 ----
+// WS connect.session_offer 双推间歇丢失（推送时刻连接断线重连中/宽容解析缺键落零值）
+// → relayOffer 未就位 → SendBridge 闸不触发（host 引擎不起跑，双机实测两轮一挂）。
+// 服务端 GET /api/v1/sessions/{id}/relay-offer 兜底通道（同形载荷、确定性派生重铸同
+// sid）补位：onSend pair 成功后主动轮询拉取。
+
+/// relay-offer 八字段载荷（server relayoffer/service.go OfferPayload json tag 逐字；
+/// C.12 口径——出站事件与 GET 响应同形，TS invoke.ts RelayOfferInfo / store.ts
+/// RelayOffer 同构镜像。expires_at = Go time.Time 默认 RFC3339 编组即字符串）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RelayOfferInfo {
+    pub session_id: String,
+    pub sid: String,
+    pub role: String,
+    pub ticket: String,
+    pub relay_urls: Vec<String>,
+    pub stun_servers: Vec<String>,
+    pub expires_at: String,
+    pub rate_hint: i64,
+}
+
+/// fetch_relay_offer 内核：Bearer 取壳内身份 token → REST GET。pending/终态 409
+/// SESSION_STATE_CONFLICT、非当事方 404、key 未配 503（纯文本面走信封兜底表→
+/// INTERNAL_ERROR）均经 to_cmd_error 透传（CONVENTIONS 优先级 1）——轮询调用方据
+/// code 分诊（409/网络错续试、KEY_INVALID/SESSION_NOT_FOUND 停）。401 感知单次重试
+/// 与 pair_prepare_core 同口径：死 token 重签回写后重试恰一次，再 401 如实上抛。
+pub async fn fetch_relay_offer_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+) -> Result<RelayOfferInfo, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    let path = format!("/api/v1/sessions/{session_id}/relay-offer");
+    let first = rest.get_json(&path, &id.token).await;
+    match first {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let err = to_cmd_error(e);
+            if err.code != "DEVICE_AUTH_FAILED" {
+                return Err(err);
+            }
+            refresh_device_token(client, dir, server).await?;
+            let fresh = identity_or_missing(dir)?;
+            rest.get_json(&path, &fresh.token)
+                .await
+                .map_err(to_cmd_error)
+        }
+    }
+}
+
+/// fetch_relay_offer 壳：SendScreen onSend 兜底轮询消费。server+session_id 入参同
+/// session_get 族判例，AppHandle 壳不入单测（⑤ 判例）。
+#[tauri::command]
+pub async fn fetch_relay_offer(
+    server: String,
+    session_id: String,
+    app: tauri::AppHandle,
+) -> Result<RelayOfferInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    fetch_relay_offer_core(&client, &dir, &server, &session_id).await
+}
+
 // ---- U-P-03 T1：开机自启翻转（OS 注册项真源 + settings 镜像同步） ----
 
 /// toggle_autostart 壳（U-P-03 T1/plan §4）：先翻 OS 自启注册项（tauri-plugin-autostart
@@ -1799,6 +1864,128 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "KEY_INVALID");
         assert_eq!(log.lock().unwrap().len(), 1, "非 401 禁盲重试");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑰ relay-offer 成功面（2026-09-28 hotfix 五段）：GET 路径/Bearer 头逐字 +
+    /// OfferPayload 八字段全解析；身份缺失 → IDENTITY_MISSING 零出站。
+    #[tokio::test]
+    async fn fetch_relay_offer_success_parses_eight_keys() {
+        let dir = temp_dir("offer-none");
+        let missing = fetch_relay_offer_core(&http_client_test(), &dir, "http://127.0.0.1:1", "s")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"session_id":"sess_offer000000000000","sid":"0123456789abcdef0123456789abcdef","role":"host","ticket":"tok-host-jwt","relay_urls":["https://relay.example/m2relay"],"stun_servers":["stun:stun.example:3478"],"expires_at":"2026-09-28T12:00:00Z","rate_hint":1048576}"#
+                .to_string(),
+        )])
+        .await;
+        let mut id = identity::generate();
+        id.device_id = "dev_offer00000000000000".to_string();
+        id.token = "tok-offer".to_string();
+        id.save(&dir).unwrap();
+        let offer =
+            fetch_relay_offer_core(&http_client_test(), &dir, &base, "sess_offer000000000000")
+                .await
+                .unwrap();
+        // 八字段逐一断言（OfferPayload json tag 镜像；漏键落零值即在此显形）
+        assert_eq!(offer.session_id, "sess_offer000000000000");
+        assert_eq!(offer.sid, "0123456789abcdef0123456789abcdef");
+        assert_eq!(offer.role, "host");
+        assert_eq!(offer.ticket, "tok-host-jwt");
+        assert_eq!(offer.relay_urls, vec!["https://relay.example/m2relay"]);
+        assert_eq!(offer.stun_servers, vec!["stun:stun.example:3478"]);
+        assert_eq!(offer.expires_at, "2026-09-28T12:00:00Z");
+        assert_eq!(offer.rate_hint, 1048576);
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "身份缺失臂零出站，此处置恰一请求");
+        assert_eq!(
+            rec[0].path,
+            "/api/v1/sessions/sess_offer000000000000/relay-offer"
+        );
+        assert!(rec[0].head.contains("Bearer tok-offer"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑱ relay-offer 401 感知重试（五段，⑭ 同判例）：首击 401 → challenge/token
+    /// 重签回写 → 重试成功拿载荷；重试 Bearer=新 token，共恰四请求。
+    #[tokio::test]
+    async fn fetch_relay_offer_401_refresh_retry_success() {
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n5"}"#.to_string()),
+            (200, r#"{"device_token":"tok-new5"}"#.to_string()),
+            (
+                200,
+                r#"{"session_id":"sess_retry000000000000","sid":"fedcba9876543210fedcba9876543210","role":"host","ticket":"tok-retry","relay_urls":[],"stun_servers":[],"expires_at":"2026-09-28T13:00:00Z","rate_hint":0}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("offer401");
+        let mut id = identity::generate();
+        id.device_id = "dev_offer40100000000000".to_string();
+        id.token = "tok-old".to_string();
+        id.save(&dir).unwrap();
+
+        let offer =
+            fetch_relay_offer_core(&http_client_test(), &dir, &base, "sess_retry000000000000")
+                .await
+                .unwrap();
+        assert_eq!(offer.ticket, "tok-retry", "重试成功拿到 offer 真值");
+        assert_eq!(
+            identity::load_or_none(&dir).unwrap().unwrap().token,
+            "tok-new5",
+            "重签 token 已回写"
+        );
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 4, "offer/挑战/换票/offer 恰四请求");
+        assert_eq!(
+            rec[0].path,
+            "/api/v1/sessions/sess_retry000000000000/relay-offer"
+        );
+        assert!(rec[0].head.contains("Bearer tok-old"), "首击旧 token");
+        assert_eq!(rec[1].path, "/api/v1/devices/auth/challenge");
+        assert_eq!(rec[2].path, "/api/v1/devices/auth/token");
+        assert_eq!(
+            rec[3].path,
+            "/api/v1/sessions/sess_retry000000000000/relay-offer"
+        );
+        assert!(rec[3].head.contains("Bearer tok-new5"), "重试新 token");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑲ relay-offer 409 透传（五段）：pending 态 SESSION_STATE_CONFLICT 信封原样
+    /// 上抛（CONVENTIONS 优先级 1——轮询调用方据 code 判「accept 未落，续试」），
+    /// 不触发刷新（无 challenge/token 腿）。
+    #[tokio::test]
+    async fn fetch_relay_offer_409_passthrough() {
+        let (base, log) = test_http::spawn_server(vec![(
+            409,
+            r#"{"error":"SESSION_STATE_CONFLICT","message":"session state does not allow relay offer"}"#
+                .to_string(),
+        )])
+        .await;
+        let dir = temp_dir("offer409");
+        let mut id = identity::generate();
+        id.device_id = "dev_offer40900000000000".to_string();
+        id.token = "tok-keep".to_string();
+        id.save(&dir).unwrap();
+        let err =
+            fetch_relay_offer_core(&http_client_test(), &dir, &base, "sess_pending000000000000")
+                .await
+                .unwrap_err();
+        assert_eq!(err.code, "SESSION_STATE_CONFLICT");
+        assert_eq!(err.message, "session state does not allow relay offer");
+        assert_eq!(log.lock().unwrap().len(), 1, "非 401 零刷新零重试");
         fs::remove_dir_all(&dir).ok();
     }
 }

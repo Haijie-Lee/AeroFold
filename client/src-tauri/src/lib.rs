@@ -102,6 +102,8 @@ pub fn run() {
         // 零编译告警=全闸假绿，彩排 F2）
         // + 2026-09-28 hotfix 两命令（一段 pair/prepare 门控预检 + 二段 pair 发起——
         // apiFetch 壳内跨源死路，onSend 发起链整体迁 invoke）
+        // + 2026-09-28 hotfix 五段一命令（GET relay-offer 兜底拉取——WS 双推间歇丢失
+        // 时 onSend 主动轮询，SendBridge 闸的 relayOffer 供给补位）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -109,6 +111,7 @@ pub fn run() {
             commands::session_get,
             commands::pair_prepare,
             commands::pair,
+            commands::fetch_relay_offer,
             commands::send_start,
             commands::send_cancel,
             commands::send_status,

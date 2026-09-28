@@ -155,6 +155,30 @@ export function signWsNonce(deviceId: string, nonce: string): Promise<string> {
   return invoke<string>("sign_ws_nonce", { deviceId, nonce });
 }
 
+/* ---- 2026-09-28 hotfix（五段）：GET relay-offer 兜底拉取 invoke 面 ---- */
+
+/** relay-offer 载荷八字段（server relayoffer/service.go OfferPayload json tag 逐字；
+    与 ws.ts 推送写入的 store.ts RelayOffer 同构——GET 响应与 connect.session_offer
+    事件同形，C.12 口径）。 */
+export interface RelayOfferInfo {
+  session_id: string;
+  sid: string;
+  role: string;
+  ticket: string;
+  relay_urls: string[];
+  stun_servers: string[];
+  expires_at: string;
+  rate_hint: number;
+}
+
+/** GET /api/v1/sessions/{id}/relay-offer 兜底拉取（Bearer 壳内身份 token；401 刷新
+    重试恰一次在 Rust 侧）。WS 双推间歇丢失时 SendScreen onSend 轮询消费；pending 态
+    409 SESSION_STATE_CONFLICT / 网络错由调用方静默续试，KEY_INVALID/SESSION_NOT_FOUND
+    终止。server 取值唯一源 get_server_base。 */
+export function fetchRelayOffer(server: string, sessionId: string): Promise<RelayOfferInfo> {
+  return invoke<RelayOfferInfo>("fetch_relay_offer", { server, sessionId });
+}
+
 /** send_start 入参（C-4 逐字段；file_paths = 绝对路径，T3 onDragDropEvent 载荷供给；
     rate_hint 为 relay offer 的 rate_hint，null = 引擎默认。U-C-04 T4（C-5）增
     strict = 严格直连开关（SendBridge 触发时自 getSettings 读取）+ stun_servers =

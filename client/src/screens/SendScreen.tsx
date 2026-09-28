@@ -11,6 +11,7 @@ import {
   getServerBase,
   pairPrepare as invokePairPrepare,
   startPair,
+  fetchRelayOffer,
   type PairReceiverIdent,
 } from "../lib/api/invoke";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -80,6 +81,38 @@ function keyErrorFace(err: unknown): { title: string; hint: string | null } {
     return { title: "设备鉴权失败，请重启应用重试", hint: null };
   }
   return { title: errText(err), hint: null };
+}
+
+/* 兜底轮询（2026-09-28 hotfix 五段）：WS connect.session_offer 双推间歇丢失（推送
+   时刻连接断线重连中/宽容解析缺键落零值）→ relayOffer 未就位 → SendBridge 闸不触发，
+   host 引擎不起跑（双机实测两轮一挂）。pair 成功后每 3s GET relay-offer 主动拉取：
+   拿到含非空 ticket 的 offer 即写入 store（SendBridge 既有闸原样触发，链路零改动）
+   并停止；40 次 × 3s = 120s 对齐 m2relay WaitPeer 窗口。409（pending 态正常面）与
+   网络错静默续试，KEY_INVALID/SESSION_NOT_FOUND 终局面即停；WS 推送先到（store 现值
+   relayOffer 已是本会话且 ticket 非空）即自停不改写；store.sessionId 已切走（取消/
+   重新发起）则本轮询过期自停——禁用过期 offer 覆写新会话现值。仅壳内线消费（浏览器
+   demo 线无 invoke 桥，轮询不可达）。 */
+async function pollRelayOfferBackstop(base: string, sessionId: string): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const st = useSessionStore.getState();
+    if (st.sessionId !== sessionId) return; // 会话已切换/取消复位：本轮询过期
+    if (st.relayOffer && st.relayOffer.session_id === sessionId && st.relayOffer.ticket) {
+      return; // WS 推送先到：闸由既有 effect 消费，此处零改写
+    }
+    try {
+      const offer = await fetchRelayOffer(base, sessionId);
+      // 含非空 ticket 才入 store：空票（理论不可达，防御面）不触闸，续试
+      if (offer.ticket) {
+        useSessionStore.getState().set({ relayOffer: offer });
+        return;
+      }
+    } catch (err) {
+      const code = errCode(err);
+      if (code === "KEY_INVALID" || code === "SESSION_NOT_FOUND") return; // 终局面
+      // 409 SESSION_STATE_CONFLICT（accept 未落）与其余（网络错/5xx）静默续试
+    }
+  }
 }
 
 export function SendScreen() {
@@ -309,6 +342,9 @@ export function SendScreen() {
             files.map(({ rel_path, size, abs_path }) => ({ rel_path, size, abs_path })),
           );
           useSessionStore.getState().set({ sessionId: out.session_id, state: "pending" });
+          // 兜底轮询（五段）：WS 推送间歇丢失时主动拉 relay-offer 补位既有闸；
+          // fire-and-forget 不阻塞 onSend（sending 复位不牵连 120s 轮询窗）
+          void pollRelayOfferBackstop(base, out.session_id);
         } else {
           const prep = await pairPrepare(key);
           setNeedConfirm(prep.need_confirm);
