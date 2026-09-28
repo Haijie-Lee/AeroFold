@@ -301,6 +301,28 @@ pub fn get_device_token(app: tauri::AppHandle) -> Result<String, CmdError> {
     device_token(&app)
 }
 
+// ---- U-P-03 T1：开机自启翻转（OS 注册项真源 + settings 镜像同步） ----
+
+/// toggle_autostart 壳（U-P-03 T1/plan §4）：先翻 OS 自启注册项（tauri-plugin-autostart
+/// ManagerExt 面；app 自有命令免 ACL——capabilities 仅管 core:/plugin: 面），成功后才
+/// 落 settings.autostart 镜像（复用 settings::update load-modify-save 单源，禁全量覆写）。
+/// 真源=OS 注册项：注册失败即整令上抛（CmdError::internal——全仓命令唯一错误落点，
+/// 禁 String 面，彩排 F8），镜像不落；UI 侧不回滚翻转（同 strictDirect 判例，重进
+/// 设置屏以壳内值归一）。AppHandle 壳不入单测（commands.rs tests ⑤⑥ 判例）。
+#[tauri::command]
+pub fn toggle_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdError> {
+    use tauri_plugin_autostart::ManagerExt;
+    let outcome = if enabled {
+        app.autolaunch().enable()
+    } else {
+        app.autolaunch().disable()
+    };
+    outcome.map_err(|e| CmdError::internal(e.to_string()))?;
+    crate::settings::update(&app, |s| s.autostart = Some(enabled))
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(())
+}
+
 // ---- U-C-03 T3（§9-2 裁定①）：WS 鉴权腿闭合 ----
 
 /// WS 鉴权签名内核（§9-2 裁定①）：identity 私钥 ed25519 签名，前缀/编码**逐字复用
