@@ -22,3 +22,7 @@ tokio-tungstenite = { workspace = true }
 [dev-dependencies]
 # 共享向量 wire/vectors/credit.json 解析（V1 向量双吃 T7 面）。
 serde_json = "1.0.151"
+# KI-021 机理锁定用例（tests.rs 用例 13）：真发送引擎 run_send 跑在 fake_relay 慢交付对端
+# 之上——单向 dev-dep（aerofold-send 不依赖本 crate，无环），wire codec/frameio 帧面经
+# aerofold_wire 直依与本 crate 内既有路径消费，不新增传递依赖。
+aerofold-send = { path = "../aerofold-send" }
