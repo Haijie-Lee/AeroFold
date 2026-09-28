@@ -22,10 +22,12 @@ const (
 )
 
 // 限流矩阵常量（plan「常量」表逐字；单一出处）：
-// device 5 次失败/60s → 锁 900s；ip 20 次/60s；receiver 10 次/60s。
+// device 5 次失败/60s → 锁 900s；ip 200 次/60s；receiver 10 次/60s。
+// 2026-09-28 用户裁定 IPLimit 放宽 10 倍（20→200）：客户端门控轮询场景 20/60s 误伤
+// 正常使用，真实根修=客户端降频（SendScreen 轮询 30s）双管下。
 const (
 	DeviceFailLimit = 5
-	IPLimit         = 20
+	IPLimit         = 200
 	ReceiverLimit   = 10
 	// Lock 为 device 维落锁时长——唯一定义时长的维（R-RATELIMIT-SURFACE：
 	// Record 落 lockouts 行仅 device 维执行）。

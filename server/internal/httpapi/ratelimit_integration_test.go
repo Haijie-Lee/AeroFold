@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
 
@@ -156,8 +157,8 @@ func TestDeviceLockoutChain(t *testing.T) {
 	}
 }
 
-// TestIPLimitTriggers429 IP 维触发：同 XFF 主体的 20 次挑战（成功也全计数）各自
-// 200 → 第 21 次 429，retry_after_seconds = BackoffSteps[min(20,4)] = 60。
+// TestIPLimitTriggers429 IP 维触发：同 XFF 主体的 IPLimit 次挑战（成功也全计数）各自
+// 200 → 第 IPLimit+1 次 429，retry_after_seconds = BackoffSteps[min(IPLimit,4)] = 60。
 func TestIPLimitTriggers429(t *testing.T) {
 	if os.Getenv("DATABASE_URL") == "" {
 		t.Skip("DATABASE_URL not set")
@@ -173,9 +174,9 @@ func TestIPLimitTriggers429(t *testing.T) {
 	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
 
 	const ip = "203.0.113.66"
-	// 固定主体跨运行清理：残留计数会让下一运行的 21 次触发点漂移（终审 B 项）
+	// 固定主体跨运行清理：残留计数会让下一运行的触发点漂移（终审 B 项）
 	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
-	for i := 0; i < 20; i++ {
+	for i := 0; i < ratelimit.IPLimit; i++ {
 		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID}, ip)
 		if code != http.StatusOK {
 			t.Fatalf("challenge #%d status = %d, want 200 (body: %v)", i+1, code, body)
@@ -183,7 +184,7 @@ func TestIPLimitTriggers429(t *testing.T) {
 	}
 	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID}, ip)
 	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
-		t.Fatalf("21st challenge = %d %v, want 429 RATE_LIMITED", code, body)
+		t.Fatalf("challenge beyond IPLimit = %d %v, want 429 RATE_LIMITED", code, body)
 	}
 	details, _ := body["details"].(map[string]any)
 	if secs, _ := details["retry_after_seconds"].(float64); int(secs) != 60 {
@@ -197,9 +198,9 @@ func TestIPLimitTriggers429(t *testing.T) {
 
 // ─── KI-008 关闭断言（U-C-01 T1）：验签前 401 四分支计 IP 维 ───
 // 计数推导（四处共用）：challenge 走 postJSON 进程内唯一 XFF（计数落各自唯一桶，
-// 不污染固定主体）；固定桶每轮恰得 1 条 Record(false)。N=20（= ratelimit.IPLimit）
-// 次 401 后，第 21 次请求 Check 窗口计数 20 ≥ 20 → 429 RATE_LIMITED——与
-// TestIPLimitTriggers429 同构，只是每次响应为 401（修复前 401 不留痕，21 次后仍 401）。
+// 不污染固定主体）；固定桶每轮恰得 1 条 Record(false)。N=ratelimit.IPLimit
+// 次 401 后，下一次请求 Check 窗口计数 ≥ IPLimit → 429 RATE_LIMITED——与
+// TestIPLimitTriggers429 同构，只是每次响应为 401（修复前 401 不留痕，超限后仍 401）。
 // F-11：每轮先 challenge 取新鲜 nonce（nonce 单次即烧）；message 逐字断言防分支混打。
 
 // TestChallenge401CountsTowardIPLimit challenge 401 分支（device 查无/revoked）。
@@ -211,7 +212,7 @@ func TestChallenge401CountsTowardIPLimit(t *testing.T) {
 
 	const ip = "203.0.113.70"
 	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
-	for i := 0; i < 20; i++ {
+	for i := 0; i < ratelimit.IPLimit; i++ {
 		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge",
 			map[string]any{"device_id": "dev_doesnotexist0000000000"}, ip)
 		if code != http.StatusUnauthorized {
@@ -224,7 +225,7 @@ func TestChallenge401CountsTowardIPLimit(t *testing.T) {
 	code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/challenge",
 		map[string]any{"device_id": "dev_doesnotexist0000000000"}, ip)
 	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
-		t.Fatalf("21st challenge = %d %v, want 429 RATE_LIMITED", code, body)
+		t.Fatalf("challenge beyond IPLimit = %d %v, want 429 RATE_LIMITED", code, body)
 	}
 }
 
@@ -246,7 +247,7 @@ func TestTokenNonceInvalidCountsTowardIPLimit(t *testing.T) {
 
 	const ip = "203.0.113.71"
 	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
-	for i := 0; i < 20; i++ {
+	for i := 0; i < ratelimit.IPLimit; i++ {
 		_ = challenge(t, ts, deviceID) // F-11：每轮必取（本分支虽不需要，保持三 token 用例同构防漂移）
 		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
 			"device_id": deviceID,
@@ -264,7 +265,7 @@ func TestTokenNonceInvalidCountsTowardIPLimit(t *testing.T) {
 		"device_id": deviceID, "nonce": "ki008-bogus-final", "signature": wrongSig(t, key, "ki008"),
 	}, ip)
 	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
-		t.Fatalf("21st token = %d %v, want 429 RATE_LIMITED", code, body)
+		t.Fatalf("token beyond IPLimit = %d %v, want 429 RATE_LIMITED", code, body)
 	}
 }
 
@@ -286,7 +287,7 @@ func TestTokenDeviceNotFoundCountsTowardIPLimit(t *testing.T) {
 
 	const ip = "203.0.113.72"
 	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
-	for i := 0; i < 20; i++ {
+	for i := 0; i < ratelimit.IPLimit; i++ {
 		nonce := challenge(t, ts, deviceID) // F-11：nonce 单次即烧，逐轮取新
 		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
 			"device_id": "dev_doesnotexist0000000000", "nonce": nonce,
@@ -305,7 +306,7 @@ func TestTokenDeviceNotFoundCountsTowardIPLimit(t *testing.T) {
 		"signature": key.signNonce(t, nonce),
 	}, ip)
 	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
-		t.Fatalf("21st token = %d %v, want 429 RATE_LIMITED", code, body)
+		t.Fatalf("token beyond IPLimit = %d %v, want 429 RATE_LIMITED", code, body)
 	}
 }
 
@@ -334,7 +335,7 @@ func TestTokenNonceOwnerMismatchCountsTowardIPLimit(t *testing.T) {
 
 	const ip = "203.0.113.73"
 	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
-	for i := 0; i < 20; i++ {
+	for i := 0; i < ratelimit.IPLimit; i++ {
 		nonce := challenge(t, ts, deviceA) // F-11：nonce owner 恒 A，逐轮取新
 		code, body := postJSONAsIP(t, ts, "/api/v1/devices/auth/token", map[string]any{
 			"device_id": deviceB, "nonce": nonce,
@@ -353,6 +354,6 @@ func TestTokenNonceOwnerMismatchCountsTowardIPLimit(t *testing.T) {
 		"signature": keyA.signNonce(t, nonce),
 	}, ip)
 	if code != http.StatusTooManyRequests || body["error"] != "RATE_LIMITED" {
-		t.Fatalf("21st token = %d %v, want 429 RATE_LIMITED", code, body)
+		t.Fatalf("token beyond IPLimit = %d %v, want 429 RATE_LIMITED", code, body)
 	}
 }

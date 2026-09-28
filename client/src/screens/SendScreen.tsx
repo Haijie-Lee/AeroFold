@@ -112,7 +112,7 @@ export function SendScreen() {
 
   /* 在线门控数据源（2026-09-28 hotfix）：pair/prepare 密钥预检——原 getPresence 硬编码
      dev-receiver-01 假设备恒离线致 canSend 恒锁，密钥→对端解析唯一真值面是 prepare。
-     双驱动：keyInput 变更 300ms 防抖即查 + 5s 轮询续查（effect 以 keyInput 为 dep 逐键
+     双驱动：keyInput 变更 300ms 防抖即查 + 30s 轮询续查（effect 以 keyInput 为 dep 逐键
      重装、清旧定时器=天然防抖）。壳内走 invoke pair_prepare（webview 跨源 + 服务端零
     CORS → apiFetch 确定性必挂，U-C-01 T9 判例）；浏览器线保留 rest.ts 同源面。
     prepare 失败按 code 分类呈失败面且在线闸复位，不清输入（防抖轮询继续试）。 */
@@ -141,7 +141,7 @@ export function SendScreen() {
         } catch (err) {
           if (!alive) return;
           // prepare 失败按 code 分类（KEY_INVALID/KEY_EXPIRED 才是密钥问题）呈失败面，
-          // 在线闸保守复位（服务端是唯一权威，按钮锁定 ≤5s 至下轮轮询自愈）
+          // 在线闸保守复位（服务端是唯一权威，按钮锁定 ≤30s 至下轮轮询自愈）
           setPeer(null);
           setKeyErr(keyErrorFace(err));
           useSessionStore.getState().set({ receiverOnline: false });
@@ -149,7 +149,9 @@ export function SendScreen() {
       })();
     };
     const debounce = window.setTimeout(check, 300);
-    const poll = window.setInterval(check, 5000);
+    // 定时轮询 30s 只兜对端在线态变化（2026-09-28：5s 轮询会打满服务端 IP 限速
+    // 20/60s 致 429，降频治根，服务端 IPLimit 已同步放宽 10 倍）；密钥输入仍走 300ms 防抖即查
+    const poll = window.setInterval(check, 30000);
     return () => {
       alive = false;
       window.clearTimeout(debounce);

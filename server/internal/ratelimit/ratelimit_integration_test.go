@@ -183,9 +183,9 @@ func TestDeviceDimCountsOnlyFailures(t *testing.T) {
 	}
 }
 
-// TestIPWindowCountsAllAttempts IP 维计数规则：成功与失败全计数——10 成功 + 10 失败
-// （同刻注入）达 20 次上限，窗口滑 1s 后的 Check 拒绝且 retryAfter = BackoffSteps
-// [min(20,4)] = 60s（退避阶梯唯一外露点，R-RATELIMIT-SURFACE）。
+// TestIPWindowCountsAllAttempts IP 维计数规则：成功与失败全计数——IPLimit/2 成功 +
+// IPLimit/2 失败（同刻注入）达 IPLimit 上限，窗口滑 1s 后的 Check 拒绝且
+// retryAfter = BackoffSteps[min(IPLimit,4)] = 60s（退避阶梯唯一外露点，R-RATELIMIT-SURFACE）。
 func TestIPWindowCountsAllAttempts(t *testing.T) {
 	limiter, pool := newTestLimiter(t)
 	ctx := context.Background()
@@ -208,7 +208,7 @@ func TestIPWindowCountsAllAttempts(t *testing.T) {
 		t.Fatalf("Check: %v", err)
 	}
 	if allowed {
-		t.Fatal("20 attempts (mixed ok) within window must deny next check")
+		t.Fatal("IPLimit attempts (mixed ok) within window must deny next check")
 	}
 	if retryAfter != 60*time.Second {
 		t.Errorf("retryAfter = %v, want BackoffSteps[4] = 60s", retryAfter)
