@@ -1,5 +1,6 @@
-# AeroFold API 契约 v1.2（定版）
+# AeroFold API 契约 v1.3（定版）
 
+> 版本：v1.3（2026-09-28，UR-01 REVISION/MINOR：§3.8 /history 响应 schema 首载）
 > 版本：v1.2（2026-09-26，U-C-01 REVISION/MINOR：§2.2 新增 IDEMPOTENCY_CONFLICT/§2.4 Idempotency-Key 实施状态翻正/§3 /sessions/{id}/path measured_mbps 上界）
 > 基线：AeroFold SRS v0.7 §6.5 / §6.6 / §6.1 / §8.2；本文档为接口**规范源**，SRS §6.5/§6.6 降级为摘要——冲突以本契约为准（裁决 R-CONTRACT-1）。
 > 两态标记：直接来自 SRS 的条目不带标记；本契约新增/补全的条目带【新增·G2】（用户裁定 2026-09-21）或【假设·验证=待】。
@@ -158,7 +159,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/history` | 传输历史，`cursor`/`limit` 分页 |
+| `GET` | `/history` | 传输历史，`cursor`/`limit` 分页（本设备为 sender **或** receiver 的会话双向投影）。查询参数：`cursor`（不透明分页游标，首页省略）、`limit`（缺省 50，上限 200，超出钳制）。响应 `200`：`{"items":[{session_id, role:"sender"\|"receiver", peer_device_id, key_type, state, path_type:null\|"lan"\|"ipv4_punch"\|"tcp_punch"\|"ipv6"\|"relay", total_bytes, transferred_bytes, created_at, accepted_at:null, ended_at:null}], "next_cursor":null\|"..."}`；`items` 按 `created_at` 倒序；无更多页 `next_cursor:null`。错误：401 未鉴权；400 `VALIDATION_FAILED`（`cursor` 畸形 message="malformed cursor"/`limit` 非整数）【UR-01 2026-09-28 首载】 |
 
 ### 3.9 体检（/diag/*，【新增·G2】用户裁定 2026-09-21）
 
@@ -257,3 +258,4 @@
 > 2026-09-26 U-M2-08（REVISION/MINOR）：解除 §3.6/§4.2【在途扩展】标注（U-M2-03 定版）；§4.2 标题事件数 30→31（以表体为准）；§3.9 diag checks 请求体补 `peer_device_id` 必填；§2.4 Idempotency-Key 行补实施状态注记。
 
 > 2026-09-26 U-C-01（REVISION/MINOR）：§2.2 新增 `IDEMPOTENCY_CONFLICT` 409；§2.4 Idempotency-Key 实施状态翻正（三端点执法已上线）；§3 `/sessions/{id}/path` 增 measured_mbps ∈ [0, 100000] 上界（KI-015）。
+> 2026-09-28 UR-01（REVISION/MINOR）：§3.8 `/history` 响应 schema 首次入契（11 字段行+role 双向+keyset 分页语义+错误码面）；服务端实现同批落地（internal/history 包+integration 六场景）。版本 v1.2→v1.3。

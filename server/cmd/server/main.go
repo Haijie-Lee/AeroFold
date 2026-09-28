@@ -20,6 +20,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/diag"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
+	"github.com/Haijie-Lee/AeroFold/server/internal/history"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
@@ -242,6 +243,11 @@ func main() {
 	limiter := &ratelimit.Limiter{DB: pool}
 	allowSvc := &allowlist.Service{DB: pool}
 
+	// [UR-01 T1] 历史会话投影装配：GET /api/v1/history 消费；由既有 DATABASE_URL
+	// 派生，无新 env（与 Limiter/allowlist 同口径）。漏此注入则 router nil 容忍
+	// 跳过挂载——integration（自建 Router 注入）全绿而真服务器端点静默 404（彩排 F1）
+	historySvc := &history.Service{DB: pool}
+
 	// [T1] Redis 装配（U-M1-03 R1）：REDIS_ADDR/REDIS_PASSWORD → redisc.New（建连+PING 5s 有界），
 	// 装配失败 = 启动退出（编排 R1 硬要求，与 DATABASE_URL/pepper 同口径）。REDIS_ADDR 默认
 	// redis:6379 由 compose env 供（§9 装配分期）；本任务只装配 Redis——Hub/presence/session
@@ -319,7 +325,7 @@ func main() {
 
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: version, Pool: pool, Signer: signer, Limiter: limiter,
-		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
+		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor, History: historySvc,
 		Redis: redis, Presence: presenceSvc, Hub: hub, Clock: wsClock,
 		Sessions: sessionSvc, Files: filesSvc, Candidates: candStore,
 		Diag: diagSvc, Tus: tusSvc,
