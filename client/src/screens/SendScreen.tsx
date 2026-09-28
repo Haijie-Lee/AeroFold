@@ -10,6 +10,7 @@ import {
   isTauri,
   getServerBase,
   pairPrepare as invokePairPrepare,
+  startPair,
   type PairReceiverIdent,
 } from "../lib/api/invoke";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -41,6 +42,16 @@ function typeTag(name: string): string {
   if (["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext)) return "文档";
   if (["png", "jpg", "jpeg", "gif", "svg", "webp"].includes(ext)) return "图片";
   return "文件";
+}
+
+/* invoke 面错误是 Rust CmdError{code,message} 对象（非 Error 实例）——取 message 供
+   「发起失败」行呈现（App.tsx SendBridge 消费 code 判例的 message 侧）；其余原样字符串化 */
+function errText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return String(err);
 }
 
 export function SendScreen() {
@@ -219,17 +230,33 @@ export function SendScreen() {
     setSending(true);
     void (async () => {
       try {
-        // 同次点击内 prepare 后立即 pair（mock 语义允许）；needConfirm 仅改显示，不阻塞 pair
-        const prep = await pairPrepare(keyInput.trim());
-        setNeedConfirm(prep.need_confirm);
-        const resp = await pair(
-          keyInput.trim(),
-          files.map(({ rel_path, size }) => ({ rel_path, size })),
-        );
-        useSessionStore.getState().set({ sessionId: resp.session_id, state: "pending" });
+        const key = keyInput.trim();
+        // 同次点击内 prepare 后立即 pair（mock 语义允许）；needConfirm 仅改显示，不阻塞 pair。
+        // 2026-09-28 hotfix：壳内双调走 invoke 面（webview 跨源 + 服务端零 CORS →
+        // apiFetch 确定性必挂，U-C-01 T9 判例）；浏览器形态保留 rest.ts 同源面（demo 线
+        // 不动）。pending 态行为保持原 rest 版：两态同回填 sessionId + state="pending"。
+        if (isTauri()) {
+          const base = await getServerBase();
+          const prep = await invokePairPrepare(base, key);
+          setNeedConfirm(prep.need_confirm);
+          const out = await startPair(
+            base,
+            key,
+            files.map(({ rel_path, size, abs_path }) => ({ rel_path, size, abs_path })),
+          );
+          useSessionStore.getState().set({ sessionId: out.session_id, state: "pending" });
+        } else {
+          const prep = await pairPrepare(key);
+          setNeedConfirm(prep.need_confirm);
+          const resp = await pair(
+            key,
+            files.map(({ rel_path, size }) => ({ rel_path, size })),
+          );
+          useSessionStore.getState().set({ sessionId: resp.session_id, state: "pending" });
+        }
         setRejectMsg(null);
       } catch (err) {
-        setRejectMsg(`发起失败：${err instanceof Error ? err.message : String(err)}`);
+        setRejectMsg(`发起失败：${errText(err)}`);
       } finally {
         setSending(false);
       }

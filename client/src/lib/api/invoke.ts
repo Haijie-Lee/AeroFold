@@ -112,6 +112,42 @@ export function pairPrepare(server: string, key: string): Promise<PairPrepareRes
   return invoke<PairPrepareResult>("pair_prepare", { server, key });
 }
 
+/* ---- 2026-09-28 hotfix（发起链二段）：pair 发起 invoke 面 ----
+   onSend 实际发起原走 rest.ts apiFetch——壳内 webview 跨源 + 服务端零 CORS 头确定性
+   必挂（U-C-01 T9 判例，与门控一段同因），发起 POST /api/v1/pair 迁入壳内。 */
+
+/** pair 发起清单项（SenderFile 收窄三键透传；abs_path 在档时 Rust 侧实测尺寸覆盖
+    size 占位 0——store.ts「真实字节由 Rust 实测」纪律，服务端拒 size≤0）。 */
+export interface PairFileIn {
+  rel_path: string;
+  size: number;
+  abs_path?: string;
+}
+
+/** pair 发起两态（Rust PairStartOutcome kind 内部 tag 镜像；契约 §3.5。pending 亦带
+    session_id——server pairPendingResponse 实文四键，UI 原 rest 行为两态同回填
+    sessionId 不变）。 */
+export type PairStartResult =
+  | { kind: "session"; session_id: string }
+  | {
+      kind: "pending";
+      session_id: string;
+      expires_at: string;
+      confirm_timeout_seconds: number;
+    };
+
+/** pair 发起（Idempotency-Key=uuid v4 每击新生成——幂等键防重放不防双击，每次点击
+    新键合法；Bearer 壳内身份 token）。server 取值唯一源 get_server_base。 */
+export function startPair(
+  server: string,
+  key: string,
+  files: PairFileIn[],
+): Promise<PairStartResult> {
+  // files 为嵌套对象数组：Tauri 桥大小写映射只作用于顶层命令入参，嵌套键 serde
+  // 直解 snake_case 原形，此处零变换直传
+  return invoke<PairStartResult>("pair", { server, key, files });
+}
+
 /** WS 鉴权帧签名（U-C-03 T3，§9-2 裁定①）：Rust identity 私钥 ed25519 签
     "aerofold:device-auth:"+nonce（rest.rs 前缀单源，server ws.go:186 验签同串）；
     device_id 与壳内身份不符 reject IDENTITY_MISMATCH。ws.ts Tauri 分支消费。 */

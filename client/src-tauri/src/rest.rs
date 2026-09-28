@@ -79,6 +79,26 @@ impl RestClient {
         self.send(req).await
     }
 
+    /// POST JSON + 附加头（2026-09-28 hotfix 发起链二段）：/pair 的 Idempotency-Key
+    /// 契约 §2.4 强制（缺头 400 VALIDATION_FAILED）——post_json 无额外头通道，为不动
+    /// 既有调用点单列本面；错误信封/2xx 解析仍走 send 单路（禁旁路自建解析）。
+    pub async fn post_json_with_headers<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        token: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Result<T, RestError> {
+        let mut req = self.http.post(self.url(path)).json(body);
+        if let Some(tok) = token {
+            req = req.bearer_auth(tok);
+        }
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        self.send(req).await
+    }
+
     /// GET JSON（T8 session_get 面；token 必带——端点表 Bearer 列）。
     pub async fn get_json<T: DeserializeOwned>(
         &self,
