@@ -16,9 +16,14 @@ pub mod send_engine;
 pub mod settings;
 // U-C-04 T2（C-4）：严格直连策略层（候选缓冲双结构 + T3 decide_connect 策略流）
 pub mod strict_direct;
+// U-P-00 C-2（plan §4，KI-018b 对策）：PQ 共享装配模块（aws-lc-rs + X25519MLKEM768 置顶）
+pub mod tls_pq;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // U-P-00 C-1（plan §4）：装配点必须最早且唯一——reqwest/tungstenite 均吃进程默认
+    // provider，任何网络调用前不装齐 = ClientHello 形态退回无 PQ 组（KI-018b 切点复活）
+    tls_pq::install_pq_provider();
     tauri::Builder::default()
         // U-R-03 T0（C-1）：通知/对话框两插件接线（JS 面经 capabilities/default.json 五权限授权）
         .plugin(tauri_plugin_notification::init())

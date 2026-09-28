@@ -1396,6 +1396,25 @@ async fn cmd_receiver(cli: Cli) -> Report {
 
 #[tokio::main]
 async fn main() {
+    // U-P-00 C-2（spike 8a2072a 收编）：装配段改引产品共享模块 tls_pq——进程默认 provider
+    // 换 aws-lc-rs + X25519MLKEM768 置顶（KI-018b 对策，why 详见 src/tls_pq.rs 注释）；
+    // reqwest 0.12.28（client.rs get_default() 优先）与 tokio-tungstenite 0.30.0（tls.rs
+    // builder() 进程默认）都吃本次安装，必须先于一切 TLS 面调用。
+    aerofold_ui_lib::tls_pq::install_pq_provider();
+    eprintln!("e2e(PQ): crypto provider = aws-lc-rs (kx incl X25519MLKEM768)");
+    // 证据链①：TLS 失败分层（connect/handshake 谁先死）——reqwest Error Debug 会带完整
+    // source 链；RUST_LOG=rustls=trace 时 env_logger 放行 hs.rs 的 ClientHello 倾倒
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        .try_init()
+        .ok();
+    match reqwest::Client::new()
+        .get(format!("{}/", aerofold_ui_lib::commands::server_base()))
+        .send()
+        .await
+    {
+        Ok(r) => eprintln!("e2e(PQ): rest probe ok status={}", r.status()),
+        Err(e) => eprintln!("e2e(PQ): rest probe FAILED: {e:?}"),
+    }
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let cli = match parse_args(&raw) {
         Ok(c) => c,
