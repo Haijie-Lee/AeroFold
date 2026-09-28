@@ -33,4 +33,4 @@
 | 2026-09-27 | 托盘/关窗隐藏/通知发送的运行时行为实测未做（T0-T4 全编译级验证，运行时清单=托盘菜单三键/关窗隐藏/通知弹出/密钥倒计时环滚动） | U-R-04 真链档人工联调顺带或用户日常使用首报 | open |
 | 2026-09-28 | 产品路径 ack_timeout 地雷（send_engine.rs relaypair host 腿 SendConfig::default=10s，与 e2e 同款中继整形失配——KI-021 ②层，产品真网传输同样会 2x 重传+verify 死线）【2026-09-28 关闭】修法①已落：send_engine.rs 新增 product_send_config()（ack_timeout=90s，配方同 e2e relay_send_config：window4×8MiB÷750KB/s×2），run_send 装配点改用之；strict/QUIC 腿共用装配点按 U-P-0R 审查 P2 口径统一放宽 | — | closed |
 | 2026-09-28 | 控制帧优先通道（DONE/VERIFY 不再 FIFO 排 bulk 后——KI-021 根治项） | M3 优化档裁定（用户 2026-09-28 裁定修法③入档） | open |
-| 2026-09-28 | fake_relay 慢交付确定性回归用例缺失（≥11s 注入跑 8MiB 单分片：旧配置红新配置绿——KI-021 回归面） | 测试基建批（transport-relay tests.rs cfg(test)） | open |
+| 2026-09-28 | fake_relay 慢交付确定性回归用例缺失（≥11s 注入跑 8MiB 单分片：旧配置红新配置绿——KI-021 回归面）【2026-09-28 关闭】测试基建批提前单项落地：transport-relay tests.rs 用例 13 `slow_delivery_vs_ack_timeout_mismatch_retransmits_fit_passes`（真 run_send×真 RelayConn×慢交付对端；虚拟时钟对实 TCP fake_relay 不适用（start_paused 自动推进烧毁超时序+pacing 墙钟/虚钟失步）→降档确定性对偶 ack_timeout 1s×在途 3s；红腿=恰一次整片重传+2 副本上 wire，绿腿=90s 单遍零重传；cargo test --workspace 188 全绿） | — | closed |

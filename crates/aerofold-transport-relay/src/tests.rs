@@ -2,6 +2,7 @@
 //! `connect_relay`（取回具体 `RelayConn` 以断言精确 `TransportError`）。
 
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::client_async_tls_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+use aerofold_send::{
+    build_manifest, run_send, EventSink, MirrorCache, SendConfig, SendError, SendEvent, SendReport,
+};
 use aerofold_transport::{ConnectOpts, TransportConn, TransportError};
 use aerofold_wire::{decode_credit, CloseCode};
 
@@ -538,5 +542,164 @@ async fn connect_appends_ticket_query_idempotently() {
         1,
         "幂等守卫：不得二次追加: {}",
         uris2[0]
+    );
+}
+
+// ---- 用例 13（KI-021 机理锁定）：fake_relay 慢交付 × ack_timeout 确定性对偶 ----
+
+/// C-3 下界分片（1MiB：decode_hello chunk_size∈[1MiB,32MiB] 校验不撞）——单分片文件面。
+const KI021_CHUNK: u32 = 1_048_576;
+
+/// 隔离临时目录（进程 id + 用例 tag 防并行互踩；首调先清残留——push_ack_loop 同款）。
+fn temp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("afrelay-ki021-{}-{}", std::process::id(), tag));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// 事件采集 sink（Arc<Mutex> 跨 run_send 所有权边界；直调序 = Vec 序）。
+struct EventArc(Arc<Mutex<Vec<SendEvent>>>);
+
+impl EventSink for EventArc {
+    fn on_event(&mut self, ev: SendEvent) {
+        self.0.lock().unwrap().push(ev);
+    }
+}
+
+/// KI-021 对偶腿执行器：1MiB 单分片源 × 真 RelayConn（fake_relay 慢交付对端在 ACK 前注入
+/// `ack_delay` 在途时延），返回（引擎终局, 事件序, 对端分片收执 = 上 wire 副本观测面）。
+async fn ki021_leg(
+    ack_timeout: Duration,
+    ack_delay: Duration,
+    tag: &str,
+) -> (Result<SendReport, SendError>, Vec<SendEvent>, Vec<(u8, u32)>) {
+    let src_dir = temp_dir(&format!("{tag}-src"));
+    let cache_root = temp_dir(&format!("{tag}-cache"));
+    let src = src_dir.join("a.bin");
+    // b[i]=(i%251) 源公式（push_ack_loop 同款：测试真值与引擎取源路径解耦）
+    std::fs::write(&src, (0..MIB).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+    let manifest = build_manifest(&[src], KI021_CHUNK).unwrap();
+    let cache = MirrorCache::new(&cache_root, tag).expect("cache root");
+    let receipts = Arc::new(Mutex::new(Vec::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        // 双倍首灌 4MiB：红腿重传副本上线后累计 ~2.1MiB 仍在预算内——重传不得被信用闸
+        // 截胡（否则红腿死于 TransportError::Credit，呈现不了机理）
+        grants_first: vec![FIRST_GRANT_2MIB, FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![PeerAction::ServeTransfer {
+            ack_delay,
+            receipts: Arc::clone(&receipts),
+        }],
+        record: None,
+    }])
+    .await;
+    let conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    // 除 ack_timeout 外全字段 = 产品默认（window4/retry8/位图15s/verify15s）：锁的参数面
+    // 只有 ack_timeout，其余形状保持保真
+    let report = run_send(
+        conn,
+        tag,
+        manifest,
+        cache,
+        None,
+        SendConfig {
+            ack_timeout,
+            window: 4,
+            retry_max: 8,
+            chunk_size: KI021_CHUNK,
+            bitmap_wait_timeout: Duration::from_secs(15),
+            verify_wait_timeout: Duration::from_secs(15),
+        },
+        EventArc(Arc::clone(&events)),
+    )
+    .await;
+    drop(relay); // 停听并 abort 在途腿
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&cache_root);
+    (
+        report,
+        std::mem::take(&mut *events.lock().unwrap()),
+        receipts.lock().unwrap().clone(),
+    )
+}
+
+/// 用例 13（KI-021 机理锁定；TODO 2026-09-28「fake_relay 慢交付确定性回归用例」）：
+/// 真引擎 run_send × 真 RelayConn × fake_relay 慢交付对端，双向锁「ack_timeout < 在途必
+/// 整片重传、> 在途必单遍」——失配必炸、适配即绿。
+///
+/// 确定性对偶参数化（虚拟时钟不可用记录）：fake_relay 绑真 TCP（tokio-tungstenite 实套接
+/// 字），`start_paused` 的自动推进会在任务等待真实 I/O 就绪时把全部挂起定时器即时烧完，
+/// 超时与交付的先后序失去意义；且慢交付 pacing 混用 Instant::now()（墙钟）与 tokio::sleep
+/// （虚钟），暂停态两钟必失步——故降档小数值对偶：ack_timeout 1s × 在途 3s（形状同生产
+/// 失配 10s × 12-15s）。在途取 3s 的确定性锚：引擎重传点 = ack_timeout(1s) + 250ms tick
+/// 上界 + 首档退避(1s) ≤ 2.5s < 3.0s ≤ 迟到 ACK——重传恒先于 ACK 到达（retransmits==1
+/// 恒定；2s 整点对偶会在 tick 窗口内与 ACK 撞线抖动，非确定，故不取）。
+///
+/// 红腿（失配形态 = 修法前）：重传副本必上 wire（对端收执 2 帧）+ 恰一次 Retrying(1,1000)
+/// + report.retransmits == 1；绿腿（适配形态 = 修法①，90s 与产品 product_send_config / e2e
+/// relay_send_config 同配方）：单遍零重传。范围注：verify 撞线死亡（重传 bulk 堵 DONE/
+/// VERIFY → verify_wait 15s 超时→会话双亡）需 8MiB×整形真节奏（≥11s 级真实等待），对偶档
+/// 只锁「失配→必然整片冗余重传」上游机理，不复刻该终局（根治项=控制帧优先通道，已入档 M3）。
+#[tokio::test]
+async fn slow_delivery_vs_ack_timeout_mismatch_retransmits_fit_passes() {
+    // 红腿：ack_timeout(1s) < 在途(3s) —— 失配必炸
+    let (report, events, receipts) =
+        ki021_leg(Duration::from_secs(1), Duration::from_secs(3), "ki021-red").await;
+    let report = report.expect("慢交付对端终会 ACK——失配死的是零冗余，不是会话");
+    assert_eq!(report.retransmits, 1, "失配必触发恰一次整片重传: {report:?}");
+    assert_eq!(report.chunks_confirmed, 1, "确认语义不受重传影响: {report:?}");
+    assert_eq!(report.bytes_confirmed, MIB as u64);
+    assert_eq!(
+        receipts,
+        vec![(0u8, 0u32), (0, 0)],
+        "首发 + 重传副本都必须上 wire（整片重传 2x 真身）"
+    );
+    let retrying: Vec<&SendEvent> = events
+        .iter()
+        .filter(|e| matches!(e, SendEvent::Retrying { .. }))
+        .collect();
+    assert_eq!(retrying.len(), 1, "恰一次退避重传事件: {events:?}");
+    assert!(matches!(
+        retrying[0],
+        SendEvent::Retrying {
+            file_id: 0,
+            chunk_index: 0,
+            attempt: 1,
+            delay_ms: 1000
+        }
+    ));
+    // 会话终局完整面：启动 → 确认 → DONE → 终态清理（迟到的重复 ACK 只产生 ProtocolNote，
+    // 不进断言面——其文案属引擎措辞，非本用例锁点）
+    assert!(matches!(
+        events.first(),
+        Some(SendEvent::SessionStarted {
+            files: 1,
+            total_bytes,
+        }) if *total_bytes == MIB as u64
+    ));
+    assert!(events.contains(&SendEvent::ChunkConfirmed {
+        file_id: 0,
+        chunk_index: 0,
+        acked_in_file: 1,
+        total_in_file: 1
+    }));
+    assert!(events.contains(&SendEvent::FileDone { file_id: 0 }));
+    assert!(events.contains(&SendEvent::TerminalCleaned { kept_state: true }));
+
+    // 绿腿：ack_timeout(90s) > 在途(3s) —— 适配即绿（单遍零重传）
+    let (report, events, receipts) =
+        ki021_leg(Duration::from_secs(90), Duration::from_secs(3), "ki021-green").await;
+    let report = report.expect("适配腿单遍完成");
+    assert_eq!(report.retransmits, 0, "适配形态必须零重传: {report:?}");
+    assert_eq!(report.chunks_confirmed, 1);
+    assert_eq!(report.bytes_confirmed, MIB as u64);
+    assert_eq!(receipts, vec![(0u8, 0u32)], "单遍：恰一次上 wire");
+    assert!(
+        !events.iter().any(|e| matches!(e, SendEvent::Retrying { .. })),
+        "适配形态不得出现退避事件: {events:?}"
     );
 }

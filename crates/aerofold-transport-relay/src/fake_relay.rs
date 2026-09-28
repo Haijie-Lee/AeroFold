@@ -20,9 +20,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_hdr_async_with_config;
 
+use aerofold_wire::transfer::{
+    decode_chunk, decode_done, decode_frame_header, decode_hello, encode_ack, encode_bitmap,
+    encode_frame, encode_verify, AckBatch, Bitmap, FrameType, Verify,
+};
 use aerofold_wire::{encode_credit, CREDIT_FRAME_LEN};
 
 use crate::connect::{make_prologue, NOISE_PATTERN};
+use crate::conn::MAX_NOISE_SEGMENT;
 use crate::jwt::{self, Role};
 
 pub(crate) const MIB: usize = 1024 * 1024;
@@ -54,6 +59,14 @@ pub(crate) enum PeerAction {
     RampSend { bytes: usize },
     /// 协议关（注册表 code）。
     Close(u16),
+    /// KI-021 慢交付 transfer 对端（机理锁定回归面）：接管后续交互跑最小接收协议
+    /// （HELLO→逐文件 BITMAP 空集 / CHUNK→等 `ack_delay` 回 ACK / DONE→VERIFY ok），
+    /// 每个到达分片（含重传副本）记入 `receipts`——「上 wire 分片数」的断言观测面。
+    /// 终态动作：其后的 actions 不再执行，对端断线即正常收场。
+    ServeTransfer {
+        ack_delay: Duration,
+        receipts: Arc<Mutex<Vec<(u8, u32)>>>,
+    },
 }
 
 pub(crate) struct LegScript {
@@ -245,6 +258,17 @@ async fn run_leg(tcp: TcpStream, script: LegScript, uris: Arc<Mutex<Vec<String>>
                 drain_recording(&mut ws, &script.record).await;
                 return;
             }
+            PeerAction::ServeTransfer {
+                ack_delay,
+                receipts,
+            } => {
+                // 终态动作：transfer 会话跑到客户端收场为止；Err 只退出不 panic——
+                // 对端侧故障不该伪装成 panic 噪声，引擎终局由测试断言面裁决
+                if let Err(e) = serve_transfer(&mut ws, &mut noise, ack_delay, &receipts).await {
+                    eprintln!("serve_transfer: {e}");
+                }
+                return;
+            }
         }
     }
     drain_recording(&mut ws, &script.record).await;
@@ -373,4 +397,100 @@ fn record_msg(record: &Option<Arc<Mutex<Vec<u8>>>>, m: &Message) {
     if let (Message::Binary(b), Some(rec)) = (m, record) {
         rec.lock().unwrap().extend_from_slice(b.as_ref());
     }
+}
+
+/// KI-021 慢交付最小 transfer 接收端（ServeTransfer 执行体）：HELLO→逐文件 BITMAP（空集
+/// =引擎发全量差集）→ CHUNK 入账 `receipts` 后等 `ack_delay` 再回 ACK（把「中继整形单向
+/// 交付 + ACK 回程」折算成一个确定性在途时延）→ DONE→VERIFY(ok)。帧界在 Noise 分段流上
+/// 重组：写侧按 MAX_NOISE_SEGMENT 分段，本端逐段解密拼接后按 `[len:u32 BE][type:u8]` 信封
+/// 切帧（与 aerofold-frameio 同格式）。对端断线/关闭 = Ok 正常收场（终局归测试断言面）。
+async fn serve_transfer(
+    ws: &mut FakeWs,
+    noise: &mut snow::TransportState,
+    ack_delay: Duration,
+    receipts: &Mutex<Vec<(u8, u32)>>,
+) -> Result<(), String> {
+    let mut app = Vec::<u8>::new(); // 跨 WS 消息的应用字节流（Noise 分段重组缓冲）
+    let mut decrypt = vec![0u8; 65535];
+    loop {
+        // 先切尽已缓冲的完整帧（信封头恰 5 字节；len 计数含 type 字节 → 全长 = 4+len，
+        // body 未齐则拉下一段密文再切）
+        while app.len() >= 5 {
+            let mut hdr = [0u8; 5];
+            hdr.copy_from_slice(&app[..5]);
+            let (len, ftype) = decode_frame_header(&hdr).map_err(|e| e.to_string())?;
+            let total = len as usize + 4;
+            if app.len() < total {
+                break;
+            }
+            let payload = app[5..total].to_vec();
+            app.drain(..total);
+            match ftype {
+                FrameType::Hello => {
+                    let hello = decode_hello(&payload).map_err(|e| e.to_string())?;
+                    for f in &hello.files {
+                        let bm = encode_bitmap(&Bitmap {
+                            file_id: f.file_id,
+                            contiguous: 0,
+                            chunks: Vec::new(),
+                        });
+                        send_transfer_frame(ws, noise, FrameType::Bitmap, &bm).await?;
+                    }
+                }
+                FrameType::Chunk => {
+                    let (chunk_hdr, _) = decode_chunk(&payload).map_err(|e| e.to_string())?;
+                    receipts
+                        .lock()
+                        .unwrap()
+                        .push((chunk_hdr.file_id, chunk_hdr.chunk_index));
+                    // 慢交付注入点（KI-021 ②层在途时延）：重传副本同样付全额时延——
+                    // 生产 shaper 不区分首发与重传
+                    tokio::time::sleep(ack_delay).await;
+                    let ack = encode_ack(&AckBatch {
+                        acks: vec![(chunk_hdr.file_id, chunk_hdr.chunk_index)],
+                    });
+                    send_transfer_frame(ws, noise, FrameType::Ack, &ack).await?;
+                }
+                FrameType::Done => {
+                    let done = decode_done(&payload).map_err(|e| e.to_string())?;
+                    let v = encode_verify(&Verify {
+                        file_id: done.file_id,
+                        ok: true,
+                    });
+                    send_transfer_frame(ws, noise, FrameType::Verify, &v).await?;
+                }
+                _ => {} // Bitmap/Ack/Verify 属对端→引擎方向，本端不该收到，忽略
+            }
+        }
+        // 再拉下一条密文（每条 WS 消息 = 一段 Noise 密文）
+        match ws.next().await {
+            Some(Ok(Message::Binary(b))) => {
+                let n = noise.read_message(&b, &mut decrypt).map_err(|e| e.to_string())?;
+                app.extend_from_slice(&decrypt[..n]);
+            }
+            // 客户端收场（会话完成/引擎终态弃连）：正常退出
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
+            Some(Ok(_)) => {} // ping/pong 旁路
+        }
+    }
+}
+
+/// 对端→引擎方向发一帧：信封编码 → Noise 分段加密（≤MAX_NOISE_SEGMENT/段）→ WS 发送。
+async fn send_transfer_frame(
+    ws: &mut FakeWs,
+    noise: &mut snow::TransportState,
+    frame_type: FrameType,
+    payload: &[u8],
+) -> Result<(), String> {
+    let frame = encode_frame(frame_type, payload).map_err(|e| e.to_string())?;
+    for seg in frame.chunks(MAX_NOISE_SEGMENT) {
+        let mut cipher = vec![0u8; seg.len() + 16];
+        let n = noise
+            .write_message(seg, &mut cipher)
+            .map_err(|e| e.to_string())?;
+        ws.send(Message::binary(cipher[..n].to_vec()))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
