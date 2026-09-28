@@ -31,5 +31,6 @@
 | 2026-09-27 | strict_direct_loop/answer_interop 双回环的 mock REST 应答器形态重复（两测试各持一份 `mod mock_http` 手卷 HTTP/1.1 应答器——来源 U-R-02 T4 测试面实证） | 下次测试基建批提取共用 | open |
 | 2026-09-27 | 通知点击聚焦无桌面 API 面（@tauri-apps/plugin-notification 2.5.0 桌面无 onNotificationClicked——T3 实文核对；点击聚焦诉求挂起） | 插件版本升级提供桌面 click 事件或改 Rust 侧通知实现 | open |
 | 2026-09-27 | 托盘/关窗隐藏/通知发送的运行时行为实测未做（T0-T4 全编译级验证，运行时清单=托盘菜单三键/关窗隐藏/通知弹出/密钥倒计时环滚动） | U-R-04 真链档人工联调顺带或用户日常使用首报 | open |
-| 2026-09-28 | 产品路径 ack_timeout 地雷（send_engine.rs relaypair host 腿 SendConfig::default=10s，与 e2e 同款中继整形失配——KI-021 ②层，产品真网传输同样会 2x 重传+verify 死线） | 修复三选一裁定：装配层放宽（同 e2e 配方最轻）/引擎按带宽缩放/控制帧优先通道（协议级另立项）；e2e strict 跨机分支已同批放宽（2026-09-28 审查 P2） | open |
+| 2026-09-28 | 产品路径 ack_timeout 地雷（send_engine.rs relaypair host 腿 SendConfig::default=10s，与 e2e 同款中继整形失配——KI-021 ②层，产品真网传输同样会 2x 重传+verify 死线）【2026-09-28 关闭】修法①已落：send_engine.rs 新增 product_send_config()（ack_timeout=90s，配方同 e2e relay_send_config：window4×8MiB÷750KB/s×2），run_send 装配点改用之；strict/QUIC 腿共用装配点按 U-P-0R 审查 P2 口径统一放宽 | — | closed |
+| 2026-09-28 | 控制帧优先通道（DONE/VERIFY 不再 FIFO 排 bulk 后——KI-021 根治项） | M3 优化档裁定（用户 2026-09-28 裁定修法③入档） | open |
 | 2026-09-28 | fake_relay 慢交付确定性回归用例缺失（≥11s 注入跑 8MiB 单分片：旧配置红新配置绿——KI-021 回归面） | 测试基建批（transport-relay tests.rs cfg(test)） | open |

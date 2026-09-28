@@ -380,6 +380,22 @@ fn strict_cmd_error(e: strict_direct::StrictDirectError) -> CmdError {
     }
 }
 
+/// 产品路径发送参数（KI-021 ②层止血，2026-09-28 用户裁定修法①）：ack_timeout 自默认
+/// 10s 放宽到 90s，配方与 examples/e2e.rs `relay_send_config` 同源——window(4)×chunk
+/// (8MiB) ÷ 中继 shaper 底速 750KB/s ≈ 45s worst-case 在途，×2 余量。根因链：relay 腿
+/// `RelayConn::poll_write` 是「受理即返回」语义，单分片 8MiB 经 shaper+CREDIT 泵 pacing
+/// 单向交付 ~12-15s > 10s——ack_timeout 在分片仍在途时到期，触发 8MiB 整片冗余重传；
+/// 重传 bulk 在同一字节流里排在后续 DONE/VERIFY 控制帧之前，VERIFY 到达被推迟至撞爆
+/// verify_wait_timeout(15s) → Timeout 会话双亡。strict/QUIC 腿与本函数共用同一装配点：
+/// 按 U-P-0R 审查 P2 口径统一 90s（跨机低带宽 QUIC 同样会在途超 10s；localhost 场景
+/// 不存在于产品路径，仅 e2e 回环）。
+fn product_send_config() -> SendConfig {
+    SendConfig {
+        ack_timeout: Duration::from_secs(90),
+        ..SendConfig::default()
+    }
+}
+
 /// 组装发送会话（C-2 逐字流程）：manifest → 镜像缓存 → 恢复态 → 建连（C-5 分支位）→
 /// spawn select! 全环。纯组装（GC3）：窗口/重传/位图逻辑全在引擎内核。
 #[allow(clippy::too_many_arguments)] // C-4 命令面 send_start 参数逐字 + C-5 T4 增 strict/stun_servers，禁为 lint 凑结构体改签名
@@ -474,7 +490,7 @@ pub async fn start_send(
             _ = cancel_rx => mark_done(&short),
             // 终态臂：send-report 载荷（C-3 终两行）→ relay-usage 上报（C-5，串行 await
             // 于本臂，不另 spawn）
-            r = run_send(conn, &session_id, manifest, cache, prior, SendConfig::default(), sink) => {
+            r = run_send(conn, &session_id, manifest, cache, prior, product_send_config(), sink) => {
                 mark_done(&short);
                 // C-5 bytes 分支（彩排 F14）：Ok → 引擎权威 report.bytes_confirmed；
                 // Err → 壳层累计表当前值。先 emit 终态再上报：退避最长 21s，禁拖延 UI 终态
