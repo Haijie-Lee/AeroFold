@@ -19,7 +19,7 @@ e2e receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID]
 默认值：`--mode relay`；`--size-mib 8`（仅 loop/selfloop 有效）；`--key-ttl-min 10`（有效范围 1–60，服务端钳制 60–3600 秒）。
 服务器参数序：`--server` > env `AEROFOLD_SERVER_URL` > 默认 `https://203-0-113-10.sslip.io`。
 退出码：`0`=ok，`1`=error，`2`=blocked-env（用法错/未知子命令亦为 2）。
-终报 = stdout 单行 JSON：`{"result":"ok|error|blocked-env","mode":"relay|strict|loop|cross","files":N,"bytes_total":N,"duration_millis":N,"mbps":N,"errors":["错误码/变体名"]}`。
+终报 = stdout 单行 JSON：`{"result":"ok|error|blocked-env","mode":"relay|strict|loop|cross","files":N,"bytes_total":N,"retransmit_bytes":N,"duration_millis":N,"mbps":N,"errors":["错误码/变体名"]}`。`retransmit_bytes` = 接收 `bytes_total`（引擎含再确认口径）超出期望字节的差额即重传字节，恒在字段；仅 loop/selfloop 断言路径计值，cross 腿与参数失败等非断言路径恒 0。
 
 **三条实现级陷阱（读再跑）**：
 
@@ -249,12 +249,12 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
   2. 档 A 按 §3.1 用该文件起传（建议 `--key-ttl-min 60` 拉长交接窗）。
   3. 传输中段（§3.2 观测 `.part` 约半程）将 **receiver 侧断网 60 秒**（关 Wi-Fi/拔网线），**两侧进程都不动**，60s 后恢复网络。
 - **时长预估**（5120 MiB = 40960 Mib，`mbps` 口径 Mibit/s）：10 Mbps ≈ 68 分钟；20 ≈ 34；50 ≈ 14；100 ≈ 7。另计镜像缓存写盘开销。
-- **判定**：分片级重试预算（ack 10s + 退避序列累计 121s/分片，C-8）可吸收 60s 断网——若底层连接熬过静默窗，传输自动续行，双侧终报 `ok` 且 `bytes_total`=5368709120 → **#2 通过**。若任一侧终报 `error`（`Timeout`/`RetriesExhausted`/`Io`/`Closed`）= 断网超出路径存活窗，属有效采样：照登，随后按 §3.3 完整重跑验证终局一致性（此重跑不计作 #2 续传证据）。
+- **判定**：分片级重试预算（C-8）可吸收 60s 断网——ack 超时按档分口径：relay 腿/跨机 strict=90s（KI-021 放宽，静死上限 ~9×90s+121s≈15 分钟）；loop/selfloop strict=10s（退避序列累计 121s/分片，最迟约 2 分钟）——若底层连接熬过静默窗，传输自动续行，双侧终报 `ok` 且 `bytes_total`=5368709120 → **#2 通过**。若任一侧终报 `error`（`Timeout`/`RetriesExhausted`/`Io`/`Closed`）= 断网超出路径存活窗，属有效采样：照登，随后按 §3.3 完整重跑验证终局一致性（此重跑不计作 #2 续传证据）。
 - **留痕**：断网前后时间戳 + `.part` 半程尺寸 + 双侧终报原文。
 
 ### #5 接收端离线 3 分钟恢复不重传
 
-- **操作**：档 A 传输中段 receiver Ctrl-C → 计时 3 分钟（期间 sender 最迟约 2 分钟时以 `RetriesExhausted` 自行退出）→ receiver 重起、按 §3.3 完整重跑。
+- **操作**：档 A 传输中段 receiver Ctrl-C → 计时 3 分钟（期间 sender 以 `RetriesExhausted` 自退的时限按档分口径：relay 腿/跨机 strict=ack 90s（KI-021），静死上限 ~9×90s+121s≈15 分钟，3 分钟窗内通常仍在途不退；loop/selfloop strict=10s，最迟约 2 分钟自退）→ receiver 重起、按 §3.3 完整重跑。
 - **可观测面（如实）**：已确认分片的落盘证据 = 中断现场 `<out>/<旧session>/recv.db`（SQLite 位图，已写盘确认分片计数在库，可离线 sqlite3 审计）；**「恢复后已确认分片不重传」当前不可观测**——完整重跑是新 session（全量重传），且发送侧重试事件收进内存 sink 无日志。
 - **判定**：本次可证子项 = 重跑后双侧终报 `ok` 且 `bytes_total` 对上；零重传子项 = **结构不可达**（同会话重入被 §3.3 三条挡死），如实登记，不伪证。
 - **留痕**：中断时刻 + `recv.db` 审计输出（可选）+ 重跑双侧终报原文。
@@ -315,7 +315,8 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
 | `StateCorrupt` | 双侧引擎面 | 会话态文件损坏（禁静默丢弃） | 删该 session 的缓存目录/接收目录后重跑 |
 | `Timeout` / `RetriesExhausted` | 引擎面 | 对端中断或网络死亡超出重试预算（C-8） | 完整重跑（§3.3） |
 | `VerifyFailed` | 引擎面 | 整文件 BLAKE3 复算 8 轮重传后仍不符 | 不应出现——留痕上报（bug 证据） |
-| `INTEGRITY_MISMATCH` | 终报 | RecvReport 对账（files/bytes）不符 | 不应出现——留痕上报 |
+| `FILES_UNVERIFIED` | 终报 | RecvReport 对账：`files_verified` 未达期望文件数（引擎整文件校验未全过→查文件面） | 不应出现——留痕上报，查接收目录产物与 `--out` 盘面 |
+| `INTEGRITY_MISMATCH` | 终报 | RecvReport 对账：文件数已齐但字节下界不达（防御位；涉网档 `bytes_total≥期望`、loop 档恒等——引擎 bytes_total 含再确认，差额在 `retransmit_bytes`） | 不应出现——留痕上报 |
 | `StoreError` | receiver 引擎面 | 接收侧 SQLite/盘 IO | 查 out 盘空间/权限 |
 | `Protocol` | 引擎面 | 协议帧违例/流早闭 | 留痕上报 |
 | `Upgrade` / `Handshake` / `Credit` / `Closed` | relay 建连面 | 中继 WS 升级/握手/信用/关闭失败 | 建连自带 3–5 次重试；持续失败查 ECS m2relay |

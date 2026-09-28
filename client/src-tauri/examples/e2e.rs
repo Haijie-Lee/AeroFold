@@ -92,6 +92,9 @@ struct Report {
     mode: &'static str,
     files: u32,
     bytes_total: u64,
+    // 引擎 bytes_total 为「含再确认」口径（crates/aerofold-recv/src/session.rs:236-241 设计行为），差额即重传
+    // 字节；恒在字段——非 assert 路径（validation/cross 腿）无 want 口径，一律 0。
+    retransmit_bytes: u64,
     duration_millis: u64,
     mbps: f64,
     errors: Vec<String>,
@@ -103,12 +106,13 @@ fn mbps_of(bytes: u64, dur_ms: u64) -> f64 {
     bytes as f64 * 8.0 / s / (1024.0 * 1024.0)
 }
 
-fn ok_report(mode: &'static str, files: u32, bytes: u64, dur_ms: u64) -> Report {
+fn ok_report(mode: &'static str, files: u32, bytes: u64, retransmit: u64, dur_ms: u64) -> Report {
     Report {
         result: "ok",
         mode,
         files,
         bytes_total: bytes,
+        retransmit_bytes: retransmit,
         duration_millis: dur_ms,
         mbps: mbps_of(bytes, dur_ms),
         errors: Vec::new(),
@@ -122,12 +126,14 @@ fn fail_report(
     dur_ms: u64,
     files: u32,
     bytes: u64,
+    retransmit: u64,
 ) -> Report {
     Report {
         result: if blocked { "blocked-env" } else { "error" },
         mode,
         files,
         bytes_total: bytes,
+        retransmit_bytes: retransmit,
         duration_millis: dur_ms,
         mbps: mbps_of(bytes, dur_ms),
         errors: vec![code],
@@ -155,7 +161,16 @@ impl Run {
         self.started.elapsed().as_millis() as u64
     }
     fn fail(&self, blocked: bool, code: String) -> Report {
-        fail_report(self.mode, blocked, code, self.ms(), self.files, self.bytes)
+        // Run 只收当下计数、无 want 口径——失败路径恒走非 assert 档，retransmit 记 0
+        fail_report(
+            self.mode,
+            blocked,
+            code,
+            self.ms(),
+            self.files,
+            self.bytes,
+            0,
+        )
     }
 }
 
@@ -383,11 +398,30 @@ fn resolve_server(cli: &Cli) -> String {
     }
 }
 
+/// relay 档发送参数（KI-021）：ack_timeout 自默认 10s 放宽到 90s。
+/// 根因链：RelayConn::poll_write 是「受理即返回」的异步投递语义（conn.rs 注释钉死），
+/// 引擎的 inflight.sent_at 记的是本地入队时刻；而单分片 8MiB 在中继 shaper
+/// （R0=750KB/s 爬坡）+ CREDIT 泵 pacing 下单向交付 ~12-15s > 10s——ack_timeout
+/// 必然在分片仍在途时到期，触发整分片 8MiB 冗余重传。重传 bulk 在同一字节流里
+/// 排在后续 DONE/VERIFY 控制帧前面，把 VERIFY 到达推迟 ~一个 pass 时长，撞爆
+/// verify_wait_timeout(15s) → Timeout("verify wait") → 会话双亡（对端 Io/PEER_GONE）。
+/// 90s 推导：worst case 在途 = window(4)×chunk(8MiB)=32MiB ÷ shaper 底速 750KB/s
+/// ≈ 45s，×2 余量。重传通道保留（retry_max 不动）：中继是 TCP 可靠流，分片不会
+/// 「在途丢失」，真停滞由连接级看门狗（45s）先行终结，90s 不放大真故障恢复时延。
+/// selfloop strict（localhost QUIC 即达）与 loop（内存双工）不适用本放宽；跨机 strict
+/// （真网 QUIC，档 B 蜂窝上行 <840KB/s）低带宽路径同样会在途超 10s，同本放宽。
+fn relay_send_config() -> SendConfig {
+    SendConfig {
+        ack_timeout: Duration::from_secs(90),
+        ..SendConfig::default()
+    }
+}
+
 fn require_out(cli: &Cli, mode: &'static str) -> Result<PathBuf, Report> {
     cli.out
         .clone()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| fail_report(mode, false, "VALIDATION_FAILED".to_string(), 0, 0, 0))
+        .ok_or_else(|| fail_report(mode, false, "VALIDATION_FAILED".to_string(), 0, 0, 0, 0))
 }
 
 fn require_mode(cli: &Cli, mode: &'static str) -> Result<bool, Report> {
@@ -398,6 +432,7 @@ fn require_mode(cli: &Cli, mode: &'static str) -> Result<bool, Report> {
             mode,
             false,
             "VALIDATION_FAILED".to_string(),
+            0,
             0,
             0,
             0,
@@ -758,20 +793,41 @@ fn open_cache(session_id: &str) -> Result<(MirrorCache, Option<SessionState>), S
 }
 
 /// 完整性断言（C-1：RecvReport 对账，不引 blake3——VERIFY 帧内建整文件复算）。
-/// 不符记 INTEGRITY_MISMATCH 入 errors（计数收口在调用方）。
+/// files 维度恒等不分档（失守记 FILES_UNVERIFIED——整文件校验未全过，查文件面）；
+/// bytes 维度按 strict_bytes 分档：loop 内存对传无重传必须恒等（多计型缺陷不得被
+/// loop 档放过），涉网档按引擎「含再确认」口径取下界（crates/aerofold-recv/src/session.rs:236-241 设计
+/// 行为，差额=重传非失败）。INTEGRITY_MISMATCH 语义收窄=files 已过但字节不达
+/// （防御位，不应出现）。返回 retransmit_bytes=saturating(bytes_total−want) 供
+/// 终报恒在字段；不符记码入 errors（计数收口在调用方）。
 fn assert_integrity(
     recv: &RecvReport,
     want_files: usize,
     want_bytes: u64,
+    strict_bytes: bool,
     extra: &mut Vec<String>,
-) {
-    if recv.files_verified != want_files || recv.bytes_total != want_bytes {
+) -> u64 {
+    let retransmit = recv.bytes_total.saturating_sub(want_bytes);
+    if recv.files_verified != want_files {
         eprintln!(
-            "[e2e] integrity mismatch: files {}/{} bytes {}/{}",
-            recv.files_verified, want_files, recv.bytes_total, want_bytes
+            "[e2e] files unverified: {}/{}",
+            recv.files_verified, want_files
+        );
+        extra.push("FILES_UNVERIFIED".to_string());
+    }
+    let bytes_ok = if strict_bytes {
+        recv.bytes_total == want_bytes
+    } else {
+        recv.bytes_total >= want_bytes
+    };
+    // files 已失守时不再叠加字节码——FILES_UNVERIFIED 已指明查文件面
+    if recv.files_verified == want_files && !bytes_ok {
+        eprintln!(
+            "[e2e] integrity mismatch: bytes {}/{} (strict={})",
+            recv.bytes_total, want_bytes, strict_bytes
         );
         extra.push("INTEGRITY_MISMATCH".to_string());
     }
+    retransmit
 }
 
 // ---- 子命令 ----
@@ -829,6 +885,8 @@ async fn cmd_loop(cli: Cli) -> Report {
     let dur = t0.elapsed().as_millis() as u64;
 
     let mut errors: Vec<String> = Vec::new();
+    // retransmit 仅 assert 路径赋值；send 先败等非 assert 收口自然保持 0
+    let mut retransmit: u64 = 0;
     match send_res {
         Ok(rep) => {
             run.files = rep.files as u32;
@@ -840,19 +898,21 @@ async fn cmd_loop(cli: Cli) -> Report {
         Ok(rep) => {
             run.files = rep.files_verified as u32;
             run.bytes = rep.bytes_total;
-            assert_integrity(&rep, want_files, want_bytes, &mut errors);
+            // loop=内存对传无重传，字节恒等档（多计型缺陷在此抓）
+            retransmit = assert_integrity(&rep, want_files, want_bytes, true, &mut errors);
         }
         Err(e) => errors.push(recv_err_code(&e).to_string()),
     }
     let _ = std::fs::remove_file(&src);
     if errors.is_empty() {
-        ok_report("loop", run.files, run.bytes, dur)
+        ok_report("loop", run.files, run.bytes, retransmit, dur)
     } else {
         Report {
             result: "error",
             mode: "loop",
             files: run.files,
             bytes_total: run.bytes,
+            retransmit_bytes: retransmit,
             duration_millis: dur,
             mbps: mbps_of(run.bytes, dur),
             errors,
@@ -1027,7 +1087,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
                 manifest,
                 cache,
                 prior,
-                SendConfig::default(),
+                relay_send_config(),
                 SendVecSink::new(),
             ),
             run_recv(
@@ -1042,6 +1102,8 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     let dur = t0.elapsed().as_millis() as u64;
 
     let mut errors: Vec<String> = Vec::new();
+    // retransmit 仅 assert 路径赋值；send 先败等非 assert 收口自然保持 0
+    let mut retransmit: u64 = 0;
     match send_res {
         Ok(rep) => {
             run.files = rep.files as u32;
@@ -1053,7 +1115,8 @@ async fn cmd_selfloop(cli: Cli) -> Report {
         Ok(rep) => {
             run.files = rep.files_verified as u32;
             run.bytes = rep.bytes_total;
-            assert_integrity(&rep, want_files, want_bytes, &mut errors);
+            // 涉网档（relay/strict）走下界：bytes_total 为引擎含再确认口径，差额=重传
+            retransmit = assert_integrity(&rep, want_files, want_bytes, false, &mut errors);
         }
         Err(e) => errors.push(recv_err_code(&e).to_string()),
     }
@@ -1061,13 +1124,14 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     let _ = std::fs::remove_dir_all(&host.dir);
     let _ = std::fs::remove_dir_all(&guest.dir);
     if errors.is_empty() {
-        ok_report(mode, run.files, run.bytes, dur)
+        ok_report(mode, run.files, run.bytes, retransmit, dur)
     } else {
         Report {
             result: "error",
             mode,
             files: run.files,
             bytes_total: run.bytes,
+            retransmit_bytes: retransmit,
             duration_millis: dur,
             mbps: mbps_of(run.bytes, dur),
             errors,
@@ -1183,7 +1247,9 @@ async fn cmd_sender(cli: Cli) -> Report {
             manifest,
             cache,
             prior,
-            SendConfig::default(),
+            // 跨机 strict 同用 90s（审查 P2）：档 B 蜂窝上行 <840KB/s 时分片在途同超 10s，
+            // default 会触发在途重传；selfloop strict=localhost 即达，仍保持 default。
+            relay_send_config(),
             SendVecSink::new(),
         )
         .await
@@ -1204,7 +1270,7 @@ async fn cmd_sender(cli: Cli) -> Report {
             manifest,
             cache,
             prior,
-            SendConfig::default(),
+            relay_send_config(),
             SendVecSink::new(),
         )
         .await
@@ -1212,7 +1278,8 @@ async fn cmd_sender(cli: Cli) -> Report {
     let dur = t0.elapsed().as_millis() as u64;
 
     match send_res {
-        Ok(rep) => ok_report("cross", rep.files as u32, rep.bytes_confirmed, dur),
+        // cross 腿不跑 assert_integrity（无 want 口径）——retransmit 恒 0（非 assert 档）
+        Ok(rep) => ok_report("cross", rep.files as u32, rep.bytes_confirmed, 0, dur),
         Err(e) => run.fail(false, send_err_code(&e).to_string()),
     }
 }
@@ -1389,7 +1456,8 @@ async fn cmd_receiver(cli: Cli) -> Report {
     let dur = t0.elapsed().as_millis() as u64;
 
     match recv_res {
-        Ok(rep) => ok_report("cross", rep.files_verified as u32, rep.bytes_total, dur),
+        // cross 腿不跑 assert_integrity（无 want 口径）——retransmit 恒 0（非 assert 档）
+        Ok(rep) => ok_report("cross", rep.files_verified as u32, rep.bytes_total, 0, dur),
         Err(e) => run.fail(false, recv_err_code(&e).to_string()),
     }
 }
