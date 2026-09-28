@@ -398,6 +398,24 @@ fn resolve_server(cli: &Cli) -> String {
     }
 }
 
+/// relay 档发送参数（KI-021）：ack_timeout 自默认 10s 放宽到 90s。
+/// 根因链：RelayConn::poll_write 是「受理即返回」的异步投递语义（conn.rs 注释钉死），
+/// 引擎的 inflight.sent_at 记的是本地入队时刻；而单分片 8MiB 在中继 shaper
+/// （R0=750KB/s 爬坡）+ CREDIT 泵 pacing 下单向交付 ~12-15s > 10s——ack_timeout
+/// 必然在分片仍在途时到期，触发整分片 8MiB 冗余重传。重传 bulk 在同一字节流里
+/// 排在后续 DONE/VERIFY 控制帧前面，把 VERIFY 到达推迟 ~一个 pass 时长，撞爆
+/// verify_wait_timeout(15s) → Timeout("verify wait") → 会话双亡（对端 Io/PEER_GONE）。
+/// 90s 推导：worst case 在途 = window(4)×chunk(8MiB)=32MiB ÷ shaper 底速 750KB/s
+/// ≈ 45s，×2 余量。重传通道保留（retry_max 不动）：中继是 TCP 可靠流，分片不会
+/// 「在途丢失」，真停滞由连接级看门狗（45s）先行终结，90s 不放大真故障恢复时延。
+/// strict（QUIC 直连）与 loop（内存双工）交付即达，不适用本放宽。
+fn relay_send_config() -> SendConfig {
+    SendConfig {
+        ack_timeout: Duration::from_secs(90),
+        ..SendConfig::default()
+    }
+}
+
 fn require_out(cli: &Cli, mode: &'static str) -> Result<PathBuf, Report> {
     cli.out
         .clone()
@@ -1068,7 +1086,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
                 manifest,
                 cache,
                 prior,
-                SendConfig::default(),
+                relay_send_config(),
                 SendVecSink::new(),
             ),
             run_recv(
@@ -1249,7 +1267,7 @@ async fn cmd_sender(cli: Cli) -> Report {
             manifest,
             cache,
             prior,
-            SendConfig::default(),
+            relay_send_config(),
             SendVecSink::new(),
         )
         .await
