@@ -1014,6 +1014,14 @@ pub fn keyring_set_paused(paused: bool) {
     crate::keyring::set_paused(paused);
 }
 
+/// pending_flash_set 壳（UR-04 T1 闪烁桥）：App.tsx 在 incomingRequest 在案时
+/// invoke true；AtomicBool 静态单源在 lib.rs（keyring paused 同判例，纯置位幂等）。
+#[tauri::command]
+pub fn pending_flash_set(active: bool) {
+    use std::sync::atomic::Ordering;
+    crate::TRAY_PENDING.store(active, Ordering::Relaxed);
+}
+
 // ---- 2026-09-28 hotfix（七段 B）：接收端固定密钥槽位/生成接真 ----
 // 槽位卡原为静态假数据（S1-S5 假行 + 「生成新密钥」按钮无 onClick）——本段接真：
 // GET 列表投影 + POST type=fixed 生成（明文一次性回显，G3 纪律）。
@@ -2984,5 +2992,22 @@ mod tests {
             Some("dev_devid000000000000000")
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn flash_on_truth_table_and_pending_projection() {
+        // 真值表：pending ∧ ¬focused 才闪（D1 逐字）
+        assert!(!crate::flash_on(false, false));
+        assert!(!crate::flash_on(false, true));
+        assert!(!crate::flash_on(true, true));
+        assert!(crate::flash_on(true, false));
+        // 投影面：置位/复位幂等（纯置位，keyring paused 同判例）
+        // pending_flash_set 定义于本文件（commands 模块）——super:: 路径（tests 有 use
+        // super::*，裸调亦可）；TRAY_PENDING/flash_on 在 lib.rs 根才走 crate:: 路径
+        super::pending_flash_set(true);
+        use std::sync::atomic::Ordering;
+        assert!(crate::TRAY_PENDING.load(Ordering::Relaxed));
+        super::pending_flash_set(false);
+        assert!(!crate::TRAY_PENDING.load(Ordering::Relaxed));
     }
 }

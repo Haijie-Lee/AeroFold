@@ -39,7 +39,7 @@
 | 2026-09-28 | 自启 disable 对不存在 Run 注册值报错（auto-launch delete_value 语义；触发=镜像 true 而 HKCU Run 值被外部清理→拨 off 报 INTERNAL_ERROR 且开关回弹，先 on 再 off 两击可恢复——U-P-03 T1 独立审查 P3） | 下次触碰 commands.rs 自启面时顺手（disable 前 is_enabled() 短路） | open |
 | 2026-09-29 | GUI 发送引擎收尾误报：headless 实证文件完整落地（SHA 双端一致）而 sender 终报 error:["Io"]（7.4s，收尾时序疑 relay 关连竞速——数据完整性无虞，终报判定过严） | 下次触碰 send_engine 收尾/终报段时审查（e2e 复现：relay 模式跨机小文件） | open |
 | 2026-09-29 | github push 通道被 TLS 过滤器咬死（schannel/openssl 双后端均切；此前 7890 代理可通）——main 积压 2aceafb..HEAD 未推（含第十一~十二段热修+learnings） | 网络恢复/换代理节点后 `git push origin main`（本地领先远端无分叉风险） | open |
-| 2026-09-29 | 托盘闪烁提示需求（用户提出）：收到配对请求时若窗口失焦，托盘图标闪烁+点击跳转（NotificationBridge 系统通知已活，此为增强） | ui-real-core R4 收文件体验批 | open |
+| 2026-09-29 | 托盘闪烁提示需求（用户提出）：收到配对请求时若窗口失焦，托盘图标闪烁+点击跳转（NotificationBridge 系统通知已活，此为增强） | 【已闭环 2026-09-28 UR-04】TRAY_PENDING∧失焦→红点/默认 600ms 交替+左键回前台三连已落（编译级验证；运行时实测归 T4 双实例冒烟，编排者面） | closed |
 | 2026-09-29 | 局域网直连传输验证+开发顺延（用户裁定 2026-09-29）：条件已实证（Win 与 MacMini 同 192.168.5.x 网段，LAN 直连理论可达）；内容=strict/竞速模式全链验证（选路结果=lan+速率对比中继 4Mbps 基线）+直连面坑位清理；**触发=ui-real-core 全部规划功能完成之后**。同批裁定：跨 NAT 打洞类功能（已验证不可实现项）排除出当前规划 | ui-real-core R1-R4 完成后 | open |
 | 2026-09-28 | /history role 服务端过滤参数（UR-02 D4 客户端过滤的后续，P3 低优先） | 数据量变大（数百会话）或契约扩参批 | open |
 | 2026-09-28 | 待命页「暂停接收」卡真源（服务端 devices/me 有 receiving_paused 字段，客户端零封装——GET/PATCH /me 消费面） | 收文件体验批或 /me 扩参批 | open |
