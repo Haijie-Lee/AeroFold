@@ -332,9 +332,53 @@ pub struct PairPrepareInfo {
     pub allowed: bool,
 }
 
+/// REST token 刷新内核（2026-09-28 hotfix 三段）：identity.json 的 token 是注册时
+/// 一次性 JWT（契约 §2.2 十分钟时效），死后 REST 全线 401 DEVICE_AUTH_FAILED——WS 面
+/// 每次现签 nonce 故不受累（用户实测「presence 正常/REST 全挂」假「密钥无效」根因）。
+/// challenge→sign_nonce→token 口径照 register_device_core 逐字（签名串 =
+/// CANONICAL_NONCE_PREFIX+nonce，rest.rs 单源）；成功后 load-modify-save 只回写 token
+///（Identity::save 是全量覆写，故整份 load 后改字段——禁手搓半份身份覆档抹 device_id）。
+pub(crate) async fn refresh_device_token(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+) -> Result<(), CmdError> {
+    let mut id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    let ch: ChallengeResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/challenge",
+            &ChallengeRequest {
+                device_id: &id.device_id,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    let signature = rest::sign_nonce(&id.secret_key, &ch.nonce);
+    let tok: TokenResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/token",
+            &TokenRequest {
+                device_id: &id.device_id,
+                nonce: &ch.nonce,
+                signature: &signature,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    id.token = tok.device_token;
+    id.save(dir)?;
+    Ok(())
+}
+
 /// pair_prepare 内核：Bearer 取壳内身份 token → REST POST。预检只读（不下发凭证/
 /// 不消耗密钥/不建会话——server pair.go:165 同口径）；无效/过期密钥 403 KEY_INVALID/
 /// KEY_EXPIRED 由 to_cmd_error 信封透传（CONVENTIONS 优先级 1）。
+/// 401 感知单次重试（2026-09-28 hotfix 三段）：DEVICE_AUTH_FAILED = 死 token（与密钥
+/// 真伪无关）→ refresh_device_token 重签回写后重试恰一次；再 401 属设备真失效，如实
+/// 上抛（防循环）。
 pub async fn pair_prepare_core(
     client: &reqwest::Client,
     dir: &Path,
@@ -343,13 +387,31 @@ pub async fn pair_prepare_core(
 ) -> Result<PairPrepareInfo, CmdError> {
     let id = identity_or_missing(dir)?;
     let rest = RestClient::new(client.clone(), server);
-    rest.post_json(
-        "/api/v1/pair/prepare",
-        &PairPrepareRequest { key },
-        Some(&id.token),
-    )
-    .await
-    .map_err(to_cmd_error)
+    let first = rest
+        .post_json(
+            "/api/v1/pair/prepare",
+            &PairPrepareRequest { key },
+            Some(&id.token),
+        )
+        .await;
+    match first {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let err = to_cmd_error(e);
+            if err.code != "DEVICE_AUTH_FAILED" {
+                return Err(err);
+            }
+            refresh_device_token(client, dir, server).await?;
+            let fresh = identity_or_missing(dir)?;
+            rest.post_json(
+                "/api/v1/pair/prepare",
+                &PairPrepareRequest { key },
+                Some(&fresh.token),
+            )
+            .await
+            .map_err(to_cmd_error)
+        }
+    }
 }
 
 /// pair_prepare 壳：SendScreen 门控轮询消费。server 显式入参同 session_get 族判例
@@ -481,9 +543,31 @@ impl PairStartRaw {
     }
 }
 
+/// /pair 单击出站（三段拆出）：401 重试臂复用同一构造面；幂等键每击新生成仍合法
+/// ——401 = 服务端未受理（请求未生效），重试按「新发起」出键（契约 §2.4 防重放不防双击）。
+async fn pair_once(
+    rest: &RestClient,
+    key: &str,
+    files: &[PairFileIn],
+    token: &str,
+) -> Result<PairStartRaw, RestError> {
+    rest.post_json_with_headers(
+        "/api/v1/pair",
+        &PairRequest {
+            key,
+            files: resolve_pair_files(files),
+            ipv6_enabled: true,
+        },
+        Some(token),
+        &[("Idempotency-Key", &idempotency_key())],
+    )
+    .await
+}
+
 /// pair 发起内核：Bearer 取壳内身份 token → REST POST /api/v1/pair（Idempotency-Key
 /// 每击新生成）；响应两态解析 PairStartOutcome。KEY_INVALID/RECEIVER_OFFLINE 等契约
-/// 信封由 to_cmd_error 透传（CONVENTIONS 优先级 1）。
+/// 信封由 to_cmd_error 透传（CONVENTIONS 优先级 1）。401 感知单次重试（三段）与
+/// pair_prepare_core 同口径：死 token 重签回写后重试恰一次，再 401 如实上抛。
 pub async fn pair_core(
     client: &reqwest::Client,
     dir: &Path,
@@ -493,19 +577,20 @@ pub async fn pair_core(
 ) -> Result<PairStartOutcome, CmdError> {
     let id = identity_or_missing(dir)?;
     let rest = RestClient::new(client.clone(), server);
-    let raw: PairStartRaw = rest
-        .post_json_with_headers(
-            "/api/v1/pair",
-            &PairRequest {
-                key,
-                files: resolve_pair_files(files),
-                ipv6_enabled: true,
-            },
-            Some(&id.token),
-            &[("Idempotency-Key", &idempotency_key())],
-        )
-        .await
-        .map_err(to_cmd_error)?;
+    let raw = match pair_once(&rest, key, files, &id.token).await {
+        Ok(raw) => raw,
+        Err(e) => {
+            let err = to_cmd_error(e);
+            if err.code != "DEVICE_AUTH_FAILED" {
+                return Err(err);
+            }
+            refresh_device_token(client, dir, server).await?;
+            let fresh = identity_or_missing(dir)?;
+            pair_once(&rest, key, files, &fresh.token)
+                .await
+                .map_err(to_cmd_error)?
+        }
+    };
     Ok(raw.into_outcome())
 }
 
@@ -1454,6 +1539,266 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "KEY_INVALID");
         assert_eq!(err.message, "key invalid");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑬ token 刷新（2026-09-28 hotfix 三段）：challenge/token 两请求形态逐一断言 +
+    /// load-modify-save 只换 token（device_id/种子/server/registered_at 原样，签名对
+    /// 既有种子可验）；challenge 404 信封透传且旧 token 不动、无 token 腿出站。
+    #[tokio::test]
+    async fn refresh_device_token_rewrites_and_passthrough() {
+        // 成功臂：challenge + token
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"nonce":"fresh-nonce","expires_at":"2026-01-01T00:00:00Z"}"#.to_string(),
+            ),
+            (
+                200,
+                r#"{"device_token":"tok-new","token_type":"Bearer","expires_at":"2026-01-01T00:00:00Z"}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("refresh-ok");
+        let mut id = identity::generate();
+        let seed = id.secret_key;
+        id.device_id = "dev_refresh000000000000".to_string();
+        id.token = "tok-old".to_string();
+        // server 档故意与刷新入参不同：刷新只回写 token，档内 server 不得被带改
+        id.server = format!("{base}/trimmed/");
+        id.save(&dir).unwrap();
+
+        refresh_device_token(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 2, "恰两请求 challenge/token");
+        assert_eq!(rec[0].path, "/api/v1/devices/auth/challenge");
+        let ch: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(ch["device_id"], "dev_refresh000000000000");
+        assert_eq!(rec[1].path, "/api/v1/devices/auth/token");
+        let tok: serde_json::Value = serde_json::from_str(&rec[1].body).unwrap();
+        assert_eq!(tok["nonce"], "fresh-nonce");
+        assert_eq!(
+            tok["signature"].as_str().unwrap().len(),
+            88,
+            "签名 base64std 88 字符"
+        );
+        let sig64: [u8; 64] = B64
+            .decode(tok["signature"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let msg = format!("{}fresh-nonce", crate::rest::CANONICAL_NONCE_PREFIX);
+        signing
+            .verifying_key()
+            .verify_strict(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&sig64),
+            )
+            .expect("刷新签名必须对 prefix+nonce 可验");
+
+        let fresh = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(fresh.token, "tok-new", "token 换新回写");
+        assert_eq!(fresh.device_id, "dev_refresh000000000000");
+        assert_eq!(fresh.secret_key, seed, "种子原样（load-modify-save）");
+        assert_eq!(fresh.registered_at, id.registered_at);
+        assert_eq!(fresh.server, format!("{base}/trimmed/"), "server 字段原样");
+        fs::remove_dir_all(&dir).ok();
+
+        // 错误臂：challenge 404 信封透传（CONVENTIONS 优先级 1），旧 token 不动、无 token 腿
+        let (base, log) = test_http::spawn_server(vec![(
+            404,
+            r#"{"error":"SESSION_NOT_FOUND","message":"device not found"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("refresh-404");
+        let mut id = identity::generate();
+        let seed = id.secret_key;
+        id.device_id = "dev_refresh404000000000".to_string();
+        id.token = "tok-keep".to_string();
+        id.save(&dir).unwrap();
+        let err = refresh_device_token(&http_client_test(), &dir, &base)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SESSION_NOT_FOUND");
+        assert_eq!(err.message, "device not found");
+        assert_eq!(
+            log.lock().unwrap().len(),
+            1,
+            "challenge 失败即止，无 token 腿"
+        );
+        let kept = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(kept.token, "tok-keep", "失败链不覆档");
+        assert_eq!(kept.secret_key, seed);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑭ prepare 401 感知重试（三段）：首击 401 DEVICE_AUTH_FAILED → challenge/token
+    /// 重签回写 → 重试成功；重试 Bearer=新 token（首击=旧 token），共恰四请求。
+    #[tokio::test]
+    async fn pair_prepare_401_refresh_retry_success() {
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n2"}"#.to_string()),
+            (200, r#"{"device_token":"tok-new2"}"#.to_string()),
+            (
+                200,
+                r#"{"receiver":{"device_id":"dev_recv0000000000000000","name":"r","platform":"windows"},"online":true,"last_seen_at":null,"key_type":"temp","need_confirm":false,"allowed":true}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("prep401");
+        let mut id = identity::generate();
+        id.device_id = "dev_prep40100000000000".to_string();
+        id.token = "tok-old".to_string();
+        id.save(&dir).unwrap();
+
+        let info = pair_prepare_core(&http_client_test(), &dir, &base, "key-plain")
+            .await
+            .unwrap();
+        assert!(info.online, "重试成功拿到 prepare 真值");
+        assert_eq!(info.receiver.device_id, "dev_recv0000000000000000");
+
+        let fresh = identity::load_or_none(&dir).unwrap().unwrap();
+        assert_eq!(fresh.token, "tok-new2", "重签 token 已回写");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 4, "prepare/挑战/换票/prepare 恰四请求");
+        assert_eq!(rec[0].path, "/api/v1/pair/prepare");
+        assert!(rec[0].head.contains("Bearer tok-old"), "首击旧 token");
+        assert_eq!(rec[1].path, "/api/v1/devices/auth/challenge");
+        assert_eq!(rec[2].path, "/api/v1/devices/auth/token");
+        assert_eq!(rec[3].path, "/api/v1/pair/prepare");
+        assert!(rec[3].head.contains("Bearer tok-new2"), "重试新 token");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑮ pair 401 感知重试（三段）：同 ⑭ 形态走 /pair 发起链——重试成功且幂等键
+    /// 每击独立生成（两击键不同）；重试后两态解析不受影响。
+    #[tokio::test]
+    async fn pair_401_refresh_retry_success() {
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n3"}"#.to_string()),
+            (200, r#"{"device_token":"tok-new3"}"#.to_string()),
+            (
+                200,
+                r#"{"session_id":"sess_retry000000000000","state":"pending","expires_at":"2026-09-28T11:00:00Z","confirm_timeout_seconds":60}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("pair401");
+        let mut id = identity::generate();
+        id.device_id = "dev_pair40100000000000".to_string();
+        id.token = "tok-old".to_string();
+        id.save(&dir).unwrap();
+
+        let out = pair_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "key-plain",
+            &[PairFileIn {
+                rel_path: "a.txt".to_string(),
+                size: 3,
+                abs_path: None,
+            }],
+        )
+        .await
+        .unwrap();
+        match out {
+            PairStartOutcome::Pending { session_id, .. } => {
+                assert_eq!(session_id, "sess_retry000000000000")
+            }
+            other => panic!("expected pending, got {other:?}"),
+        }
+        assert_eq!(
+            identity::load_or_none(&dir).unwrap().unwrap().token,
+            "tok-new3"
+        );
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 4, "pair/挑战/换票/pair 恰四请求");
+        let idem = |head: &str| {
+            head.lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("idempotency-key")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap()
+        };
+        assert!(rec[0].head.contains("Bearer tok-old"));
+        assert_eq!(rec[0].path, "/api/v1/pair");
+        assert_eq!(rec[3].path, "/api/v1/pair");
+        assert!(rec[3].head.contains("Bearer tok-new3"));
+        assert_ne!(
+            idem(&rec[0].head),
+            idem(&rec[3].head),
+            "重试新击新幂等键（401=未受理，按新发起出键）"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑯ 仅重试一次（三段防循环锚）：刷新成功后重试仍 401 → 原样上抛 DEVICE_AUTH_FAILED，
+    /// 不二次刷新（恰四请求即止）；非 401（403）零刷新零重试直接透传。
+    #[tokio::test]
+    async fn retry_is_single_shot_and_non_401_no_refresh() {
+        // 401→刷新→再 401：恰 prepare/挑战/换票/prepare 四请求，无第二回刷新
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n4"}"#.to_string()),
+            (200, r#"{"device_token":"tok-new4"}"#.to_string()),
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"device revoked"}"#.to_string(),
+            ),
+        ])
+        .await;
+        let dir = temp_dir("retry-once");
+        let mut id = identity::generate();
+        id.device_id = "dev_retryonce000000000".to_string();
+        id.token = "tok-old".to_string();
+        id.save(&dir).unwrap();
+        let err = pair_prepare_core(&http_client_test(), &dir, &base, "k")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "DEVICE_AUTH_FAILED");
+        assert_eq!(err.message, "device revoked", "重试失败的信封如实上抛");
+        assert_eq!(log.lock().unwrap().len(), 4, "恰一次刷新+一次重试，防循环");
+        fs::remove_dir_all(&dir).ok();
+
+        // 403 KEY_INVALID：不触发刷新（log 仅一请求，无 challenge/token 腿）
+        let (base, log) = test_http::spawn_server(vec![(
+            403,
+            r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("retry-non401");
+        let mut id = identity::generate();
+        id.device_id = "dev_non40100000000000".to_string();
+        id.token = "tok-old".to_string();
+        id.save(&dir).unwrap();
+        let err = pair_prepare_core(&http_client_test(), &dir, &base, "bad-key")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "KEY_INVALID");
+        assert_eq!(log.lock().unwrap().len(), 1, "非 401 禁盲重试");
         fs::remove_dir_all(&dir).ok();
     }
 }

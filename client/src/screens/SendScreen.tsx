@@ -54,6 +54,32 @@ function errText(err: unknown): string {
   return String(err);
 }
 
+/* 同族取 code 面：CmdError.code 供 prepare 失败分类（2026-09-28 hotfix 三段） */
+function errCode(err: unknown): string | null {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    const code = (err as { code: unknown }).code;
+    if (typeof code === "string") return code;
+  }
+  return null;
+}
+
+/* prepare 失败分类：契约码 KEY_INVALID/KEY_EXPIRED 才归「密钥无效或已过期」；
+   DEVICE_AUTH_FAILED（401 族已在 Rust 侧刷新重试，仍失败=设备真失效）单独指引；
+   其余透传原文 message——死 token 不得再假报「密钥无效」（用户实测实证） */
+function keyErrorFace(err: unknown): { title: string; hint: string | null } {
+  const code = errCode(err);
+  if (code === "KEY_INVALID" || code === "KEY_EXPIRED") {
+    return {
+      title: "密钥无效或已过期",
+      hint: "请检查密钥是否正确，或让接收端重新生成",
+    };
+  }
+  if (code === "DEVICE_AUTH_FAILED") {
+    return { title: "设备鉴权失败，请重启应用重试", hint: null };
+  }
+  return { title: errText(err), hint: null };
+}
+
 export function SendScreen() {
   const files = useSenderStore((s) => s.files);
   const keyInput = useSenderStore((s) => s.keyInput);
@@ -71,7 +97,7 @@ export function SendScreen() {
   const [sending, setSending] = useState(false);
   const [remind, setRemind] = useState(false); // 上线提醒 checkbox 纯组件态（挂起①，无通知实现）
   const [peer, setPeer] = useState<PairReceiverIdent | null>(null); // prepare 解析出的对端真值
-  const [keyInvalid, setKeyInvalid] = useState(false); // 密钥无效/prepare 失败面（区别于离线）
+  const [keyErr, setKeyErr] = useState<{ title: string; hint: string | null } | null>(null); // prepare 失败分类面（区别于离线）
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   /* 连接预置（T3 §9-2 裁定①伴生，原样保留）：Tauri 形态身份在 Rust 侧（connectWS 内
@@ -88,13 +114,13 @@ export function SendScreen() {
      dev-receiver-01 假设备恒离线致 canSend 恒锁，密钥→对端解析唯一真值面是 prepare。
      双驱动：keyInput 变更 300ms 防抖即查 + 5s 轮询续查（effect 以 keyInput 为 dep 逐键
      重装、清旧定时器=天然防抖）。壳内走 invoke pair_prepare（webview 跨源 + 服务端零
-     CORS → apiFetch 确定性必挂，U-C-01 T9 判例）；浏览器线保留 rest.ts 同源面。
-     prepare 失败置「密钥无效或已过期」面且在线闸复位，不清输入（防抖轮询继续试）。 */
+    CORS → apiFetch 确定性必挂，U-C-01 T9 判例）；浏览器线保留 rest.ts 同源面。
+    prepare 失败按 code 分类呈失败面且在线闸复位，不清输入（防抖轮询继续试）。 */
   useEffect(() => {
     const key = keyInput.trim();
     // 逐键重置：旧钥对端信息不得跨键残留，防抖窗内统一呈「等待密钥校验…」
     setPeer(null);
-    setKeyInvalid(false);
+    setKeyErr(null);
     if (!key) {
       // 密钥清空即回落未校验态：在线闸复位（canSend 公式不动，过期真值不得残留）
       useSessionStore.getState().set({ receiverOnline: false });
@@ -109,15 +135,15 @@ export function SendScreen() {
             : await pairPrepare(key);
           if (!alive) return;
           setPeer(prep.receiver);
-          setKeyInvalid(false);
+          setKeyErr(null);
           setNeedConfirm(prep.need_confirm);
           useSessionStore.getState().set({ receiverOnline: prep.online });
-        } catch {
+        } catch (err) {
           if (!alive) return;
-          // prepare 失败（含 403 KEY_INVALID/KEY_EXPIRED 契约码）：对端卡呈无效面，
+          // prepare 失败按 code 分类（KEY_INVALID/KEY_EXPIRED 才是密钥问题）呈失败面，
           // 在线闸保守复位（服务端是唯一权威，按钮锁定 ≤5s 至下轮轮询自愈）
           setPeer(null);
-          setKeyInvalid(true);
+          setKeyErr(keyErrorFace(err));
           useSessionStore.getState().set({ receiverOnline: false });
         }
       })();
@@ -450,20 +476,22 @@ export function SendScreen() {
                   style={{ width: "38px", height: "38px", borderRadius: "50%" }}
                 ></div>
                 <div style={{ flex: 1 }}>
-                  {keyInvalid ? (
+                  {keyErr ? (
                     <>
                       <div style={{ color: "var(--color-state-danger)", fontWeight: 700 }}>
-                        密钥无效或已过期
+                        {keyErr.title}
                       </div>
-                      <div
-                        style={{
-                          fontSize: "var(--fs-11)",
-                          color: "var(--color-text-secondary)",
-                          marginTop: "4px",
-                        }}
-                      >
-                        请检查密钥是否正确，或让接收端重新生成
-                      </div>
+                      {keyErr.hint && (
+                        <div
+                          style={{
+                            fontSize: "var(--fs-11)",
+                            color: "var(--color-text-secondary)",
+                            marginTop: "4px",
+                          }}
+                        >
+                          {keyErr.hint}
+                        </div>
+                      )}
                     </>
                   ) : peer ? (
                     <>
