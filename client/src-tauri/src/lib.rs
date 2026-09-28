@@ -19,6 +19,17 @@ pub mod strict_direct;
 // U-P-00 C-2（plan §4，KI-018b 对策）：PQ 共享装配模块（aws-lc-rs + X25519MLKEM768 置顶）
 pub mod tls_pq;
 
+// ---- UR-04 T1：托盘闪烁（pair.request 在案 ∧ 窗口失焦）----
+// 双 AtomicBool 单源：pending 由前端 PendingFlashBridge 投影（keyring_set_paused 同
+// 判例），focused 由 on_window_event Focused 臂直写。跨语言态各取最近源，无轮询桥。
+static TRAY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WINDOW_FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// 闪烁决策（纯函数可单测）：待确认在案且窗口失焦才闪。
+fn flash_on(pending: bool, focused: bool) -> bool {
+    pending && !focused
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // U-P-03 T1（plan §4）：MacosLauncher 引入面（LaunchAgent=macOS 自启项通道）
@@ -58,7 +69,7 @@ pub fn run() {
                 )
                 .tooltip("AeroFold")
                 .menu(&menu)
-                .show_menu_on_left_click(true)
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     // 显示：show+set_focus+unminimize 三连（最小化态回前台必须三步齐）
                     "show" => {
@@ -77,7 +88,78 @@ pub fn run() {
                     "quit" => app.exit(0),
                     _ => {}
                 })
+                .on_tray_icon_event(|tray, event| {
+                    // D3：左键单击回前台三连（与菜单「显示」臂逐字同三连）；右键
+                    // 经 show_menu_on_left_click(false) 后仍弹菜单（Windows 托盘惯例）
+                    if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                })
                 .build(app)?;
+            // UR-04 T1（用户点名 2026-09-28）：失焦 + 待确认请求 → 托盘红点/默认图标
+            // 交替闪烁；左键单击回前台（三连同菜单「显示」臂）并经 Focused 臂自然停闪。
+            // 备选图标程序化生成（D2：无 image-* 解码 feature，禁 PNG 资源）——32×32
+            // 实心圆 #DA291C（design-tokens --c-red，Danger/urgent 语义）。
+            let alt_rgba: Vec<u8> = (0..32)
+                .flat_map(|y| (0..32).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    let dx = x as f64 - 15.5;
+                    let dy = y as f64 - 15.5;
+                    let inside = dx * dx + dy * dy <= 14.0 * 14.0;
+                    if inside {
+                        [218u8, 41, 28, 255]
+                    } else {
+                        [0, 0, 0, 0]
+                    }
+                })
+                .collect();
+            let alt_icon = tauri::image::Image::new_owned(alt_rgba, 32, 32);
+            // default_window_icon 返回 Option<&Image>（借用 app）——Cow::Borrowed 克隆
+            // 仍带借用生命周期，move 进线程 = E0373；必须 new_owned 重构 'static 拷贝
+            let d = app.default_window_icon().expect("default icon embedded");
+            let default_icon =
+                tauri::image::Image::new_owned(d.rgba().to_vec(), d.width(), d.height());
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut phase = false;
+                    let mut was_flashing = false;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        use std::sync::atomic::Ordering;
+                        let flashing = flash_on(
+                            TRAY_PENDING.load(Ordering::Relaxed),
+                            WINDOW_FOCUSED.load(Ordering::Relaxed),
+                        );
+                        if flashing {
+                            phase = !phase;
+                            if let Some(tray) = handle.tray_by_id("aerofold-tray") {
+                                let _ = tray.set_icon(if phase {
+                                    Some(alt_icon.clone())
+                                } else {
+                                    Some(default_icon.clone())
+                                });
+                            }
+                        } else if was_flashing {
+                            // 磨边：从闪到不闪恢复默认图标一次，防停在红点态
+                            if let Some(tray) = handle.tray_by_id("aerofold-tray") {
+                                let _ = tray.set_icon(Some(default_icon.clone()));
+                            }
+                            phase = false;
+                        }
+                        was_flashing = flashing;
+                    }
+                });
+            }
             // U-R-03 T1（C-2/F15）：密钥轮换后台循环启动（token 缺失 60s 退避自愈；
             // 暂停面经 keyring_set_paused 由前端桥接——FR-3.6b）
             crate::keyring::start(app.handle().clone());
@@ -89,6 +171,12 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+            // UR-04 T1：失焦面直写 AtomicBool——闪烁条件（D1）的 focused 源，
+            // 与 CloseRequested 臂并列（现有 &WindowEvent 模式绑定，*focused 解引用）
+            if let tauri::WindowEvent::Focused(focused) = event {
+                use std::sync::atomic::Ordering;
+                WINDOW_FOCUSED.store(*focused, Ordering::Relaxed);
             }
         })
         // F-8：命令面必须经 generate_handler 注册（漏注册 = 前端 invoke 报 command not found）；
@@ -152,7 +240,9 @@ pub fn run() {
             // UR-02：历史双屏接真（GET /api/v1/history invoke 面——漏注册=静默 404）
             commands::history_list,
             // UR-03：本机 device_id 只读快照（侧栏显示面，禁注册副作用）
-            commands::device_id_get
+            commands::device_id_get,
+            // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
+            commands::pending_flash_set
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

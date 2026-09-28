@@ -583,3 +583,10 @@ export function toCmdError(e: unknown): { code: string; message: string } {
 export function deviceIdGet(): Promise<string | null> {
   return invoke<string | null>("device_id_get");
 }
+
+/* ---- UR-04 T1：托盘闪烁投影 ---- */
+
+/** 托盘闪烁投影（UR-04 T1）：pair.request 在案时置位；失焦判定在 Rust 侧。 */
+export function pendingFlashSet(active: boolean): Promise<void> {
+  return invoke<void>("pending_flash_set", { active });
+}

@@ -20,6 +20,7 @@ import {
   onSendEvent,
   onRecvEvent,
   diagTrace,
+  pendingFlashSet,
   type SendEventPayload,
   type RecvEventPayload,
 } from "./lib/api/invoke";
@@ -368,6 +369,20 @@ function KeyringPauseBridge(): null {
   return null;
 }
 
+/* PendingFlashBridge（UR-04 T1 用户点名）：pair.request 在案投影到壳内 AtomicBool；
+   失焦判定在 Rust（WindowEvent::Focused），桥只供 pending 源——KeyringPauseBridge
+   同判例。弹窗本体=AwaitingConsentDialog，系统通知=NotificationBridge，此桥专职闪烁。 */
+function PendingFlashBridge(): null {
+  const incomingRequest = useSessionStore((s) => s.incomingRequest);
+  useEffect(() => {
+    if (!isTauri()) return;
+    void pendingFlashSet(incomingRequest !== null).catch(() => {
+      /* 壳内命令恒成功（纯置位）；catch 仅防未注册态 reject 冒泡 */
+    });
+  }, [incomingRequest]);
+  return null;
+}
+
 /* ---- U-R-03 T3（C-4/FR-5.1/FR-5.5）：系统通知桥 ----
    NotificationBridge：pair.request（store.incomingRequest 位）→「{设备名} 请求发送 {n} 个
    文件」；recv-event session-done →「接收完成：{files_verified} 个文件」。权限首启申请
@@ -472,10 +487,11 @@ export default function App() {
   return (
     <div>
       {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥 + 系统通知桥 +
-          WS 常驻桥（顶层常驻，无渲染输出） */}
+          托盘闪烁桥 + WS 常驻桥（顶层常驻，无渲染输出） */}
       <SendBridge />
       <RecvBridge />
       <KeyringPauseBridge />
+      <PendingFlashBridge />
       <NotificationBridge />
       {/* U-R-03 漏挂（2026-09-29 真人验收实证）：弹窗本体承接口头注在（:446「此桥只发通知」）但组件从未入树——incomingRequest 就位而窗不现。diag 日志 [dialog] 无反应行即此因 */}
       <AwaitingConsentDialog />
