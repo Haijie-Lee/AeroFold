@@ -21,6 +21,9 @@ tauri = { version = "2", features = ["tray-icon"] }
 # default-features 保持默认（无 aws-lc 面，T0 tree 闸核验）
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
+# U-P-03 T1（plan §4）：开机自启插件（Rust 面 ManagerExt 消费；app 自有命令免 ACL，
+# npm JS 包与 capability 均不必加——plan §1.3 实证）
+tauri-plugin-autostart = "2"
 # C-9 钉版（plan §4）：serde_json/base64/futures 钉精确小版本，其余语义化钉版；
 # rustls 终态行（U-P-00 C-1/KI-018b）：ring+aws_lc_rs 双 provider 同基座——产品装配走
 # aws_lc_rs + X25519MLKEM768 置顶（src/tls_pq.rs），ring 保留给 QUIC 面（transport-quic

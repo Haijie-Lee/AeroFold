@@ -4,7 +4,7 @@
 //! =false=中继兜底可用）零身份/数据损失，且禁因读配置失败阻断发送链（SendBridge
 //! 每次触发都读）；identity 静默重建会换 device_id（对端视角换机、白名单失联），
 //! 那边必须显式报错——两侧语义不可互串。
-//! 落盘：`{strict_direct, recv_dir, key_ttl_minutes}`；tmp+rename 原子写（防半写态）。
+//! 落盘：`{strict_direct, recv_dir, key_ttl_minutes, autostart}`；tmp+rename 原子写（防半写态）。
 //! 写路径（U-R-03 T4/F5）恒走 load-modify-save（[`update_with`] 单源）：先读现文件再
 //! 覆写传入字段——全量覆写会抹掉未传入字段（实害形态：翻 strict_direct 开关把 recv_dir
 //! 写回 None）。
@@ -42,6 +42,11 @@ pub struct Settings {
     /// 恰 [1,60]（set_key_ttl 命令侧钳制，本字段只存档）。
     #[serde(default)]
     pub key_ttl_minutes: Option<u32>,
+    /// 开机自启（U-P-03 T1）：None=未开启（Default）；**UI 态镜像，真源=OS 自启
+    /// 注册项**（tauri-plugin-autostart）——本字段只供设置屏回读，翻转唯一通道=
+    /// toggle_autostart 命令（OS 注册项成功后才落镜像；注册失败整令上抛不落档）。
+    #[serde(default)]
+    pub autostart: Option<bool>,
 }
 
 /// serde_json 错误折进 io 域（写路径唯一错误面；全 bool 字段实际不可达，防御面）。
@@ -133,6 +138,7 @@ mod tests {
                 strict_direct: true,
                 recv_dir: Some("C:\\recv".to_string()),
                 key_ttl_minutes: Some(15),
+                autostart: None,
             },
         )
         .unwrap();
@@ -155,6 +161,7 @@ mod tests {
                 strict_direct: false,
                 recv_dir: None,
                 key_ttl_minutes: None,
+                autostart: None,
             },
         )
         .unwrap();
@@ -177,6 +184,7 @@ mod tests {
             s.key_ttl_minutes, None,
             "缺 key_ttl_minutes → None=10min 默认档"
         );
+        assert_eq!(s.autostart, None, "缺 autostart → None=未开启镜像");
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -191,6 +199,7 @@ mod tests {
                 strict_direct: false,
                 recv_dir: Some("D:\\aerofold-in".to_string()),
                 key_ttl_minutes: Some(30),
+                autostart: None,
             },
         )
         .unwrap();
@@ -209,6 +218,75 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
+    /// ①d autostart round-trip（U-P-03 T1/F9）：Some(true)/Some(false) 写读一致；
+    /// 落盘键名 = autostart（serde 默认 snake_case 逐字）；None 覆写可回读。
+    #[test]
+    fn autostart_round_trip() {
+        let dir = temp_dir("autostart");
+        save_to(
+            &dir,
+            &Settings {
+                strict_direct: false,
+                recv_dir: None,
+                key_ttl_minutes: None,
+                autostart: Some(true),
+            },
+        )
+        .unwrap();
+        let raw = fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(
+            raw.contains("\"autostart\": true"),
+            "落盘键名必须逐字 autostart：{raw}"
+        );
+        assert_eq!(load_from(&dir).autostart, Some(true), "true 可回读");
+        save_to(
+            &dir,
+            &Settings {
+                strict_direct: false,
+                recv_dir: None,
+                key_ttl_minutes: None,
+                autostart: Some(false),
+            },
+        )
+        .unwrap();
+        assert_eq!(load_from(&dir).autostart, Some(false), "false 覆写可回读");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ①e update_with 透传 autostart 且不抹旧字段（U-P-03 T1/F9，复用 ①c 形态）：
+    /// 全字段在档只翻 autostart——strict_direct/recv_dir/key_ttl_minutes 原样存活
+    /// （load-modify-save 单源回归锁：全量覆写即在此翻车）。
+    #[test]
+    fn update_with_toggles_autostart_keeps_older_fields() {
+        let dir = temp_dir("lms-autostart");
+        save_to(
+            &dir,
+            &Settings {
+                strict_direct: true,
+                recv_dir: Some("E:\\aerofold-in".to_string()),
+                key_ttl_minutes: Some(45),
+                autostart: None,
+            },
+        )
+        .unwrap();
+        let out = update_with(&dir, |s| s.autostart = Some(true)).unwrap();
+        assert_eq!(out.autostart, Some(true), "闭包触碰字段已改");
+        assert!(out.strict_direct, "strict_direct 保字段");
+        assert_eq!(
+            out.recv_dir.as_deref(),
+            Some("E:\\aerofold-in"),
+            "recv_dir 保字段"
+        );
+        assert_eq!(out.key_ttl_minutes, Some(45), "ttl 保字段");
+        // 落盘面同样透传+保字段（回读核，防只对内存值断言）
+        let reloaded = load_from(&dir);
+        assert_eq!(reloaded.autostart, Some(true));
+        assert!(reloaded.strict_direct);
+        assert_eq!(reloaded.recv_dir.as_deref(), Some("E:\\aerofold-in"));
+        assert_eq!(reloaded.key_ttl_minutes, Some(45));
+        fs::remove_dir_all(&dir).ok();
+    }
+
     /// ② 原子写收口：save 后 settings.json 在档且无 .tmp 残留（tmp 只存在于
     /// 崩溃窗口，正常路径必须 rename 走净——半写态永不落在正式文件名上）。
     #[test]
@@ -220,6 +298,7 @@ mod tests {
                 strict_direct: true,
                 recv_dir: None,
                 key_ttl_minutes: None,
+                autostart: None,
             },
         )
         .unwrap();

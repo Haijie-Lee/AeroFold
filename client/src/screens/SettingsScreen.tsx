@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
-import { getSettings, isTauri, setSettings } from "../lib/api/invoke";
+import { getSettings, isTauri, setSettings, toggleAutostart } from "../lib/api/invoke";
 
 /* 设置屏：hifi.html 发送端 #sub-settings 满配展示态 1: 1 重建
-   开关态：U-C-04 T1（C-1）起 strictDirect 在 Tauri 形态接 settings.json 持久化；
-   其余开关与浏览器形态保留纯组件态演示交互（D-24 裁定）：Enter/Space 可翻转。 */
+   开关态：U-C-04 T1（C-1）起 strictDirect、U-P-03 T1 起 autostart 在 Tauri 形态接
+   壳内持久化（settings.json）；其余开关与浏览器形态保留纯组件态演示交互（D-24
+   裁定）：Enter/Space 可翻转。 */
 export function SettingsScreen() {
   /* 开关布尔态：初值 false 对齐原硬编码类名，初渲染字节级不变（C-1 初值仅 Tauri 异步覆写） */
   const [switches, setSwitches] = useState({
@@ -14,13 +15,20 @@ export function SettingsScreen() {
     udpRotation: true, // UDP 端口轮换
     ctrlRedundancy: true, // 控制帧冗余双发
     failback: true, // 回切（Failback）
+    autostart: false, // 开机自启（U-P-03 T1）
   });
   // C-1 初值归一：Tauri 形态 strictDirect 以壳内持久化值覆写（重进设置屏即回读）；
-  // 浏览器形态不进（invoke 桥不存在，D-24 纯组件态零改动）。
+  // autostart 同面回读（U-P-03 T1：settings.autostart 为 boolean|null 镜像，null
+  // 不能直赋 boolean → ?? false 归一）；浏览器形态不进（invoke 桥不存在，D-24
+  // 纯组件态零改动）。
   useEffect(() => {
     if (!isTauri()) return;
     void getSettings().then((s) =>
-      setSwitches((prev) => ({ ...prev, strictDirect: s.strict_direct })),
+      setSwitches((prev) => ({
+        ...prev,
+        strictDirect: s.strict_direct,
+        autostart: s.autostart ?? false,
+      })),
     );
   }, []);
   // Enter/Space 翻转由各 span 内联 onKeyDown 调用；Space preventDefault 防页面滚动（D-24 细则①）
@@ -31,6 +39,13 @@ export function SettingsScreen() {
     if (key === "strictDirect" && isTauri()) {
       void setSettings(!switches.strictDirect).catch(() => {
         // 静默面：持久化失败不阻断本地翻转（重进屏会以壳内值归一）；T5 统一错误呈现
+      });
+    }
+    if (key === "autostart" && isTauri()) {
+      // U-P-03 T1：翻转即 OS 自启注册项+settings 镜像同令持久化；写失败不回滚 UI
+      // （真源=OS 注册项，重进屏以壳内值归一——同 strictDirect 判例）
+      void toggleAutostart(!switches.autostart).catch(() => {
+        // 静默面：同上——持久化失败不阻断本地翻转；T5 统一错误呈现
       });
     }
   };
@@ -267,6 +282,28 @@ export function SettingsScreen() {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             toggleSwitch("failback");
+                          }
+                        }}
+                      >
+                        <i></i>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>开机自启</td>
+                    <td style={{ fontSize: "var(--fs-13)" }}>
+                      系统登录后自动启动 AeroFold 常驻接收
+                    </td>
+                    <td>
+                      <span
+                        className={switches.autostart ? "af-switch af-switch-on" : "af-switch"}
+                        role="switch"
+                        aria-checked={switches.autostart ? "true" : "false"}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSwitch("autostart");
                           }
                         }}
                       >

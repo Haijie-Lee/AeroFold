@@ -21,6 +21,8 @@ pub mod tls_pq;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // U-P-03 T1（plan §4）：MacosLauncher 引入面（LaunchAgent=macOS 自启项通道）
+    use tauri_plugin_autostart::MacosLauncher;
     // U-P-00 C-1（plan §4）：装配点必须最早且唯一——reqwest/tungstenite 均吃进程默认
     // provider，任何网络调用前不装齐 = ClientHello 形态退回无 PQ 组（KI-018b 切点复活）
     tls_pq::install_pq_provider();
@@ -28,6 +30,13 @@ pub fn run() {
         // U-R-03 T0（C-1）：通知/对话框两插件接线（JS 面经 capabilities/default.json 五权限授权）
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        // U-P-03 T1（plan §4）：开机自启插件（消费面=commands::toggle_autostart 经
+        // ManagerExt；第二参 Option<Vec<&str>>=额外启动参数，None 即无——彩排 F4：
+        // 2.6.0 起签名收 Option，vec![] 必 E0308）
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         // U-R-03 T0（C-1）：托盘常驻（FR-5.2 前置：关窗=隐藏驻留，托盘菜单显/隐/退出）。
         // setup 内建托盘（TrayIconBuilder feature="tray-icon"）；图标复用现有默认窗口
         // 图标（tauri.conf.json bundle.icon 的 icon.ico 编译期内嵌，R-2 不引新资源）。
@@ -89,6 +98,8 @@ pub fn run() {
         // + U-R-02 T1 两命令（C-2/C-4：接收应答起跑/取消）+ T2 一命令（C-3/C-4：探针计数）
         // + U-R-03 T1 三命令（C-2：手动轮换/复制明文/暂停桥）+ T3 一命令（C-4/F9：打开接收目录）
         // + U-R-03 T4 三命令（C-5/F5：生效接收目录/落档目录/落档 TTL 档）
+        // + U-P-03 T1 一命令（开机自启翻转：OS 注册项+settings 镜像同步——漏注册
+        // 零编译告警=全闸假绿，彩排 F2）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -112,7 +123,8 @@ pub fn run() {
             commands::key_rotate_now,
             commands::key_copy_current,
             commands::keyring_set_paused,
-            commands::open_recv_dir
+            commands::open_recv_dir,
+            commands::toggle_autostart
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

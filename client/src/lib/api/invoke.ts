@@ -179,12 +179,15 @@ export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<Unl
 
 /** Settings（C-1 逐字：Rust serde snake_case 镜像，禁本地改名）。U-R-03 T4 增两
     Option 字段（Rust Option → TS null；#[serde(default)] 存档缺字段亦读出 null）。
-    写面裁定（F5）：set_settings 只管 strict_direct，Rust 侧 load-modify-save 保档；
-    recv_dir/key_ttl_minutes 走独立命令（getRecvDir/setRecvDir/setKeyTtl）。 */
+    U-P-03 T1 增 autostart（同 Option 镜像；真源=OS 自启注册项，本字段=设置屏回读
+    镜像）。写面裁定（F5）：set_settings 只管 strict_direct，Rust 侧 load-modify-save
+    保档；recv_dir/key_ttl_minutes 走独立命令（getRecvDir/setRecvDir/setKeyTtl）；
+    autostart 走 toggleAutostart（OS 注册项+镜像同一命令内同步）。 */
 export interface Settings {
   strict_direct: boolean;
   recv_dir: string | null;
   key_ttl_minutes: number | null;
+  autostart: boolean | null;
 }
 
 /** 读设置（恒成功：壳内缺失/损坏静默回退 Default，容错语义见 Rust settings.rs）。 */
@@ -215,6 +218,13 @@ export function setRecvDir(path: string): Promise<Settings> {
     60–3600s 换算；Rust 侧防御钳制，UI 下拉只出合法档）。 */
 export function setKeyTtl(minutes: number): Promise<Settings> {
   return invoke<Settings>("set_key_ttl", { minutes });
+}
+
+/** 开机自启翻转（U-P-03 T1）：OS 自启注册项 enable/disable + settings.autostart
+    镜像同令同步（真源=OS 注册项，先注册后落镜像）；失败 reject（CmdError 面），
+    调用方不回滚 UI（同 setSettings 判例）。 */
+export function toggleAutostart(enabled: boolean): Promise<void> {
+  return invoke<void>("toggle_autostart", { enabled });
 }
 
 /* ---- U-C-04 T2（C-4）：WS connect.candidates 帧 → Rust 候选缓冲转发 ---- */
