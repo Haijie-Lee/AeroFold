@@ -14,6 +14,8 @@ import {
   type PairReceiverIdent,
 } from "../lib/api/invoke";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+// 静态导入同 ReceiverSettingsScreen 判例（open 仅调用时过 invoke 桥，浏览器形态安全）
+import { open } from "@tauri-apps/plugin-dialog";
 
 /* 发送屏：hifi.html #sub-send 骨架保真 + U-UI-03 真数据接线
    （拖拽负路径/在线门控/发起配对；链路体检按钮保持置灰 = 挂起②） */
@@ -253,6 +255,40 @@ export function SendScreen() {
     e.target.value = "";
   };
 
+  /* 壳内「点击选择」改走 dialog 原生对话框（2026-09-28 hotfix 四段）：HTML input 拾取
+     的 File 载荷无 abs_path，App.tsx SendBridge 触发闸要求清单全量含 abs_path——壳内
+     走旧线引擎永不起跑（对端 attach 等窗 120s 超时根因）。选中路径数组与拖拽汇入点
+     同形态逐字（rel_path=路径尾段、size=0 占位）；浏览器形态保留 HTML input 线（demo
+     线零回归）。 */
+  const openPicker = () => {
+    if (!isTauri()) {
+      fileInputRef.current?.click();
+      return;
+    }
+    void open({ multiple: true })
+      .then((picked) => {
+        if (picked === null) return; // 用户取消：静默返回，清单与提示面零变更
+        if (picked.length > MAX_FILES) {
+          setRejectMsg(MSG_TOO_MANY); // 整批拒绝：一项都不入清单（与拖拽/HTML5 闸同语义）
+          return;
+        }
+        addFiles(
+          picked.map((p) => ({
+            // 文件名派生自路径尾段（载荷无独立 name 面；分隔符双兼容 Win/Unix 形）
+            rel_path: p.split(/[\\/]/).pop() ?? p,
+            size: 0, // 占位：真实字节由 Rust build_manifest 实测（store.ts 注记）
+            abs_path: p,
+          })),
+        );
+        setRejectMsg(null);
+      })
+      .catch((err) => {
+        // 对话框 invoke 失败不静默吞（ ReceiverSettingsScreen code 短行同口径），
+        // 走 reject-reason 既有提示面
+        setRejectMsg(`选择失败：${errText(err)}`);
+      });
+  };
+
   const onSend = () => {
     if (!receiverOnline || sending || files.length === 0 || !keyInput.trim()) return;
     setSending(true);
@@ -332,9 +368,9 @@ export function SendScreen() {
                 }}
                 onDragLeave={() => setDragOver(false)}
                 onDrop={onDrop}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={openPicker}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click();
+                  if (e.key === "Enter" || e.key === " ") openPicker();
                 }}
               >
                 <div className="af-dz-icon"></div>
