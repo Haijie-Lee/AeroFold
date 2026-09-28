@@ -1,0 +1,78 @@
+# U-P-01 T2 client-smoke job（plan C-4 v2 + 2026-09-28 编排者裁定「方案 B+」）
+#
+# 【fmt/clippy 闸分面裁定】C-4 v2 段一原口径含 workspace 级 fmt --check + clippy
+# -D warnings。T2 前置本机存证双红（fmt ~150 处 diff=既往面 rustfmt style_edition
+# 漂移族；clippy 7 lint 含 punch.rs:238 既有债），红面全在 crates/ 禁碰区——
+# 依 U-C-02 §9-3 先例（2026-09-26 编排者裁定：全仓 fmt 漂移=既往面，闸收窄为新代码
+# 面，整仓重排归 toolchain 对齐批），2026-09-28 编排者裁定方案 B+：
+#   段一（crates workspace）降为 `cargo test --workspace` 单闸（禁常红 job，gate T5
+#   需 CI 实绿）；段二（client/src-tauri）保留 fmt/clippy/test 三闸（该面历单元全绿
+#   无债）。存量债全景与清债触发=docs/TODO.md 2026-09-28 行（与 2026-09-26 rustfmt
+#   漂移行+punch.rs 债行合并处置；完成前段一禁恢复 fmt/clippy 闸）。
+name: client-smoke
+
+on:
+  push:
+    branches: [main]
+    paths: [client/**, crates/**, acceptance/**, .github/workflows/client-smoke.yml]
+  pull_request:
+    paths: [client/**, crates/**, acceptance/**, .github/workflows/client-smoke.yml]
+  workflow_dispatch:
+
+jobs:
+  client-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # AC-03/08/09/11 probe 的 go 面需要工具链（integration 无 PG 环境按设计 SKIP→BLOCKED-ENV）
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            client/src-tauri/target
+          key: client-smoke-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: client-smoke-${{ runner.os }}-
+      # U-R-04 教训：generate_context!（src/lib.rs:117）编译期要求 dist 在位（gitignore 排除），
+      # 必须先产 dist 再进任何 cargo 步骤
+      - name: build dist（generate_context! 编译期要求）
+        run: cd client && npm ci && npm run build
+      # 段一 workspace：单闸=方案 B+（fmt/clippy 收窄依据与恢复条件见文件头注+docs/TODO.md 2026-09-28 行）
+      - name: workspace test
+        run: cargo test --workspace
+      # 段二 src-tauri 三闸（方案 B+：该面无债，fmt/clippy/test 保满）。
+      # fmt 必须钉 -p aerofold-ui：cargo fmt 的 --all 有错面陷阱——其 workspace 发现有别于
+      # cargo metadata（空 [workspace] 脱离对 metadata 生效、对 fmt 子命令不生效），会向上爬到
+      # 根 workspace 格式化 crates/（本机实证 158 处 crates 既往面 diff 误入）；-p 显式选包即准。
+      - name: src-tauri fmt/clippy/test
+        run: |
+          cd client/src-tauri
+          cargo fmt --check -p aerofold-ui
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+      # e2e loop（--out 必填，勘误 8；memory pair 不涉网，R-3）
+      - name: e2e loop
+        run: |
+          cd client/src-tauri
+          cargo run --example e2e loop --out /tmp/e2e-out | tee /tmp/e2e-report.json
+      # 判据=终报 JSON result=="ok"（e2e.rs:1512 stdout 单行；exit code 亦按 result 分档，双保险）
+      - name: e2e loop 终报判据
+        run: grep -q '"result":"ok"' /tmp/e2e-report.json
+      # 段三 AC：run_all 恒 exit 0 设计兼容 CI，PASS 行数下限=T0 校准表 product-class 10（grep 机检）
+      - name: AC 断言（PASS 行数下限=10）
+        run: |
+          python3 acceptance/run_all.py --out /tmp/ac-run.txt
+          PASS=$(grep -c '| PASS |' /tmp/ac-run.txt)
+          echo "AC PASS rows=$PASS (floor=10)"
+          [ "$PASS" -ge 10 ]
