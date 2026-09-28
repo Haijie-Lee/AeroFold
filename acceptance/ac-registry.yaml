@@ -109,7 +109,7 @@
   title: "链路可见性"
   source: "§8.3 条目 16（C5 新增）"
   refs: "FR-8"
-  env_class: network
+  env_class: product
   skeleton: campaign/acceptance/ac-16-link-visibility.py
   status: blocked-impl
 - id: AC-17
@@ -137,7 +137,7 @@
   title: "打洞超时预算"
   source: "§8.3 条目 20（C5 新增）"
   refs: "NFR-2.7"
-  env_class: network
+  env_class: product
   skeleton: campaign/acceptance/ac-20-holepunch-budget.py
   status: pass
 - id: AC-21
@@ -249,6 +249,6 @@
   title: "降级不改变授权语义"
   source: "§8.3 条目 36（v0.5 新增）"
   refs: "FR-10.8"
-  env_class: network
+  env_class: product
   skeleton: campaign/acceptance/ac-36-auth-semantics.py
   status: pass

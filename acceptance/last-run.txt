@@ -1,4 +1,4 @@
-# C6 验收基座首跑汇总  2026-09-28T12:21:28
+# C6 验收基座首跑汇总  2026-09-28T12:56:45
 | AC | 退出态 | 摘要 |
 |---|---|---|
 | AC-01 | BLOCKED-ENV | BLOCKED-ENV: 双端异运营商真实网络（KI-018b 入口防护拦截，锚 docs/known-issues.md:28；runbook+examples/e2e.rs 资产已核在位） |
@@ -16,7 +16,7 @@
 | AC-13 | BLOCKED-ENV | BLOCKED-ENV: 不少于 30 组真实网络组合（家庭宽带 × 运营商 × 有无 IPv6 × NAT 类型） |
 | AC-14 | BLOCKED-ENV | BLOCKED-ENV: 同 AC-13 测试矩阵 |
 | AC-15 | BLOCKED-ENV | BLOCKED-ENV: 可控 IPv6 可达/不可达双环境 |
-| AC-16 | BLOCKED-IMPL | BLOCKED-IMPL: 链路体检面（FR-9.1-9.14 + Layer B 探针发起侧） 未实现（Layer B 发起侧+FR-9.1-9.14 挂起，锚 docs/TODO.md:28-29 |
+| AC-16 | BLOCKED-IMPL | BLOCKED-IMPL: 链路体检面（FR-9.1-9.14 + Layer B 探针发起侧） 未实现（发起侧+FR-9.1-9.14 挂起，锚 TODO.md「Layer B 探针发起侧」行首） |
 | AC-17 | BLOCKED-ENV | BLOCKED-ENV: 限速构造环境（直连 3 Mbps、中继 50 Mbps） |
 | AC-18 | BLOCKED-ENV | BLOCKED-ENV: 传输中强制断开直连的构造环境 |
 | AC-19 | BLOCKED-ENV | BLOCKED-ENV: 中继不可用网络环境 |
@@ -24,7 +24,7 @@
 | AC-21 | BLOCKED-ENV | BLOCKED-ENV: 双端对称型 NAT 环境 |
 | AC-22 | BLOCKED-ENV | BLOCKED-ENV: 屏蔽 UDP 的企业/校园网 |
 | AC-23 | BLOCKED-ENV | BLOCKED-ENV: 可切换链路类型的环境 |
-| AC-24 | PASS | PASS: 200 ms 预算内快速判定不可用（elapsed=0.000s） |
+| AC-24 | PASS | PASS: 200 ms 预算内快速判定不可用（elapsed=0.001s） |
 | AC-25 | PASS | PASS: 双栈监听 v4/v6 均可连接（only_v6=False 显式设置生效） |
 | AC-26 | PASS | PASS: 候选列表无幽灵段（fe80/2001::/32/2002::/16/fd00 均被剔除） |
 | AC-27 | BLOCKED-ENV | BLOCKED-ENV: 仅 IPv6 出口（NAT64）网络 |

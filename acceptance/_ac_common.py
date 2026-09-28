@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # acceptance/.. = 仓库根
 IS_WIN = os.name == "nt"
@@ -39,9 +40,15 @@ def child_env():
 
 
 def run(args, cwd=None, timeout=TIMEOUT_S):
-    return subprocess.run(args, cwd=cwd or REPO, env=child_env(), timeout=timeout,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, encoding="utf-8", errors="replace")
+    try:
+        return subprocess.run(args, cwd=cwd or REPO, env=child_env(), timeout=timeout,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        # run_all 只读子进程 stdout（capture_output）——不接住则 traceback 走 stderr，
+        # 摘要行只剩 "(no output)"；单行 FAIL 进 stdout 才能落 last-run 摘要（2026-09-28 审查 P3）
+        print("FAIL: TIMEOUT>%ds" % timeout)
+        sys.exit(1)
 
 
 def cargo(args, manifest_path=None, timeout=TIMEOUT_S):

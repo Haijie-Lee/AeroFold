@@ -62,8 +62,10 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
       # e2e loop（--out 必填，勘误 8；memory pair 不涉网，R-3）
+      # pipefail 必设：否则管道退出码=tee 的（恒 0），cargo 红被吞、下行 exit-code「双保险」失效
       - name: e2e loop
         run: |
+          set -o pipefail
           cd client/src-tauri
           cargo run --example e2e loop --out /tmp/e2e-out | tee /tmp/e2e-report.json
       # 判据=终报 JSON result=="ok"（e2e.rs:1512 stdout 单行；exit code 亦按 result 分档，双保险）
