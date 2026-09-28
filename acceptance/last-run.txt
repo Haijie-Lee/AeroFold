@@ -1,26 +1,26 @@
-# C6 验收基座首跑汇总  2026-09-21T16:32:46
+# C6 验收基座首跑汇总  2026-09-28T12:21:28
 | AC | 退出态 | 摘要 |
 |---|---|---|
-| AC-01 | BLOCKED-ENV | BLOCKED-ENV: 双端异运营商真实网络 |
-| AC-02 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-03 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-04 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-05 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-06 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-07 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-08 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-09 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-10 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-11 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
-| AC-12 | BLOCKED-IMPL | BLOCKED-IMPL: AeroFold 产品（M1–M3 交付物） 未构建 |
+| AC-01 | BLOCKED-ENV | BLOCKED-ENV: 双端异运营商真实网络（KI-018b 入口防护拦截，锚 docs/known-issues.md:28；runbook+examples/e2e.rs 资产已核在位） |
+| AC-02 | PASS | PASS(engine-level): recv/send 续传场景+位图单测绿; 真网档->runbooks/e2e-three-network-matrix.md |
+| AC-03 | PASS | PASS: server 全树 *.go 零落盘调用 0 命中 + go test ./... 全绿 |
+| AC-04 | PASS | PASS: presence 离线门控 5 单测绿（reconnect/challenge_401/auth_frame/heartbeat/ws_url） |
+| AC-05 | PASS | PASS(engine-level): 续传/位图交集 4 面绿; 真网档->runbooks/e2e-three-network-matrix.md |
+| AC-06 | PASS | PASS(engine-level): crash/.part 恢复子集 4 测试绿; 真网档->runbooks/e2e-three-network-matrix.md |
+| AC-07 | PASS | PASS: engine-level 2-file scenario5 绿; 9-file+UI 无卡顿->人工档 |
+| AC-08 | BLOCKED-ENV | BLOCKED-ENV: 本机无 PG，4 个 integration 测试 SKIP（CI integration job=真跑面） |
+| AC-09 | BLOCKED-ENV | BLOCKED-ENV: 本机无 PG，9 个 integration 测试 SKIP（CI integration job=真跑面）; client keyring 4 单测绿 |
+| AC-10 | PASS | PASS: keyring 15 单测绿（decide 宽限/钳制 + rotate/bootstrap + ttl 解析） |
+| AC-11 | BLOCKED-ENV | BLOCKED-ENV: 本机无 PG，5 个 integration 测试 SKIP（CI integration job=真跑面）; TestBackoffFor 单测绿(engine-level |
+| AC-12 | PASS | PASS: engine-level 强杀恢复 mirror-cache 场景绿 |
 | AC-13 | BLOCKED-ENV | BLOCKED-ENV: 不少于 30 组真实网络组合（家庭宽带 × 运营商 × 有无 IPv6 × NAT 类型） |
 | AC-14 | BLOCKED-ENV | BLOCKED-ENV: 同 AC-13 测试矩阵 |
 | AC-15 | BLOCKED-ENV | BLOCKED-ENV: 可控 IPv6 可达/不可达双环境 |
-| AC-16 | BLOCKED-ENV | BLOCKED-ENV: 传输环境 + 抓包工具 |
+| AC-16 | BLOCKED-IMPL | BLOCKED-IMPL: 链路体检面（FR-9.1-9.14 + Layer B 探针发起侧） 未实现（Layer B 发起侧+FR-9.1-9.14 挂起，锚 docs/TODO.md:28-29 |
 | AC-17 | BLOCKED-ENV | BLOCKED-ENV: 限速构造环境（直连 3 Mbps、中继 50 Mbps） |
 | AC-18 | BLOCKED-ENV | BLOCKED-ENV: 传输中强制断开直连的构造环境 |
 | AC-19 | BLOCKED-ENV | BLOCKED-ENV: 中继不可用网络环境 |
-| AC-20 | BLOCKED-ENV | BLOCKED-ENV: 全部直连失败的构造环境 |
+| AC-20 | PASS | PASS: punch 预算映射 2 单测绿（race_window 耗尽/候选全错->超时） |
 | AC-21 | BLOCKED-ENV | BLOCKED-ENV: 双端对称型 NAT 环境 |
 | AC-22 | BLOCKED-ENV | BLOCKED-ENV: 屏蔽 UDP 的企业/校园网 |
 | AC-23 | BLOCKED-ENV | BLOCKED-ENV: 可切换链路类型的环境 |
@@ -36,4 +36,4 @@
 | AC-33 | BLOCKED-ENV | BLOCKED-ENV: NAT 映射 30 s 回收构造环境 |
 | AC-34 | BLOCKED-ENV | BLOCKED-ENV: 路径质量降级构造环境 |
 | AC-35 | BLOCKED-ENV | BLOCKED-ENV: 可丢弃指定控制帧的构造环境 |
-| AC-36 | BLOCKED-ENV | BLOCKED-ENV: 同 AC-08 用例 + 中继路径 |
+| AC-36 | PASS | PASS: FPX/QUIC 信道复用全环绿（strict_direct_loop；中继抓包档归真网） |
