@@ -45,7 +45,7 @@ type historyListResponse struct {
 // listHistoryHandler GET /api/v1/history：keyset 分页（cursor/limit 查询参数），
 // limit 解析与 400 面对齐 allowlist（非整数 → 400 VALIDATION_FAILED）；钳制在
 // history.List 单一出处（allowlist 口径：handler 不重复钳制）；游标损坏
-//（ErrMalformedCursor，errors.Is 可判）→ 400 VALIDATION_FAILED "malformed cursor"。
+// （ErrMalformedCursor，errors.Is 可判）→ 400 VALIDATION_FAILED "malformed cursor"。
 func listHistoryHandler(deps historyDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		deviceID, ok := authedDeviceID(w, r)

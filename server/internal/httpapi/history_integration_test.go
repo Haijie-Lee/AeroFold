@@ -2,7 +2,7 @@
 
 // 历史会话端点集成测试（UR-01，契约 §3.8）：需真实 PG（本地无 PG，CI integration
 // job 真跑；DATABASE_URL 未设时 skip）。数据准备 = 直接 SQL 插 sessions 测试行
-//（diag/tus integration 同形态）；覆盖：sender/receiver 双视角可见性与 role/peer
+// （diag/tus integration 同形态）；覆盖：sender/receiver 双视角可见性与 role/peer
 // 派生、非当事方行隔离、keyset 翻页不重不漏、limit 钳制 200、畸形 cursor 400、
 // 未鉴权 401。复用 me_integration_test.go 的 registerAndGetToken/authedJSON。
 package httpapi_test
@@ -248,7 +248,7 @@ func TestHistoryLimitClampAt200(t *testing.T) {
 }
 
 // TestHistoryUnauthenticated 场景⑥：无 Bearer 访问 → 401 DEVICE_AUTH_FAILED
-//（路由装配 auth.Middleware 兜底，keys 判例同法）。
+// （路由装配 auth.Middleware 兜底，keys 判例同法）。
 func TestHistoryUnauthenticated(t *testing.T) {
 	ts, _ := newIntegrationServer(t)
 	resp, err := ts.Client().Get(ts.URL + "/api/v1/history")
