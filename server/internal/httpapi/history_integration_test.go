@@ -83,7 +83,8 @@ func expectHistoryRow(t *testing.T, row map[string]any, sessionID, role, peer, s
 }
 
 // TestHistoryPartyViewsRolesAndPagination 场景①②③⑤ + limit 非整数 400 面：
-// 双设备四会话（A↔B 三行覆盖 A 的 sender/receiver 双角色 + B→C 一行作隔离探针）。
+// 三设备四会话（A↔B 三行覆盖双方 sender/receiver 双角色 + B→C 一行作 A 隔离/
+// B C 当事方探针）。
 func TestHistoryPartyViewsRolesAndPagination(t *testing.T) {
 	ts, pool := newIntegrationServer(t)
 	keyA, keyB, keyC := newDeviceKey(t), newDeviceKey(t), newDeviceKey(t)
@@ -96,7 +97,7 @@ func TestHistoryPartyViewsRolesAndPagination(t *testing.T) {
 
 	// 时间序（created_at 互异，断言 DESC 序）：s1(pending, A→B) < s2(accepted,
 	// B→A——A 作 receiver) < s3(completed+relay+双时间戳, A→B) < s4(pending,
-	// B→C——A 非当事方，可见性隔离探针)
+	// B→C——A 非当事方不可见；B/C 仍是当事方，双视角探针)
 	acc := nowAdd(-2 * time.Hour)
 	ended := nowAdd(-30 * time.Minute)
 	s1 := histSessionID("s1")
@@ -127,16 +128,18 @@ func TestHistoryPartyViewsRolesAndPagination(t *testing.T) {
 	expectHistoryRow(t, items[1].(map[string]any), s2, "receiver", devB, "accepted", nil, true, false)
 	expectHistoryRow(t, items[2].(map[string]any), s1, "sender", devB, "pending", nil, false, false)
 
-	// ② receiver 视角：B 同样恰 3 行，role 按行翻转（s2 为 sender，s1/s3 为 receiver）
+	// ② 当事方全量视角：B 恰见 4 行——s4 是 B→C，B 为 sender，party 谓词双向
+	// 命中（B 也是 s4 当事方）；role/peer 逐行派生，序 created_at DESC（s4 最新）
 	code, body = authedJSON(t, ts, http.MethodGet, "/api/v1/history", tokB, "")
 	expectCode(t, code, http.StatusOK, body)
 	items, _ = body["items"].([]any)
-	if len(items) != 3 {
-		t.Fatalf("B items = %d, want exactly 3", len(items))
+	if len(items) != 4 {
+		t.Fatalf("B items = %d, want exactly 4 (B is party to s4 as sender)", len(items))
 	}
-	expectHistoryRow(t, items[0].(map[string]any), s3, "receiver", devA, "completed", "relay", true, true)
-	expectHistoryRow(t, items[1].(map[string]any), s2, "sender", devA, "accepted", nil, true, false)
-	expectHistoryRow(t, items[2].(map[string]any), s1, "receiver", devA, "pending", nil, false, false)
+	expectHistoryRow(t, items[0].(map[string]any), s4, "sender", devC, "pending", nil, false, false)
+	expectHistoryRow(t, items[1].(map[string]any), s3, "receiver", devA, "completed", "relay", true, true)
+	expectHistoryRow(t, items[2].(map[string]any), s2, "sender", devA, "accepted", nil, true, false)
+	expectHistoryRow(t, items[3].(map[string]any), s1, "receiver", devA, "pending", nil, false, false)
 
 	// ② 补充：C 只见自己参与的一行（peer 派生指向 B）
 	code, body = authedJSON(t, ts, http.MethodGet, "/api/v1/history", tokC, "")
