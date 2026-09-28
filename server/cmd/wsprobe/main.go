@@ -62,19 +62,26 @@ func main() {
 	measuredMbps := flag.Float64("measured-mbps", -1, "随 -post-path 上报的实测 Mbps（<0 = 不上报）")
 	selectedReason := flag.String("selected-reason", "", "随 -post-path 上报的择路原因（空串 = 不上报）")
 	postResume := flag.String("post-resume", "", "resume-state 载荷 JSON（file_id/contiguous_offset/bitmap_ranges/verified_ok）")
-	// —— U-M2-03 T5 场景化编排（rendezvous.go）——
-	scenario := flag.String("scenario", "", "空 = 既有单设备旁听模式；rendezvous = 双设备自含会合编排（stdout 六行 NAME=value）")
+	// —— U-M2-03 T5 场景化编排（rendezvous.go）；U-P-02 T1 增 diag（diag.go）——
+	scenario := flag.String("scenario", "", "空 = 既有单设备旁听模式；rendezvous = 双设备自含会合编排（stdout 六行 NAME=value）；diag = diag 体检闭环仪器（stdout 五行 NAME=value）")
 	timeoutSecs := flag.Int("timeout", 30, "rendezvous 编排整体超时（秒）")
 	flag.Parse()
 
 	if *scenario != "" {
-		if *scenario != scenarioRendezvous {
-			fatal("未知 -scenario %q（支持: rendezvous）", *scenario)
+		if *scenario != scenarioRendezvous && *scenario != scenarioDiag {
+			fatal("未知 -scenario %q（支持: rendezvous, diag）", *scenario)
 		}
 		if *url != "" || *seedB64 != "" || *device != "" {
-			prog("-scenario rendezvous 忽略单设备模式 flags（-url/-seed/-device 等）")
+			prog("-scenario %s 忽略单设备模式 flags（-url/-seed/-device 等）", *scenario)
 		}
-		runRendezvous(*api, dialOptionsFor(*insecureTLS), time.Duration(*timeoutSecs)*time.Second)
+		if *scenario == scenarioRendezvous {
+			runRendezvous(*api, dialOptionsFor(*insecureTLS), time.Duration(*timeoutSecs)*time.Second)
+			return
+		}
+		// diag：exit 语义 = runDiag 返回 error → 1（五行输出已在函数内打满）
+		if err := runDiag(*api); err != nil {
+			os.Exit(1)
+		}
 		return
 	}
 
