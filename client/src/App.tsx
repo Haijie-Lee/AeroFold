@@ -37,6 +37,7 @@ import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { CloudScreen } from "./screens/CloudScreen";
 import StatusDot from "./components/ui/StatusDot";
 import Onboarding from "./components/ui/Onboarding";
+import AwaitingConsentDialog from "./components/session/AwaitingConsentDialog";
 import PresenceIndicator from "./components/ui/PresenceIndicator";
 
 /* 三端壳（frontend-handoff §1 / hifi #end-* 结构）：
@@ -513,6 +514,8 @@ export default function App() {
       <RecvBridge />
       <KeyringPauseBridge />
       <NotificationBridge />
+      {/* U-R-03 漏挂（2026-09-29 真人验收实证）：弹窗本体承接口头注在（:446「此桥只发通知」）但组件从未入树——incomingRequest 就位而窗不现。diag 日志 [dialog] 无反应行即此因 */}
+      <AwaitingConsentDialog />
       <WsBridge />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
