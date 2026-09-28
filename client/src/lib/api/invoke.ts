@@ -576,3 +576,10 @@ export function toCmdError(e: unknown): { code: string; message: string } {
   }
   return { code: "UNKNOWN", message: String(e) };
 }
+
+/* ---- UR-03 T1（D2）：本机 device_id 只读快照 ---- */
+
+/** 本机 device_id 只读快照（未注册 = null；不触发注册副作用）。 */
+export function deviceIdGet(): Promise<string | null> {
+  return invoke<string | null>("device_id_get");
+}

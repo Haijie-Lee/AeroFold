@@ -1,8 +1,7 @@
 import { create } from "zustand";
 
-/* 三端角色模型（frontend-handoff §1）：同一套 UI 按角色裁剪导航。
-   cloud 端无侧栏壳（hifi #end-cloud 无 shell），view 固定 cloud-dashboard。 */
-export type EndId = "sender" | "receiver" | "cloud";
+/* 双端角色模型（frontend-handoff §1 / UR-03 D8 收敛两值）：同一套 UI 按角色裁剪导航。 */
+export type EndId = "sender" | "receiver";
 
 export type ViewId =
   | "send"
@@ -11,16 +10,12 @@ export type ViewId =
   | "send-history"
   | "send-settings"
   | "standby"
-  | "inbox"
-  | "browser"
   | "recv-history"
-  | "recv-settings"
-  | "cloud-dashboard";
+  | "recv-settings";
 
 const END_DEFAULT_VIEW: Record<EndId, ViewId> = {
   sender: "send",
   receiver: "standby",
-  cloud: "cloud-dashboard",
 };
 
 interface AppState {
