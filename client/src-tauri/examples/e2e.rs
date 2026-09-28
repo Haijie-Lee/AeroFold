@@ -1407,7 +1407,12 @@ async fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .try_init()
         .ok();
-    match reqwest::Client::new()
+    // 探针须带连接超时：无超时 client 在入口静默吞包（KI-018b 型过滤）形态下挂死
+    // main，10s 与内核各握手窗同量级（rest.rs http_client 15s 总超时同判例）
+    match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("rest probe client build")
         .get(format!("{}/", aerofold_ui_lib::commands::server_base()))
         .send()
         .await

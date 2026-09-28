@@ -82,6 +82,10 @@ async fn live_smoke_public_entry() {
         eprintln!("skipped: set AEROFOLD_LIVE=1");
         return;
     }
+    // rustls 双 feature（ring+aws_lc_rs）下 ClientConfig::builder() 隐式默认歧义
+    // panic——live 测试进程不经 lib run() 装配，须自装 PQ provider（幂等：tls_pq.rs
+    // Err 分支兜底，多测试同进程并发装配安全）
+    aerofold_ui_lib::tls_pq::install_pq_provider();
 
     // 身份目录：AEROFOLD_IDENTITY_DIR 注入优先（人工复跑可指定）；否则临时唯一子目录
     let (dir, owns_dir) = match std::env::var("AEROFOLD_IDENTITY_DIR") {
@@ -270,6 +274,10 @@ async fn relay_handshake_loopback() {
         eprintln!("skipped: set AEROFOLD_LIVE=1");
         return;
     }
+    // rustls 双 feature（ring+aws_lc_rs）下 ClientConfig::builder() 隐式默认歧义
+    // panic——live 测试进程不经 lib run() 装配，须自装 PQ provider（幂等：tls_pq.rs
+    // Err 分支兜底，多测试同进程并发装配安全）
+    aerofold_ui_lib::tls_pq::install_pq_provider();
     eprintln!("[live-loop] server={SERVER}");
     let client = http_client().unwrap();
     let rest = RestClient::new(client.clone(), SERVER);
@@ -540,6 +548,10 @@ async fn strict_direct_live() {
         eprintln!("skipped: set AEROFOLD_LIVE=1");
         return;
     }
+    // rustls 双 feature（ring+aws_lc_rs）下 ClientConfig::builder() 隐式默认歧义
+    // panic——live 测试进程不经 lib run() 装配，须自装 PQ provider（幂等：tls_pq.rs
+    // Err 分支兜底，多测试同进程并发装配安全）
+    aerofold_ui_lib::tls_pq::install_pq_provider();
     eprintln!("[live-strict] server={SERVER}");
     let client = http_client().unwrap();
     let rest = RestClient::new(client.clone(), SERVER);
