@@ -1922,7 +1922,7 @@ mod tests {
         assert_eq!(idem.len(), 36, "响应侧头值同为 uuid 形");
         let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
         assert_eq!(body["key"], "key-plain");
-        assert_eq!(body["ipv6_enabled"], true);
+        assert_eq!(body["ipv6_enabled"].as_bool(), Some(true));
         assert_eq!(body["files"][0]["rel_path"], "payload.bin");
         assert_eq!(body["files"][0]["size"], 7, "实测覆盖占位 0");
 
@@ -2819,7 +2819,7 @@ mod tests {
         );
         // 时间戳段恰 `[YYYY-MM-DDTHH:MM:SSZ]`：分隔符逐位钉死（20 字符 RFC3339 秒精度）
         let ts = &line[1..21];
-        assert_eq!(line[..22].ends_with(']'), true, "{line}");
+        assert!(line[..22].ends_with(']'), "{line}");
         for (i, expect) in [
             (4, '-'),
             (7, '-'),

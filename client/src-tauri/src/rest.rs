@@ -350,7 +350,7 @@ mod tests {
         let dir = identity_dir("retry", "tok-old");
         let rest = RestClient::with_identity(http_client_test(), &base, &dir);
         let out: serde_json::Value = rest.authed_get_json("/api/v1/receive/keys").await.unwrap();
-        assert_eq!(out["ok"], true);
+        assert_eq!(out["ok"].as_bool(), Some(true));
 
         let fresh = crate::identity::load_or_none(&dir).unwrap().unwrap();
         assert_eq!(fresh.token, "tok-new", "重签 token 已回写");
