@@ -19,7 +19,7 @@
 
 ## 2. 术语表
 
-> SRS = [docs/AeroFold-需求规格与技术架构方案.md](docs/AeroFold-需求规格与技术架构方案.md)（需求规格与技术架构 v0.9）
+> SRS = [docs/AeroFold-需求规格与技术架构方案.md](docs/AeroFold-需求规格与技术架构方案.md)（需求规格与技术架构 v1.4）
 
 | 术语 | 含义 | 权威文档 |
 |---|---|---|
@@ -46,7 +46,7 @@
 | Layer A / B / C | 体检三层：A 本机网络画像（<1 s）/ B 候选路径连通性（3–10 s）/ C 双向带宽实测（每向 10–35 s） | SRS FR-9.3–9.6 |
 | 快速档 / 深度档 | 体检档位：快速档 = A+B+单向 10 s 轻量探针（默认）；深度档 = +双向 30 s 全速探针 | SRS FR-9.13 |
 | 固定密钥 / 临时密钥 | 接收端两种授权：固定密钥（免确认，须叠加白名单）/ 临时密钥（需确认，接收端生成可轮换） | SRS §0.3、C1/C2 |
-| iroh | 选定的 P2P 引擎（v1.2.0）：公钥身份 + E2E 加密 + 直连打洞 | poc/iroh-poc/Cargo.toml、README.md |
+| iroh | 历史 P2P 引擎（M0 选型 v1.2.0），R15 方向 A 裁定后弃用——现传输面=自研 QUIC 打洞（transport-quic）+Go WS 中继（m2relay） | SRS §0.4 R15、docs/architecture/p2p-direct-path.md |
 | Tauri 2 | 桌面端壳（Rust + Tauri 2 已确认；BLAKE3 吞吐 2043 vs 1372 MB/s） | README.md（U-M0-04） |
 | BLAKE3 | 选定哈希算法，技术栈决策的吞吐基准 | poc/rust-poc/Cargo.toml、README.md |
 | C1–C23 | 已冻结的需求决策项（不再作为待定项） | SRS §0.4 |
@@ -64,4 +64,6 @@
 1. mesh 帧格式改动必须双端同发——见 docs/architecture/mesh-wire.md
 -->
 
-（待工程主补充）
+1. 新 TLS 消费点（tungstenite/reqwest 等）必须先 `install_pq_provider()`——公网入口键控 ClientHello PQ 形态，rustls 默认 ring 形态必被切——见 docs/architecture/tls-pq.md
+2. 产品发送链装配必须走 `product_send_config()`（ack_timeout=90s）——默认 10s 在中继限速交付下结构性触发整块重传——见 client/src-tauri/src/send_engine.rs
+3. 接收端 ACK 前置 = .part fsync + SQLite commit 双落——单边落即回 ACK 会破坏断点续传一致性——见 crates/aerofold-recv/src/partfile.rs

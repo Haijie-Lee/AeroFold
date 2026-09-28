@@ -61,4 +61,4 @@
 
 ## §9 勘误表
 
-- 空（侦查实证：run_all 开关面/CONTEXT 逐行/架构四页 grep/SRS 版本头/CI run 号五面核）。
+- 彩排 FIX-FIRST（plan-reviewer 2026-09-28，agent_1f238427，四条全回写）：F1 P1 final-verify 步 1 原 `cd client/src-tauri && cargo test --workspace` 只测壳 79、crates 188 零覆盖——改 cwd=仓库根（client/src-tauri 为空 [workspace] 独立壳实证）；F2 P1 步 2-6 补逐 cwd 标注；F3 P2 tls-pq 时序区间收窄（0.09-0.14s 仅 schannel，rustls-ring 0.16-0.33s，LibreSSL/WSL 定性）；F4 P3 六步节首注 env 包装约定。
