@@ -42,7 +42,7 @@
 | 2026-09-29 | 托盘闪烁提示需求（用户提出）：收到配对请求时若窗口失焦，托盘图标闪烁+点击跳转（NotificationBridge 系统通知已活，此为增强） | 【已闭环 2026-09-28 UR-04】TRAY_PENDING∧失焦→红点/默认 600ms 交替+左键回前台三连已落（编译级验证；运行时实测归 T4 双实例冒烟，编排者面） | closed |
 | 2026-09-29 | 局域网直连传输验证+开发顺延（用户裁定 2026-09-29）：条件已实证（Win 与 MacMini 同 192.168.5.x 网段，LAN 直连理论可达）；内容=strict/竞速模式全链验证（选路结果=lan+速率对比中继 4Mbps 基线）+直连面坑位清理；**触发=ui-real-core 全部规划功能完成之后**。同批裁定：跨 NAT 打洞类功能（已验证不可实现项）排除出当前规划 | ui-real-core R1-R4 完成后 | open |
 | 2026-09-28 | /history role 服务端过滤参数（UR-02 D4 客户端过滤的后续，P3 低优先） | 数据量变大（数百会话）或契约扩参批 | open |
-| 2026-09-29 | 服务器部署流程 runbook 化（0.2.0 回归实证：ECS /opt/aerofold 为文件拷贝式部署非 git，server merge 后不重部署则生产漂移——history 端点 404 一例）。修法=docs/runbooks/server-deploy.md（同步面清单+compose build/up+路由冒烟验证三步）+server merge 后的部署检查项 | 下次 server 单元收口时顺手 | open |
+| 2026-09-29 | 服务器部署流程 runbook 化（0.2.0 回归实证：ECS /opt/aerofold 为文件拷贝式部署非 git，server merge 后不重部署则生产漂移——history 端点 404 一例）。修法=docs/runbooks/server-deploy.md（同步面清单+compose build/up+路由冒烟验证三步）+server merge 后的部署检查项 | 已落地 2026-09-29（runbook 四步+陷阱档案；触发纪律=server/** merge 后即跑） | closed |
 | 2026-09-29 | 会话完成上报缺口（0.2.0 回归实证 sess_nBwPdde）：服务端状态机无通往 completed 的迁移路径、transferred_bytes 列全库无更新代码、无完成上报端点——传输虽成功，历史页账面恒停 accepted/0B。修法=POST /sessions/{id}/completion（或复用 relay-usage 面扩语义）+收发双端终态钩子+契约 §3/§3.8 补载 | 用户裁定立项后走标准单元（服务端+客户端双面） | open |
 | 2026-09-29 | 侧栏「设备：未注册」陈旧显示（同轮回归截图实证）：SideInfo 挂载时一次性 deviceIdGet，onboarding 注册完成后不刷新。修法=注册流回写 store 或 SideInfo 订阅 key-rotated/注册完成事件重读 | 下次客户端批顺手（P3，2 行级） | open |
 | 2026-09-28 | 待命页「暂停接收」卡真源（服务端 devices/me 有 receiving_paused 字段，客户端零封装——GET/PATCH /me 消费面） | 收文件体验批或 /me 扩参批 | open |
