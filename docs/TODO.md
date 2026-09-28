@@ -41,3 +41,4 @@
 | 2026-09-29 | github push 通道被 TLS 过滤器咬死（schannel/openssl 双后端均切；此前 7890 代理可通）——main 积压 2aceafb..HEAD 未推（含第十一~十二段热修+learnings） | 网络恢复/换代理节点后 `git push origin main`（本地领先远端无分叉风险） | open |
 | 2026-09-29 | 托盘闪烁提示需求（用户提出）：收到配对请求时若窗口失焦，托盘图标闪烁+点击跳转（NotificationBridge 系统通知已活，此为增强） | ui-real-core R4 收文件体验批 | open |
 | 2026-09-29 | 局域网直连传输验证+开发顺延（用户裁定 2026-09-29）：条件已实证（Win 与 MacMini 同 192.168.5.x 网段，LAN 直连理论可达）；内容=strict/竞速模式全链验证（选路结果=lan+速率对比中继 4Mbps 基线）+直连面坑位清理；**触发=ui-real-core 全部规划功能完成之后**。同批裁定：跨 NAT 打洞类功能（已验证不可实现项）排除出当前规划 | ui-real-core R1-R4 完成后 | open |
+| 2026-09-28 | /history role 服务端过滤参数（UR-02 D4 客户端过滤的后续，P3 低优先） | 数据量变大（数百会话）或契约扩参批 | open |
