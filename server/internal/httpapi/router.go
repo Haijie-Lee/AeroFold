@@ -22,6 +22,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/candidates"
 	"github.com/Haijie-Lee/AeroFold/server/internal/diag"
 	"github.com/Haijie-Lee/AeroFold/server/internal/files"
+	"github.com/Haijie-Lee/AeroFold/server/internal/history"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
@@ -56,6 +57,10 @@ type Config struct {
 	// Allowlist 发送方白名单服务（Task 6）。allowlist 组要求 Pool+Signer+Allowlist
 	// 三者非 nil 才挂载（与 receive 组同口径）。
 	Allowlist *allowlist.Service
+	// History 历史会话投影服务（UR-01，契约 §3.8）。history 组要求 Pool+Signer+
+	// History 三者非 nil 才挂载（allowlist 组同口径 nil 容忍；生产装配位 =
+	// cmd/server/main.go——缺席则端点静默不挂载，彩排 F1）。
+	History *history.Service
 	// Sessions 会话状态机服务（U-M1-03 T5）。/api/v1/pair 组挂载前置 = Pool+Signer+
 	// Keys+Allowlist+Sessions+Presence+Hub 七者齐备（§9 挂载表，缺一不挂，nil 容忍
 	// 沿用既有口径）。
@@ -220,6 +225,16 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			ar.Get("/", listAllowlistHandler(cfg.Allowlist))
 			ar.Post("/", addAllowlistHandler(cfg.Allowlist))
 			ar.Delete("/{sender_device_id}", removeAllowlistHandler(cfg.Allowlist))
+		})
+	}
+
+	// history 组（UR-01，契约 §3.8）：GET /api/v1/history 挂 auth.Middleware 之下，
+	// 当事方双向 sessions 投影+keyset 分页；nil 容忍与 allowlist 组同口径
+	//（Pool+Signer+History 齐备才挂）
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.History != nil {
+		r.Route("/api/v1/history", func(hr chi.Router) {
+			hr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			hr.Get("/", listHistoryHandler(historyDeps{History: cfg.History}))
 		})
 	}
 

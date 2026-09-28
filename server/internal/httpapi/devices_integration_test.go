@@ -23,6 +23,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/allowlist"
 	"github.com/Haijie-Lee/AeroFold/server/internal/audit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/auth"
+	"github.com/Haijie-Lee/AeroFold/server/internal/history"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
@@ -67,9 +68,12 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 	// Limiter/allowlist 装配（Task 6）：限流 429 与白名单端点均依赖二者才挂载/生效
 	limiter := &ratelimit.Limiter{DB: pool}
 	allowSvc := &allowlist.Service{DB: pool}
+	// History 注入（UR-01）：integration 自建 Router 不经 main.go——缺席则
+	// /api/v1/history 在测试栈静默不挂载（生产接线盲区的测试侧镜像，彩排 F1）
+	historySvc := &history.Service{DB: pool}
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: "it-v1", Pool: pool, Signer: signer, Limiter: limiter,
-		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor,
+		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor, History: historySvc,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
