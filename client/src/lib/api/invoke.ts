@@ -532,3 +532,47 @@ export function diagTrace(msg: string): void {
   if (!isTauri()) return;
   void invoke("diag_trace", { msg }).catch(() => {});
 }
+
+/* ---- UR-02：历史双屏 invoke 面 ---- */
+
+/** 契约 §3.8 逐字：HistoryItem 11 字段（Rust HistoryItem 镜像） */
+export interface HistoryItem {
+  session_id: string;
+  role: "sender" | "receiver";
+  peer_device_id: string;
+  key_type: string;
+  state: string;
+  path_type: string | null;
+  total_bytes: number;
+  transferred_bytes: number;
+  created_at: string;
+  accepted_at: string | null;
+  ended_at: string | null;
+}
+
+/** 契约 §3.8 信封（next_cursor 无更多页为 null） */
+export interface HistoryPage {
+  items: HistoryItem[];
+  next_cursor: string | null;
+}
+
+/** 历史分页查询（cursor 原始值透传，编码单点在 Rust core 内）。 */
+export function getHistory(
+  server: string,
+  cursor?: string | null,
+  limit?: number,
+): Promise<HistoryPage> {
+  return invoke<HistoryPage>("history_list", {
+    server,
+    cursor: cursor ?? null,
+    limit: limit ?? null,
+  });
+}
+
+/** invoke reject 形状归一（非 CmdError 形状——如漏注册的字符串——兜底 UNKNOWN）。 */
+export function toCmdError(e: unknown): { code: string; message: string } {
+  if (e && typeof e === "object" && "code" in e && "message" in e) {
+    return e as { code: string; message: string };
+  }
+  return { code: "UNKNOWN", message: String(e) };
+}

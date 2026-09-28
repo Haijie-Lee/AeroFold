@@ -38,6 +38,8 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring", "aws_lc_rs"] }
 futures = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# UR-02 T1（D3）：cursor 编码单点（core 内 form_urlencoded）；2.5.8 已在 lock 传递依赖，零新增编译物
+url = "2"
 ed25519-dalek = { version = "2.2", features = ["rand_core"] }
 rand = "0.8"
 base64 = "0.23.1"

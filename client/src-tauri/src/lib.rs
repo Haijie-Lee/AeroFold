@@ -148,7 +148,9 @@ pub fn run() {
             commands::open_recv_dir,
             commands::toggle_autostart,
             // 2026-09-28 hotfix 十一段：诊断文件日志（弹窗链观测，不改行为）
-            commands::diag_trace
+            commands::diag_trace,
+            // UR-02：历史双屏接真（GET /api/v1/history invoke 面——漏注册=静默 404）
+            commands::history_list
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

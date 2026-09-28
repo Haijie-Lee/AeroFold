@@ -1443,6 +1443,64 @@ pub fn diag_trace(app: tauri::AppHandle, msg: String) {
     }
 }
 
+/// 契约 §3.8 11 字段逐字镜像（serde 不改名；path_type/accepted_at/ended_at 可空）。
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct HistoryItem {
+    pub session_id: String,
+    pub role: String,
+    pub peer_device_id: String,
+    pub key_type: String,
+    pub state: String,
+    pub path_type: Option<String>,
+    pub total_bytes: i64,
+    pub transferred_bytes: i64,
+    pub created_at: String,
+    pub accepted_at: Option<String>,
+    pub ended_at: Option<String>,
+}
+
+/// 契约 §3.8 信封：next_cursor 无更多页为 null。
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct HistoryPage {
+    pub items: Vec<HistoryItem>,
+    pub next_cursor: Option<String>,
+}
+
+/// 核：GET /api/v1/history（统一层 401 重签内建）；cursor 编码单点在此（D3）。
+pub(crate) async fn history_list_core(
+    client: reqwest::Client,
+    dir: &std::path::Path,
+    server: &str,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<HistoryPage, CmdError> {
+    let rest = RestClient::with_identity(client, server, dir);
+    // q 限幅于块内先 drop 再 await：Serializer 非 Send，跨 await 持有会毒化
+    // tauri 命令 future 的 Send 约束（编译实证）
+    let path = {
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(c) = cursor {
+            q.append_pair("cursor", c);
+        }
+        q.append_pair("limit", &limit.unwrap_or(50).to_string());
+        format!("/api/v1/history?{}", q.finish())
+    };
+    rest.authed_get_json::<HistoryPage>(&path).await
+}
+
+/// 壳：Tauri 命令注册面（取件三行与 keys_list 判例逐字同形）。
+#[tauri::command]
+pub async fn history_list(
+    app: tauri::AppHandle,
+    server: String,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<HistoryPage, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    history_list_core(client, &dir, &server, cursor.as_deref(), limit).await
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
@@ -2655,6 +2713,50 @@ mod tests {
         );
         assert_eq!(log.lock().unwrap().len(), 4, "list/挑战/换票/list 恰四请求");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉕ history_list（UR-02 T1）：信封解析（11 字段/next_cursor 透传）+ cursor 编码
+    /// 单点断言（D3——时间逗号形 cursor 在 query 层百分号编码，杜绝 TS+Rust 双层编码）。
+    #[tokio::test]
+    async fn history_list_core_encodes_cursor_and_parses_envelope() {
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"items":[{"session_id":"sess_it_hist_s1_x","role":"sender","peer_device_id":"dev-b","key_type":"temp","state":"pending","path_type":null,"total_bytes":1000,"transferred_bytes":500,"created_at":"2026-09-28T10:00:00Z","accepted_at":null,"ended_at":null}],"next_cursor":"2026-09-28T10:00:00Z,sess_it_hist_s1_x"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("hist");
+        let mut id = identity::generate();
+        // device_id 恒置非空（allowlist 判例同形）：generate() 出空 device_id，
+        // save 后 authed 统一层会判 IDENTITY_CORRUPT
+        id.device_id = "dev_hist000000000000000".to_string();
+        id.token = "tok-h".to_string();
+        id.save(&dir).unwrap();
+        let out = history_list_core(
+            http_client_test(),
+            &dir,
+            &base,
+            Some("2026-09-28T10:00:00Z,sess_it_hist_s1_x"),
+            Some(50),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.items.len(), 1);
+        assert_eq!(out.items[0].session_id, "sess_it_hist_s1_x");
+        assert_eq!(out.items[0].path_type, None);
+        assert_eq!(
+            out.next_cursor.as_deref(),
+            Some("2026-09-28T10:00:00Z,sess_it_hist_s1_x")
+        );
+        let rec = log.lock().unwrap().clone();
+        assert!(
+            rec[0]
+                .path
+                .contains("cursor=2026-09-28T10%3A00%3A00Z%2Csess_it_hist_s1_x"),
+            "{}",
+            rec[0].path
+        );
+        assert!(rec[0].path.contains("limit=50"), "{}", rec[0].path);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// ㉔ allowlist_add（2026-09-28 hotfix 十段）：body 恰两键（fingerprint 键名 =
