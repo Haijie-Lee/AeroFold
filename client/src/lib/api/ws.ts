@@ -9,12 +9,14 @@
    照旧；原「耗尽即永久死亡」在长驻接收端呈假健康态——presence 在线由 Rust 侧独立
    连接维持，双机实证 2026-09-28）。
    U-C-03 T3（§9-2 裁定①）鉴权腿双态：Tauri = 真服务端扁平三键 {device_id,nonce,signature}
-   （server httpapi/ws.go wsAuthFrame 实形；nonce 取自 challenge 新鲜下发，签名走 invoke
-   sign_ws_nonce——Rust identity 私钥，前缀/编码 rest.rs 单源），鉴权成功=服务端静默，
+   （server httpapi/ws.go wsAuthFrame 实形；2026-09-28 十段起整帧由壳内命令 ws_auth_frame
+   现做——identity load/challenge/签名全 Rust 侧。原 TS apiFetch challenge 在壳内对公网
+   base 跨源确定性必挂（U-C-01 T9 判例）→ 鉴权帧材料永远拿不到 → WS 永不完成鉴权 →
+   pair.request/connect.session_offer 全收不到，弹窗链根因），鉴权成功=服务端静默，
    心跳即起；浏览器 = mock 专形 device.auth 信封（TS localStorage 身份 + crypto.subtle
    签名现状，demo 线零改动）。 */
-import { isTauri, getServerBase, registerDevice, signWsNonce, punchPeerCandidates } from "./invoke";
-import { ensureDevice, forgetDevice, apiFetch } from "./rest";
+import { isTauri, getServerBase, wsAuthFrame, punchPeerCandidates } from "./invoke";
+import { ensureDevice, forgetDevice } from "./rest";
 import {
   useSessionStore,
   type NarrativeStep,
@@ -93,28 +95,11 @@ async function wsEndpoint(): Promise<string> {
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/ws`;
 }
 
-/* Tauri 鉴权帧（§9-2 裁定①）：registerDevice 短路保身份在档（已注册零出站）→
-   challenge 取新鲜 nonce（服务端 nonce 单次消费，注册期 server_nonce 不可复用——
-   presence.rs 同判例）→ invoke sign_ws_nonce 签名 → 扁平三键（ws.go wsAuthFrame
-   实形：无 type/payload 信封；last_seq 缺省 0 不补发，前端无 seq 消费点）。 */
-async function tauriAuthFrame(): Promise<{
-  device_id: string;
-  nonce: string;
-  signature: string;
-}> {
-  const base = await getServerBase();
-  const dev = await registerDevice(base);
-  const res = await apiFetch("/api/v1/devices/auth/challenge", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ device_id: dev.device_id }),
-  });
-  if (!res.ok) throw new Error(`challenge failed: HTTP ${res.status}`);
-  const nonce = ((await res.json()) as { nonce?: string }).nonce ?? "";
-  if (!nonce) throw new Error("challenge returned empty nonce");
-  const signature = await signWsNonce(dev.device_id, nonce);
-  return { device_id: dev.device_id, nonce, signature };
-}
+/* Tauri 鉴权帧（2026-09-28 十段）：原 tauriAuthFrame（registerDevice 短路 → apiFetch
+   challenge → sign_ws_nonce）整体删除——challenge POST 走 apiFetch 在壳内对公网 base
+   跨源确定性必挂（U-C-01 T9 判例），鉴权材料永远拿不到=永不鉴权根因；onopen 直取
+   壳内 ws_auth_frame 整帧（见头注）。未注册 IDENTITY_MISSING 冒泡下方 catch →
+   ws.close → 重连链（未注册用户应走引导，不在此静默重注册）。 */
 
 export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> {
   // 幂等：StrictMode 双挂载 / 重连竞态下不重复建连
@@ -125,8 +110,9 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     return;
   }
   disposed = false;
-  // 身份预置双态：Tauri 走 Rust 身份（tauriAuthFrame 内 registerDevice 短路），浏览器
-  // 保留 ensureDevice 预建 TS 身份（现状语义——连接前身份必须已落 localStorage）
+  // 身份预置双态：Tauri 侧身份在 Rust identity（ws_auth_frame 的 IDENTITY_MISSING
+  // 错误面承担未注册语义，见头注），浏览器保留 ensureDevice 预建 TS 身份（现状语义
+  // ——连接前身份必须已落 localStorage）
   if (!isTauri()) await ensureDevice();
   // 基址双态（C-4①）：Tauri = get_server_base 绝对 wss；浏览器 = 同源相对（原现状）
   const ws = new WebSocket(await wsEndpoint());
@@ -149,8 +135,9 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     void (async () => {
       if (isTauri()) {
         // 真服务端（§9-2 裁定①）：扁平三键帧 + 成功=静默无确认帧——心跳即起
-        // （presence.rs 同语义；服务端 45s 判死窗自首帧起计，15s 间隔恒有 3x 余量）
-        ws.send(JSON.stringify(await tauriAuthFrame()));
+        // （presence.rs 同语义；服务端 45s 判死窗自首帧起计，15s 间隔恒有 3x 余量）。
+        // 帧源 = 壳内 ws_auth_frame 整帧（十段起，原 apiFetch challenge 跨源挂已清场）
+        ws.send(JSON.stringify(await wsAuthFrame()));
         armHeartbeat();
         return;
       }

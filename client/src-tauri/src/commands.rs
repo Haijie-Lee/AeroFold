@@ -557,6 +557,81 @@ pub async fn fetch_relay_offer(
     fetch_relay_offer_core(&client, &dir, &server, &session_id).await
 }
 
+// ---- 2026-09-28 hotfix（十段）：accept/reject 命令 ----
+// AwaitingConsentDialog 真路径（pair.request 开窗=纯壳内面；浏览器 demo 线恒不发
+// pair.request）原走 rest.ts acceptSession/rejectSession apiFetch——壳内跨源必挂
+//（U-C-01 T9 判例）。WS 鉴权帧修复后弹窗链复活，accept 腿必须同批迁壳内，否则
+// 「弹窗弹了、接受必挂」。
+
+/// reject 请求体（契约 §3.6 :130：reason 非空 ≤256——server rejectSessionRequest 同形；
+/// accept 无业务 body，POST 空 JSON 对象即面）。
+#[derive(Serialize)]
+struct SessionRejectRequest<'a> {
+    reason: &'a str,
+}
+
+/// session_accept 内核：POST /api/v1/sessions/{id}/accept → 200 {}（响应空对象即弃）。
+/// 409 SESSION_STATE_CONFLICT（非 pending / 重击）/404/403 KEY_INVALID 信封透传——
+/// 弹窗 Fix-1 闸（409=已 accepted 续走 offer 链）靠 code 判别；401 自愈统一层承担。
+pub(crate) async fn session_accept_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+) -> Result<(), CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_post_json::<serde_json::Value>(
+        &format!("/api/v1/sessions/{session_id}/accept"),
+        &serde_json::json!({}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// session_reject 内核：POST /api/v1/sessions/{id}/reject body {reason} → 200 {}。
+/// 400 VALIDATION_FAILED（reason 空/超 256）信封透传。
+pub(crate) async fn session_reject_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+    reason: &str,
+) -> Result<(), CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_post_json::<serde_json::Value>(
+        &format!("/api/v1/sessions/{session_id}/reject"),
+        &SessionRejectRequest { reason },
+    )
+    .await?;
+    Ok(())
+}
+
+/// session_accept 壳：AwaitingConsentDialog「接受」消费。server+session_id 入参同
+/// fetch_relay_offer 判例。
+#[tauri::command]
+pub async fn session_accept(
+    server: String,
+    session_id: String,
+    app: tauri::AppHandle,
+) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    session_accept_core(&client, &dir, &server, &session_id).await
+}
+
+/// session_reject 壳：AwaitingConsentDialog「拒绝」消费（reason 固定文案由 TS 面供给）。
+#[tauri::command]
+pub async fn session_reject(
+    server: String,
+    session_id: String,
+    reason: String,
+    app: tauri::AppHandle,
+) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    session_reject_core(&client, &dir, &server, &session_id, &reason).await
+}
+
 // ---- U-P-03 T1：开机自启翻转（OS 注册项真源 + settings 镜像同步） ----
 
 /// toggle_autostart 壳（U-P-03 T1/plan §4）：先翻 OS 自启注册项（tauri-plugin-autostart
@@ -609,6 +684,61 @@ pub fn sign_ws_nonce(
 ) -> Result<String, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     sign_ws_nonce_core(&dir, &device_id, &nonce)
+}
+
+// ---- 2026-09-28 hotfix（十段）：WS 鉴权帧整帧命令 ----
+// 原 ws.ts tauriAuthFrame 走 TS apiFetch POST challenge——壳内 webview 对公网 base 跨源
+// 且服务端零 CORS 头，确定性必挂（U-C-01 T9 判例）→ WS 鉴权帧材料永远拿不到 → TS WS
+// 永不完成鉴权 → pair.request/connect.session_offer 全收不到（弹窗不弹/引擎不起跑的
+// 根因）。challenge 本就免鉴权（rest.rs post_json None 形态），签名材料在壳内
+// identity——registerDevice 的注册职责与 WS 鉴权无关，整帧收编为单命令。
+
+/// WS 鉴权帧三键（server httpapi/ws.go wsAuthFrame 实形：无 type/payload 信封的扁平
+/// JSON；TS invoke.wsAuthFrame 逐字镜像）。G3：nonce/signature 只随本值走 Tauri 桥，
+/// 禁日志。
+#[derive(Serialize, Debug)]
+pub struct WsAuthFrame {
+    pub device_id: String,
+    pub nonce: String,
+    pub signature: String,
+}
+
+/// ws_auth_frame 内核：identity load（未注册 IDENTITY_MISSING——原 connectWS 的
+/// ensureDevice 语义由本错误面承担，未注册用户应走引导，错误冒泡 ws.ts onerror 链）→
+/// challenge 免鉴权取新鲜 nonce（服务端 nonce 单次消费，注册期 server_nonce 不可复用
+/// ——presence.rs 同判例）→ sign_nonce 前缀/编码 rest.rs 单源。server 显式入参（单测
+/// 注入面，壳用 server_base() 单源）。
+pub(crate) async fn ws_auth_frame_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+) -> Result<WsAuthFrame, CmdError> {
+    let id = identity_or_missing(dir)?;
+    let rest = RestClient::new(client.clone(), server);
+    let ch: ChallengeResponse = rest
+        .post_json(
+            "/api/v1/devices/auth/challenge",
+            &ChallengeRequest {
+                device_id: &id.device_id,
+            },
+            None,
+        )
+        .await
+        .map_err(to_cmd_error)?;
+    Ok(WsAuthFrame {
+        device_id: id.device_id,
+        signature: rest::sign_nonce(&id.secret_key, &ch.nonce),
+        nonce: ch.nonce,
+    })
+}
+
+/// ws_auth_frame 壳：ws.ts Tauri 分支鉴权帧唯一入口（原 registerDevice+apiFetch
+/// challenge+sign_ws_nonce 三步收编为此单命令）。
+#[tauri::command]
+pub async fn ws_auth_frame(app: tauri::AppHandle) -> Result<WsAuthFrame, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    ws_auth_frame_core(&client, &dir, &server_base()).await
 }
 
 /// send_start 薄壳（C-4 逐字段 + C-5 T4 增 strict/stun_servers；参数经 Tauri 桥
@@ -1003,6 +1133,162 @@ pub async fn keys_create_fixed(
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
     keys_create_fixed_core(&client, &dir, &server).await
+}
+
+// ---- 2026-09-28 hotfix（十段）：白名单卡命令三件 ----
+// ReceiveScreen AllowlistCardLive 原走 rest.ts 三封装 apiFetch——壳内 webview 对公网
+// base 跨源确定性必挂（U-C-01 T9 判例，GUI 白名单卡「TypeError: Failed to fetch」
+// 实证），整面迁壳内 authed 统一层（401 自愈同 keys_list 判例）。
+
+/// 白名单条目（server allowlist.go allowlistEntry 四 json tag 逐字；TS
+/// AllowlistEntryInfo 镜像。last_delivered_at 可空——无投递 null，禁伪造）。
+#[derive(Serialize, Debug, Clone)]
+pub struct AllowlistEntryInfo {
+    pub sender_device_id: String,
+    pub fingerprint: String,
+    pub created_at: String,
+    pub last_delivered_at: Option<String>,
+}
+
+/// 列表响应（server allowlistListResponse 两键逐字）。
+#[derive(Serialize, Debug)]
+pub struct AllowlistListResult {
+    pub entries: Vec<AllowlistEntryInfo>,
+    pub cursor: String,
+}
+
+/// 列表 wire 面（serde 默认忽略未知键；default 兜空列表/空游标）。
+#[derive(Deserialize)]
+struct AllowlistListWire {
+    #[serde(default)]
+    entries: Vec<AllowlistEntryWire>,
+    #[serde(default)]
+    cursor: String,
+}
+
+#[derive(Deserialize)]
+struct AllowlistEntryWire {
+    sender_device_id: String,
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    last_delivered_at: Option<String>,
+}
+
+/// POST body（server allowlistAddRequest 两键逐字——fingerprint 键名是
+/// public_key_fingerprint，与列表响应的 fingerprint 键名不同，禁混用）。
+#[derive(Serialize)]
+struct AllowlistAddRequest<'a> {
+    sender_device_id: &'a str,
+    public_key_fingerprint: &'a str,
+}
+
+/// allowlist_list 内核：GET /api/v1/allowlist（keyset 分页 cursor 透传，空 = 首页）。
+/// cursor 字母表（RFC3339Nano + 逗号 + device_id）均为 RFC3986 query 合法字符，原样
+/// 拼接免编码（rest.ts encodeURIComponent 为防御性等价面）；limit 缺省 50 服务端
+/// 单源，不本地覆写。
+pub(crate) async fn allowlist_list_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    cursor: &str,
+) -> Result<AllowlistListResult, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    let path = if cursor.is_empty() {
+        "/api/v1/allowlist".to_string()
+    } else {
+        format!("/api/v1/allowlist?cursor={cursor}")
+    };
+    let list: AllowlistListWire = rest.authed_get_json(&path).await?;
+    Ok(AllowlistListResult {
+        entries: list
+            .entries
+            .into_iter()
+            .map(|w| AllowlistEntryInfo {
+                sender_device_id: w.sender_device_id,
+                fingerprint: w.fingerprint,
+                created_at: w.created_at,
+                last_delivered_at: w.last_delivered_at,
+            })
+            .collect(),
+        cursor: list.cursor,
+    })
+}
+
+/// allowlist_add 内核：POST /api/v1/allowlist → 201 {}（响应空对象即弃）。400
+/// VALIDATION_FAILED（id 空/字符集坏/fingerprint 非 64 hex 小写）信封透传——前端表单
+/// 先行校验文案逐字对齐 allowlist.go 400 面，此处为防绕行第二道。
+pub(crate) async fn allowlist_add_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    sender_device_id: &str,
+    fingerprint: &str,
+) -> Result<(), CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_post_json::<serde_json::Value>(
+        "/api/v1/allowlist",
+        &AllowlistAddRequest {
+            sender_device_id,
+            public_key_fingerprint: fingerprint,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// allowlist_delete 内核：DELETE /api/v1/allowlist/{sender_device_id} → 200 {}（幂等，
+/// 无 404 面——server Remove 0 行亦成功）。路径段字符集由 server 400 兜底（本命令唯一
+/// 消费方 AllowlistCardLive 表单已先行校验 [A-Za-z0-9_-]）。
+pub(crate) async fn allowlist_delete_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    sender_device_id: &str,
+) -> Result<(), CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_delete_json::<serde_json::Value>(&format!("/api/v1/allowlist/{sender_device_id}"))
+        .await?;
+    Ok(())
+}
+
+/// allowlist_list 壳：AllowlistCardLive loadPage 消费。server 显式入参同 keys_list 判例。
+#[tauri::command]
+pub async fn allowlist_list(
+    server: String,
+    cursor: String,
+    app: tauri::AppHandle,
+) -> Result<AllowlistListResult, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    allowlist_list_core(&client, &dir, &server, &cursor).await
+}
+
+/// allowlist_add 壳：AllowlistCardLive「录入」submit 消费。
+#[tauri::command]
+pub async fn allowlist_add(
+    server: String,
+    sender_device_id: String,
+    fingerprint: String,
+    app: tauri::AppHandle,
+) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    allowlist_add_core(&client, &dir, &server, &sender_device_id, &fingerprint).await
+}
+
+/// allowlist_delete 壳：AllowlistCardLive 行内「确认移除」消费。
+#[tauri::command]
+pub async fn allowlist_delete(
+    server: String,
+    sender_device_id: String,
+    app: tauri::AppHandle,
+) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    allowlist_delete_core(&client, &dir, &server, &sender_device_id).await
 }
 
 // ---- U-R-03 T3（C-4/F9）：打开接收目录 ----
@@ -2119,6 +2405,312 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "KEY_SLOT_LIMIT_REACHED");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉒ ws_auth_frame（2026-09-28 hotfix 十段）：challenge 请求体形态 + 帧三键解析
+    /// 与签名可验（prefix+nonce 串 = server ws.go:186 验签同源、base64std 88 字符）；
+    /// 身份缺失 → IDENTITY_MISSING 零出站；challenge 404 信封透传。
+    #[tokio::test]
+    async fn ws_auth_frame_challenge_sign_and_identity_missing() {
+        let dir = temp_dir("wsauth-none");
+        let missing = ws_auth_frame_core(&http_client_test(), &dir, "http://127.0.0.1:1")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"nonce":"ws-frame-nonce","expires_at":"2026-01-01T00:00:00Z"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("wsauth");
+        let mut id = identity::generate();
+        id.device_id = "dev_wsauthframe00000000".to_string();
+        id.save(&dir).unwrap();
+        let frame = ws_auth_frame_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap();
+        assert_eq!(frame.device_id, "dev_wsauthframe00000000");
+        assert_eq!(frame.nonce, "ws-frame-nonce");
+        assert_eq!(frame.signature.len(), 88, "签名 base64std 88 字符");
+        let sig64: [u8; 64] = B64
+            .decode(frame.signature.as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&id.secret_key);
+        let msg = format!("{}ws-frame-nonce", crate::rest::CANONICAL_NONCE_PREFIX);
+        signing
+            .verifying_key()
+            .verify_strict(
+                msg.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&sig64),
+            )
+            .expect("WS 帧签名必须对 prefix+nonce 可验");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "身份缺失臂零出站，此处置恰一请求 challenge");
+        assert_eq!(rec[0].path, "/api/v1/devices/auth/challenge");
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(body["device_id"], "dev_wsauthframe00000000");
+        fs::remove_dir_all(&dir).ok();
+
+        // 错误臂：challenge 404 信封透传（CONVENTIONS 优先级 1）
+        let (base, _log) = test_http::spawn_server(vec![(
+            404,
+            r#"{"error":"SESSION_NOT_FOUND","message":"device not found"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("wsauth-404");
+        let mut id = identity::generate();
+        id.device_id = "dev_wsauth404000000000".to_string();
+        id.save(&dir).unwrap();
+        let err = ws_auth_frame_core(&http_client_test(), &dir, &base)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SESSION_NOT_FOUND");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉓ allowlist_list（2026-09-28 hotfix 十段）：四字段投影（last_delivered_at
+    /// null/Some 双形）+ cursor 追加分页路径 + Bearer 在档；身份缺失 → IDENTITY_MISSING
+    /// 零出站；死 token 401 由统一层自愈（四请求重签重试）。
+    #[tokio::test]
+    async fn allowlist_list_projection_and_identity_missing() {
+        let dir = temp_dir("allow-none");
+        let missing = allowlist_list_core(&http_client_test(), &dir, "http://127.0.0.1:1", "")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "IDENTITY_MISSING");
+
+        // 两响应按连接序消耗：首页（无 cursor）→ 追加页（带 cursor 路径断言）
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                200,
+                r#"{"entries":[
+                    {"sender_device_id":"dev_sender000000000001","fingerprint":"aa11","created_at":"2026-09-27T00:00:00Z","last_delivered_at":null},
+                    {"sender_device_id":"dev_sender000000000002","fingerprint":"bb22","created_at":"2026-09-27T01:00:00Z","last_delivered_at":"2026-09-27T09:30:00Z"}
+                ],"cursor":"2026-09-27T01:00:00Z,dev_sender000000000002"}"#
+                    .to_string(),
+            ),
+            (200, r#"{"entries":[],"cursor":""}"#.to_string()),
+        ])
+        .await;
+        let dir = temp_dir("allowlist");
+        let mut id = identity::generate();
+        id.device_id = "dev_allowlist0000000000".to_string();
+        id.token = "tok-allow".to_string();
+        id.save(&dir).unwrap();
+        let page = allowlist_list_core(&http_client_test(), &dir, &base, "")
+            .await
+            .unwrap();
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[0].sender_device_id, "dev_sender000000000001");
+        assert_eq!(page.entries[0].fingerprint, "aa11");
+        assert_eq!(page.entries[0].created_at, "2026-09-27T00:00:00Z");
+        assert_eq!(
+            page.entries[0].last_delivered_at, None,
+            "无投递 null 不伪造"
+        );
+        assert_eq!(
+            page.entries[1].last_delivered_at,
+            Some("2026-09-27T09:30:00Z".to_string())
+        );
+        assert_eq!(page.cursor, "2026-09-27T01:00:00Z,dev_sender000000000002");
+
+        // 追加页：cursor 透传进查询串（字母表 RFC3986 query 合法，原样拼接）
+        let page2 = allowlist_list_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "2026-09-27T01:00:00Z,dev_sender000000000002",
+        )
+        .await
+        .unwrap();
+        assert!(page2.entries.is_empty());
+        assert_eq!(page2.cursor, "");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 2, "身份缺失臂零出站，此处置恰两请求 list");
+        assert_eq!(rec[0].path, "/api/v1/allowlist");
+        assert_eq!(
+            rec[1].path,
+            "/api/v1/allowlist?cursor=2026-09-27T01:00:00Z,dev_sender000000000002"
+        );
+        assert!(rec[0].head.contains("Bearer tok-allow"));
+        fs::remove_dir_all(&dir).ok();
+
+        // 401 自愈臂：首击死 token → 统一层重签回写 → 重试取列表
+        let (base, log) = test_http::spawn_server(vec![
+            (
+                401,
+                r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n8"}"#.to_string()),
+            (200, r#"{"device_token":"tok-new8"}"#.to_string()),
+            (200, r#"{"entries":[],"cursor":""}"#.to_string()),
+        ])
+        .await;
+        let dir = temp_dir("allowlist-401");
+        let mut id = identity::generate();
+        id.device_id = "dev_allowlist40100000000".to_string();
+        id.token = "tok-dead".to_string();
+        id.save(&dir).unwrap();
+        let page = allowlist_list_core(&http_client_test(), &dir, &base, "")
+            .await
+            .unwrap();
+        assert!(page.entries.is_empty());
+        assert_eq!(
+            identity::load_or_none(&dir).unwrap().unwrap().token,
+            "tok-new8",
+            "列表腿死 token 已自愈回写"
+        );
+        assert_eq!(log.lock().unwrap().len(), 4, "list/挑战/换票/list 恰四请求");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉔ allowlist_add（2026-09-28 hotfix 十段）：body 恰两键（fingerprint 键名 =
+    /// public_key_fingerprint，allowlistAddRequest 实文）+ 201 空对象面；400 信封
+    /// 透传（VALIDATION_FAILED——表单先行校验的防绕行第二道吃同一错误面）。
+    #[tokio::test]
+    async fn allowlist_add_body_and_error_passthrough() {
+        let (base, log) = test_http::spawn_server(vec![(201, r#"{}"#.to_string())]).await;
+        let dir = temp_dir("allowadd");
+        let mut id = identity::generate();
+        id.device_id = "dev_allowadd0000000000".to_string();
+        id.token = "tok-add".to_string();
+        id.save(&dir).unwrap();
+        allowlist_add_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "dev_sender000000000009",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        )
+        .await
+        .unwrap();
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/allowlist");
+        assert!(rec[0].head.contains("Bearer tok-add"));
+        let body: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(body["sender_device_id"], "dev_sender000000000009");
+        assert_eq!(
+            body["public_key_fingerprint"],
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
+        fs::remove_dir_all(&dir).ok();
+
+        // 错误臂：400 VALIDATION_FAILED 信封透传
+        let (base, _log) = test_http::spawn_server(vec![(
+            400,
+            r#"{"error":"VALIDATION_FAILED","message":"public_key_fingerprint must be 64 lowercase hex characters"}"#
+                .to_string(),
+        )])
+        .await;
+        let dir = temp_dir("allowadd-400");
+        let mut id = identity::generate();
+        id.device_id = "dev_allowadd4000000000".to_string();
+        id.token = "tok-add".to_string();
+        id.save(&dir).unwrap();
+        let err = allowlist_add_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "dev_sender000000000009",
+            "bad",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "VALIDATION_FAILED");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉕ allowlist_delete（2026-09-28 hotfix 十段）：DELETE 路径段透传 + Bearer 在档 +
+    /// 200 幂等面（无 404——server Remove 0 行亦成功）。
+    #[tokio::test]
+    async fn allowlist_delete_path_and_idempotent_ok() {
+        let (base, log) = test_http::spawn_server(vec![(200, r#"{}"#.to_string())]).await;
+        let dir = temp_dir("allowdel");
+        let mut id = identity::generate();
+        id.device_id = "dev_allowdel0000000000".to_string();
+        id.token = "tok-del".to_string();
+        id.save(&dir).unwrap();
+        allowlist_delete_core(&http_client_test(), &dir, &base, "dev_sender000000000007")
+            .await
+            .unwrap();
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(
+            rec[0]
+                .head
+                .starts_with("DELETE /api/v1/allowlist/dev_sender000000000007"),
+            "请求行含方法与路径段: {}",
+            rec[0].head
+        );
+        assert!(rec[0].head.contains("Bearer tok-del"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉖ session_accept/reject（2026-09-28 hotfix 十段）：accept 无业务 body（空对象）/
+    /// reject body {reason}，路径与 Bearer 逐字；409 SESSION_STATE_CONFLICT 信封透传
+    ///（弹窗 Fix-1 闸据 code 判「已 accepted 续走 offer 链」）。
+    #[tokio::test]
+    async fn session_accept_reject_path_body_and_passthrough() {
+        let (base, log) =
+            test_http::spawn_server(vec![(200, r#"{}"#.to_string()), (200, r#"{}"#.to_string())])
+                .await;
+        let dir = temp_dir("sessar");
+        let mut id = identity::generate();
+        id.device_id = "dev_sessar00000000000".to_string();
+        id.token = "tok-acc".to_string();
+        id.save(&dir).unwrap();
+        session_accept_core(&http_client_test(), &dir, &base, "sess_acc0000000000000")
+            .await
+            .unwrap();
+        session_reject_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "sess_rej0000000000000",
+            "declined by receiver",
+        )
+        .await
+        .unwrap();
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 2);
+        assert!(rec[0]
+            .head
+            .starts_with("POST /api/v1/sessions/sess_acc0000000000000/accept"));
+        assert!(rec[0].head.contains("Bearer tok-acc"));
+        let acc: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(acc, serde_json::json!({}), "accept 无业务 body（空对象面）");
+        assert!(rec[1]
+            .head
+            .starts_with("POST /api/v1/sessions/sess_rej0000000000000/reject"));
+        let rej: serde_json::Value = serde_json::from_str(&rec[1].body).unwrap();
+        assert_eq!(rej["reason"], "declined by receiver");
+        fs::remove_dir_all(&dir).ok();
+
+        // 错误臂：409 SESSION_STATE_CONFLICT 信封透传（非 pending / 幂等重击面）
+        let (base, _log) = test_http::spawn_server(vec![(
+            409,
+            r#"{"error":"SESSION_STATE_CONFLICT","message":"session is not pending"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("sessar-409");
+        let mut id = identity::generate();
+        id.device_id = "dev_sessar40900000000".to_string();
+        id.token = "tok-acc".to_string();
+        id.save(&dir).unwrap();
+        let err = session_accept_core(&http_client_test(), &dir, &base, "sess_old000000000000")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SESSION_STATE_CONFLICT");
         fs::remove_dir_all(&dir).ok();
     }
 }

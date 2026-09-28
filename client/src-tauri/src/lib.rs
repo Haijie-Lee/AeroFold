@@ -104,6 +104,10 @@ pub fn run() {
         // apiFetch 壳内跨源死路，onSend 发起链整体迁 invoke）
         // + 2026-09-28 hotfix 五段一命令（GET relay-offer 兜底拉取——WS 双推间歇丢失
         // 时 onSend 主动轮询，SendBridge 闸的 relayOffer 供给补位）
+        // + 2026-09-28 hotfix 十段六命令（WS 鉴权帧整帧 ws_auth_frame——apiFetch
+        // challenge 壳内跨源挂致 TS WS 永不鉴权的弹窗链根因；白名单卡三件 + accept/
+        // reject 两件——AllowlistCardLive 与 AwaitingConsentDialog 真路径 apiFetch 残留
+        // 同批清场）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -112,6 +116,12 @@ pub fn run() {
             commands::pair_prepare,
             commands::pair,
             commands::fetch_relay_offer,
+            commands::session_accept,
+            commands::session_reject,
+            commands::ws_auth_frame,
+            commands::allowlist_list,
+            commands::allowlist_add,
+            commands::allowlist_delete,
             commands::send_start,
             commands::send_cancel,
             commands::send_status,

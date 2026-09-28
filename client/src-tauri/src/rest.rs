@@ -160,6 +160,13 @@ impl RestClient {
             .await
     }
 
+    /// authed DELETE JSON：同统一层 401 感知重试（allowlist 移除面，2026-09-28
+    /// hotfix 十段增补——移除幂等 200 {}，无 404 面）。
+    pub async fn authed_delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, CmdError> {
+        self.authed_send(|tok| self.http.delete(self.url(path)).bearer_auth(tok))
+            .await
+    }
+
     /// authed_* 共同内核（统一层唯一 401 刷新点，七段收编三包装点+keyring 链的手工
     /// 分支）：首击带 identity.json 现 token；401（信封码 DEVICE_AUTH_FAILED，无信封
     /// 亦由 fallback_code 同码收敛）= 死 token（与业务真伪无关）→ refresh_device_token

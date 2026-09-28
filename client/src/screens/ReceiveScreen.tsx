@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 import {
+  allowlistAdd,
+  allowlistDelete,
+  allowlistList,
   getServerBase,
   isTauri,
   keysCreateFixed,
@@ -9,12 +12,12 @@ import {
   keyCopyCurrent,
   keyRotateNow,
   onKeyRotated,
+  type AllowlistEntryInfo,
   type KeyCreateFixedResult,
   type KeyRotatedPayload,
   type KeySlotInfo,
 } from "../lib/api/invoke";
 import { useSessionStore } from "../state/store";
-import { addAllowlist, getAllowlist, removeAllowlist, type AllowlistEntry } from "../lib/api/rest";
 
 /* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建。
    U-R-03 起接收侧静态壳按 plan 逐卡实化（发送侧零动）：白名单卡（T2）isTauri 分支
@@ -452,13 +455,16 @@ function AllowlistCardStatic() {
   );
 }
 
-/* 白名单卡实化分支（U-R-03 T2，契约 §3.4）：数据源 = GET/POST/DELETE /api/v1/allowlist
-   （rest.ts 三封装，apiFetch 双形态鉴权自理）。列取实文四字段（sender_device_id/fingerprint
-   缩略 8 位/last_delivered_at/操作）——静态壳的设备名/平台/状态列在契约载荷无源，不伪造。
-   移除确认 = 行内两击（首击置 confirmId 换「确认移除」，再击执行）；录入表单前端校验
-   文案逐字对齐 allowlist.go 400 面（:139/:142/:145 三条 literal）。 */
+/* 白名单卡实化分支（U-R-03 T2，契约 §3.4）：数据源 = GET/POST/DELETE /api/v1/allowlist。
+   2026-09-28 hotfix 十段：原 rest.ts 三封装 apiFetch 在壳内对公网 base 跨源确定性必挂
+  （U-C-01 T9 判例，GUI「TypeError: Failed to fetch」实证）——整面切壳内 allowlist_*
+   invoke（401 自愈在 Rust authed 统一层，server 基址唯一源 getServerBase，SlotCardLive
+   同判例）。列取实文四字段（sender_device_id/fingerprint 缩略 8 位/last_delivered_at/
+   操作）——静态壳的设备名/平台/状态列在契约载荷无源，不伪造。移除确认 = 行内两击
+  （首击置 confirmId 换「确认移除」，再击执行）；录入表单前端校验文案逐字对齐
+   allowlist.go 400 面（:139/:142/:145 三条 literal）。 */
 function AllowlistCardLive() {
-  const [entries, setEntries] = useState<AllowlistEntry[] | null>(null);
+  const [entries, setEntries] = useState<AllowlistEntryInfo[] | null>(null);
   const [cursor, setCursor] = useState("");
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -475,14 +481,15 @@ function AllowlistCardLive() {
     // 吞——刷新与在途追加任意交错，经下方 Map 去重均收敛到无重复的 server 真相
     if (c !== "" && loading) return;
     setLoading(true);
-    void getAllowlist(c || undefined)
+    void getServerBase()
+      .then((server) => allowlistList(server, c))
       .then((r) => {
         // cursor 非空 = 加载更多追加；空 = 首页/变更后刷新整表。追加前按
         // sender_device_id Map 去重（第二道）：翻页与服务端写入竞态下同键重复行
         // 在渲染前滤除；Map 保插入序 → keep-first，旧页序不动
         setEntries((prev) => {
           if (!c) return r.entries;
-          const seen = new Map<string, AllowlistEntry>();
+          const seen = new Map<string, AllowlistEntryInfo>();
           for (const e of [...(prev ?? []), ...r.entries]) {
             if (!seen.has(e.sender_device_id)) seen.set(e.sender_device_id, e);
           }
@@ -491,7 +498,8 @@ function AllowlistCardLive() {
         setCursor(r.cursor);
         setLoadErr(null);
       })
-      .catch((e) => setLoadErr(String(e)))
+      // invoke reject（CmdError）须取 code+message：String(e) 落 "[object Object]"
+      .catch((e) => setLoadErr(cmdErrMsg(e)))
       .finally(() => setLoading(false));
   };
 
@@ -516,14 +524,15 @@ function AllowlistCardLive() {
     }
     setFormErr(null);
     setBusy(true);
-    void addAllowlist(sender, fingerprint)
+    void getServerBase()
+      .then((server) => allowlistAdd(server, sender, fingerprint))
       .then(() => {
         setSender("");
         setFingerprint("");
         setFormOpen(false);
         loadPage("");
       })
-      .catch((e) => setFormErr(String(e)))
+      .catch((e) => setFormErr(cmdErrMsg(e)))
       .finally(() => setBusy(false));
   };
 
@@ -534,9 +543,10 @@ function AllowlistCardLive() {
     }
     setConfirmId(null);
     setBusy(true);
-    void removeAllowlist(deviceId)
+    void getServerBase()
+      .then((server) => allowlistDelete(server, deviceId))
       .then(() => loadPage(""))
-      .catch((e) => setLoadErr(String(e)))
+      .catch((e) => setLoadErr(cmdErrMsg(e)))
       .finally(() => setBusy(false));
   };
 
@@ -1088,7 +1098,8 @@ function TempKeyCardLive() {
 }
 
 /* invoke reject（CmdError{code,message}）→ 展示串：String(e) 会落 "[object Object]"
-   （AllowlistCardLive 既有病灶此处不回改），新接真面统一取 code+message。 */
+   （新接真面统一取 code+message；2026-09-28 hotfix 十段起 AllowlistCardLive 同判例
+   接入——原 String(e) 病灶随切 invoke 一并清场）。 */
 function cmdErrMsg(e: unknown): string {
   if (typeof e === "object" && e !== null && "code" in e) {
     const c = e as { code: unknown; message?: unknown };

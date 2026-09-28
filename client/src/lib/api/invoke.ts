@@ -458,3 +458,65 @@ export function keysCreateFixed(server: string): Promise<KeyCreateFixedResult> {
 export function openRecvDir(): Promise<void> {
   return invoke<void>("open_recv_dir");
 }
+
+/* ---- 2026-09-28 hotfix（十段）：WS 鉴权帧 + 白名单卡 + accept/reject invoke 面 ----
+   同因清场（U-C-01 T9 判例）：ws.ts tauriAuthFrame / AllowlistCardLive /
+   AwaitingConsentDialog 真路径原走 rest.ts apiFetch——壳内 webview 对公网 base 跨源
+   + 服务端零 CORS 头确定性必挂；前者是「TS WS 永不鉴权 → pair.request/
+   connect.session_offer 全收不到」的弹窗链根因，后两者是弹窗复活后必踩的接受链。 */
+
+/** WS 鉴权帧三键（server httpapi/ws.go wsAuthFrame 扁平实形逐字；ws.ts Tauri 分支
+    消费——原 tauriAuthFrame 的 registerDevice+apiFetch challenge+sign_ws_nonce 三步
+    收编为此单命令，identity/challenge/签名全 Rust 侧）。未注册 reject
+    IDENTITY_MISSING——未注册用户应走引导，错误冒泡 ws.ts 既有 onerror 链。 */
+export function wsAuthFrame(): Promise<{
+  device_id: string;
+  nonce: string;
+  signature: string;
+}> {
+  return invoke("ws_auth_frame");
+}
+
+/** 白名单条目（server allowlist.go allowlistEntry 四 json tag 逐字镜像；
+    last_delivered_at 无投递 null——禁伪造）。 */
+export interface AllowlistEntryInfo {
+  sender_device_id: string;
+  fingerprint: string;
+  created_at: string;
+  last_delivered_at: string | null;
+}
+
+/** GET /api/v1/allowlist（keyset 分页，cursor 空串 = 首页；limit 缺省 50 服务端单源；
+    401 自愈在 Rust authed 统一层）。 */
+export function allowlistList(
+  server: string,
+  cursor: string,
+): Promise<{ entries: AllowlistEntryInfo[]; cursor: string }> {
+  return invoke("allowlist_list", { server, cursor });
+}
+
+/** POST /api/v1/allowlist（body {sender_device_id, public_key_fingerprint} → 201；
+    400 VALIDATION_FAILED 信封透传——表单先行校验的防绕行第二道）。 */
+export function allowlistAdd(
+  server: string,
+  senderDeviceId: string,
+  fingerprint: string,
+): Promise<void> {
+  return invoke<void>("allowlist_add", { server, senderDeviceId, fingerprint });
+}
+
+/** DELETE /api/v1/allowlist/{senderDeviceId}（幂等 200，无 404 面）。 */
+export function allowlistDelete(server: string, senderDeviceId: string): Promise<void> {
+  return invoke<void>("allowlist_delete", { server, senderDeviceId });
+}
+
+/** POST /api/v1/sessions/{id}/accept（无业务 body；409 SESSION_STATE_CONFLICT 透传
+    ——弹窗 Fix-1 闸据 code 判「已 accepted，重试续走 offer 链」）。 */
+export function sessionAccept(server: string, sessionId: string): Promise<void> {
+  return invoke<void>("session_accept", { server, sessionId });
+}
+
+/** POST /api/v1/sessions/{id}/reject（body {reason}，非空 ≤256 契约 §3.6）。 */
+export function sessionReject(server: string, sessionId: string, reason: string): Promise<void> {
+  return invoke<void>("session_reject", { server, sessionId, reason });
+}

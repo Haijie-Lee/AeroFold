@@ -1,14 +1,15 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useState } from "react";
 import { useSessionStore, type RelayOffer } from "../../state/store";
+import { postConsent, type ConsentDecision } from "../../lib/api/rest";
 import {
-  acceptSession,
-  getRelayOffer,
-  postConsent,
-  rejectSession,
-  type ConsentDecision,
-} from "../../lib/api/rest";
-import { answerStart, getSettings } from "../../lib/api/invoke";
+  answerStart,
+  fetchRelayOffer,
+  getServerBase,
+  getSettings,
+  sessionAccept,
+  sessionReject,
+} from "../../lib/api/invoke";
 
 /* 同意弹窗 — Radix 受控，双开窗路径：
    mock 路径 = state==awaiting_consent（fallback.verdict below_floor 推入）+ MOCK 闸，
@@ -17,8 +18,11 @@ import { answerStart, getSettings } from "../../lib/api/invoke";
    真路径（U-R-02 T3，C-4/F1 重钉）= store.incomingRequest 非空（真服务端 pair.request
    推入）即弹窗——不再等 offer：offer 只在 accept 成功后双推，弹窗若以 offer 为开窗
    源则 accept 只能发自弹窗 = 生产死链（plan §9-0 F1）。文案用 incomingRequest 载荷
-   （sender 三元组/IP/文件清单/总大小，SRS :2112）。accept 链：acceptSession →
-   等 guest offer（store.relayOffer 轮询 + deadline 尽 GET relay-offer 兜底）→
+   （sender 三元组/IP/文件清单/总大小，SRS :2112）。accept 链：sessionAccept（壳内
+   invoke——2026-09-28 hotfix 十段：原 rest.ts acceptSession/rejectSession/
+   getRelayOffer apiFetch 在壳内跨源确定性必挂（U-C-01 T9 判例），真路径=纯壳内面，
+   WS 鉴权帧修复后弹窗复活即必踩，同批清场）→ 等 guest offer（store.relayOffer 轮询
+   + deadline 尽 invoke fetch_relay_offer 兜底）→
    answerStart（recvRoot Rust 侧派生，前端零路径面）；offer 等待/answer 失败 →
    错误提示不清弹窗可重试。mock 线恒不发 pair.request，零回归。
    Radix onOpenChange(false)（Esc/遮罩）：mock 路径 = cancel；真路径 = 关即弃请求清
@@ -67,7 +71,8 @@ const btnRow: React.CSSProperties = {
 
 /* guest offer 到达等待（C-4/F1 重钉）：accept 后 server 双推 connect.session_offer
    （ws.ts 写 store.relayOffer），按 session_id+role 双匹配轮询消费；deadline 尽做
-   一次 GET relay-offer 兜底（server 确定性重取面——晚建连/推送丢达同形重铸），
+   一次 GET relay-offer 兜底（server 确定性重取面——晚建连/推送丢达同形重铸；
+   十段起走壳内 invoke fetch_relay_offer——本函数只在真路径可达=纯壳内面），
    仍败则 reject 归 offerError（弹窗保持可重试）。 */
 async function waitForGuestOffer(sessionId: string): Promise<RelayOffer> {
   const deadline = Date.now() + OFFER_WAIT_MS;
@@ -77,7 +82,7 @@ async function waitForGuestOffer(sessionId: string): Promise<RelayOffer> {
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, OFFER_POLL_MS));
   }
-  return getRelayOffer(sessionId);
+  return getServerBase().then((base) => fetchRelayOffer(base, sessionId));
 }
 
 export default function AwaitingConsentDialog() {
@@ -117,10 +122,12 @@ export default function AwaitingConsentDialog() {
     setPending(true);
     setOfferError(null);
     void (async () => {
+      // 基址一次现取（壳内单源 get_server_base）；reject/accept 两腿同击共用
+      const base = await getServerBase();
       if (!accept) {
         // reject 分支（C-4 不变）：拒绝 REST 落账后弃请求关弹窗
         try {
-          await rejectSession(req.session_id, REJECT_REASON);
+          await sessionReject(base, req.session_id, REJECT_REASON);
         } catch (err) {
           console.error("[aerofold-consent] session reject 失败：", err);
         }
@@ -131,7 +138,7 @@ export default function AwaitingConsentDialog() {
       try {
         // 已 accept 过（本组件前次链尝试）不重复 POST：重试直入 offer 等待（Fix-1 闸）
         if (!acceptedDone.has(req.session_id)) {
-          await acceptSession(req.session_id);
+          await sessionAccept(base, req.session_id);
           acceptedDone.add(req.session_id);
         }
         // offer 到达后起跑接收应答（strict 读壳内持久化开关；recvRoot Rust 派生零传参）
