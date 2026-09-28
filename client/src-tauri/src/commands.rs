@@ -1501,6 +1501,24 @@ pub async fn history_list(
     history_list_core(client, &dir, &server, cursor.as_deref(), limit).await
 }
 
+// ---- UR-03 T1（D2）：本机 device_id 只读快照 ----
+
+/// 本机 device_id 只读快照（identity.json 缺失/损坏 → None；禁触发注册副作用——
+/// 侧栏显示面专用，与 register_device 的注册语义严格分离）。
+pub(crate) fn device_id_get_core(dir: &std::path::Path) -> Option<String> {
+    crate::identity::load_or_none(dir)
+        .ok()
+        .flatten()
+        .map(|id| id.device_id)
+}
+
+/// 壳：Tauri 命令注册面。
+#[tauri::command]
+pub async fn device_id_get(app: tauri::AppHandle) -> Result<Option<String>, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    Ok(device_id_get_core(&dir))
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
@@ -2948,5 +2966,23 @@ mod tests {
         assert_eq!(content.lines().count(), 1);
         assert!(content.ends_with("] after-rotate\n"), "{content}");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉘ device_id_get_core（UR-03 T1/D2）：identity.json 缺失 → None（只读零副作用
+    /// ——禁触发注册）；在档 → device_id 原样返回。generate() 恒产空 device_id
+    ///（identity.rs String::new()），赋值行必须保留；save 的 load 校验不查 token/server
+    /// 空串，纯 core 单测不经壳（AppHandle 壳不入单测判例）。
+    #[test]
+    fn device_id_get_core_none_then_some() {
+        let dir = temp_dir("devid");
+        assert_eq!(device_id_get_core(&dir), None);
+        let mut id = identity::generate();
+        id.device_id = "dev_devid000000000000000".to_string();
+        id.save(&dir).unwrap();
+        assert_eq!(
+            device_id_get_core(&dir).as_deref(),
+            Some("dev_devid000000000000000")
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

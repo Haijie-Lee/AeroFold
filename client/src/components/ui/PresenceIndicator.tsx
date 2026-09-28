@@ -3,6 +3,7 @@ import StatusDot from "./StatusDot";
 import {
   isTauri,
   onPresenceStatus,
+  presenceStatus,
   type PresenceInfo,
   type UnlistenFn,
 } from "../../lib/api/invoke";
@@ -17,6 +18,10 @@ export default function PresenceIndicator() {
     if (!isTauri()) return;
     let un: UnlistenFn | null = null;
     let disposed = false;
+    // UR-03 D1 初值拉取：订阅前先读内存镜像一次——挂载即呈真连接态，不再等首个事件
+    void presenceStatus().then((init) => {
+      if (!disposed) setP(init);
+    });
     void onPresenceStatus((next) => setP(next)).then((u) => {
       if (disposed) u();
       else un = u;

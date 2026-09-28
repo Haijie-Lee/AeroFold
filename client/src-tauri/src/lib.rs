@@ -150,7 +150,9 @@ pub fn run() {
             // 2026-09-28 hotfix 十一段：诊断文件日志（弹窗链观测，不改行为）
             commands::diag_trace,
             // UR-02：历史双屏接真（GET /api/v1/history invoke 面——漏注册=静默 404）
-            commands::history_list
+            commands::history_list,
+            // UR-03：本机 device_id 只读快照（侧栏显示面，禁注册副作用）
+            commands::device_id_get
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
