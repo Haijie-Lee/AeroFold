@@ -19,7 +19,7 @@ e2e receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID]
 默认值：`--mode relay`；`--size-mib 8`（仅 loop/selfloop 有效）；`--key-ttl-min 10`（有效范围 1–60，服务端钳制 60–3600 秒）。
 服务器参数序：`--server` > env `AEROFOLD_SERVER_URL` > 默认 `https://203-0-113-10.sslip.io`。
 退出码：`0`=ok，`1`=error，`2`=blocked-env（用法错/未知子命令亦为 2）。
-终报 = stdout 单行 JSON：`{"result":"ok|error|blocked-env","mode":"relay|strict|loop|cross","files":N,"bytes_total":N,"duration_millis":N,"mbps":N,"errors":["错误码/变体名"]}`。
+终报 = stdout 单行 JSON：`{"result":"ok|error|blocked-env","mode":"relay|strict|loop|cross","files":N,"bytes_total":N,"retransmit_bytes":N,"duration_millis":N,"mbps":N,"errors":["错误码/变体名"]}`。`retransmit_bytes` = 接收 `bytes_total`（引擎含再确认口径）超出期望字节的差额即重传字节，恒在字段；仅 loop/selfloop 断言路径计值，cross 腿与参数失败等非断言路径恒 0。
 
 **三条实现级陷阱（读再跑）**：
 
@@ -315,7 +315,8 @@ ls -l ~/aerofold-e2e-out/*/        # macmini；Win 同理 dir 会话目录
 | `StateCorrupt` | 双侧引擎面 | 会话态文件损坏（禁静默丢弃） | 删该 session 的缓存目录/接收目录后重跑 |
 | `Timeout` / `RetriesExhausted` | 引擎面 | 对端中断或网络死亡超出重试预算（C-8） | 完整重跑（§3.3） |
 | `VerifyFailed` | 引擎面 | 整文件 BLAKE3 复算 8 轮重传后仍不符 | 不应出现——留痕上报（bug 证据） |
-| `INTEGRITY_MISMATCH` | 终报 | RecvReport 对账（files/bytes）不符 | 不应出现——留痕上报 |
+| `FILES_UNVERIFIED` | 终报 | RecvReport 对账：`files_verified` 未达期望文件数（引擎整文件校验未全过→查文件面） | 不应出现——留痕上报，查接收目录产物与 `--out` 盘面 |
+| `INTEGRITY_MISMATCH` | 终报 | RecvReport 对账：文件数已齐但字节下界不达（防御位；涉网档 `bytes_total≥期望`、loop 档恒等——引擎 bytes_total 含再确认，差额在 `retransmit_bytes`） | 不应出现——留痕上报 |
 | `StoreError` | receiver 引擎面 | 接收侧 SQLite/盘 IO | 查 out 盘空间/权限 |
 | `Protocol` | 引擎面 | 协议帧违例/流早闭 | 留痕上报 |
 | `Upgrade` / `Handshake` / `Credit` / `Closed` | relay 建连面 | 中继 WS 升级/握手/信用/关闭失败 | 建连自带 3–5 次重试；持续失败查 ECS m2relay |
