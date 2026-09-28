@@ -29,3 +29,4 @@
 | 2026-09-27 | [2026-09-27-u-r-03-tauri-plugin-facts.md](2026-09-27-u-r-03-tauri-plugin-facts.md) | 给 Tauri 2 壳接官方插件（crate/npm/capabilities 三面接线）或评审「build 绿=接线成」类结论时；Tauri 插件批次只做了编译级验证、要登记运行时实测项时；为客户端设计「组合既有端点」类写操作方案前（先清点 server 既有语义） |
 | 2026-09-28 | [2026-09-28-e2e-blocked-env-attribution.md](2026-09-28-e2e-blocked-env-attribution.md) | TLS 类阻断归因（指纹/IP/SNI/服务器四分）前——最小探针组五发定音；借道代理验证国内目标前（GeoIP,CN 直连陷阱）；把远程设备网络位置写进 plan 前（macmini 同 LAN 反例）；远程机器缺工具链要停手时（用户级 rustup 先例+rsproxy 双镜像） |
 | 2026-09-28 | [2026-09-28-proof-batch-lessons.md](2026-09-28-proof-batch-lessons.md) | 给 TCP 可靠流中继/传输定确认超时参数前（语义=交付时延上界非丢包窗+控制帧 FIFO 堵塞面）；给 Tauri 项目配首个 Linux CI 前（GUI 系统库前置）；rustls 多 provider feature 并存加 TLS 消费点前（显式 provider 纪律）；并行派发写工作树的 agent 前（串行纪律）；写测试探针/CI 判绿逻辑前（零命中假绿陷阱+绿名单解析法） |
+| 2026-09-28 | bundle-first-real-acceptance-lessons.md | 打包交付后首次真人验收连环爆复盘：五轮热修共性根因四条（真人验收门缺失/点修不扫面/短命测试身份/注释当防线）与流程补丁清单——打包类交付前必读 |
