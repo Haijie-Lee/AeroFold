@@ -92,7 +92,7 @@ struct Report {
     mode: &'static str,
     files: u32,
     bytes_total: u64,
-    // 引擎 bytes_total 为「含再确认」口径（session.rs:236-241 设计行为），差额即重传
+    // 引擎 bytes_total 为「含再确认」口径（crates/aerofold-recv/src/session.rs:236-241 设计行为），差额即重传
     // 字节；恒在字段——非 assert 路径（validation/cross 腿）无 want 口径，一律 0。
     retransmit_bytes: u64,
     duration_millis: u64,
@@ -408,7 +408,8 @@ fn resolve_server(cli: &Cli) -> String {
 /// 90s 推导：worst case 在途 = window(4)×chunk(8MiB)=32MiB ÷ shaper 底速 750KB/s
 /// ≈ 45s，×2 余量。重传通道保留（retry_max 不动）：中继是 TCP 可靠流，分片不会
 /// 「在途丢失」，真停滞由连接级看门狗（45s）先行终结，90s 不放大真故障恢复时延。
-/// strict（QUIC 直连）与 loop（内存双工）交付即达，不适用本放宽。
+/// selfloop strict（localhost QUIC 即达）与 loop（内存双工）不适用本放宽；跨机 strict
+/// （真网 QUIC，档 B 蜂窝上行 <840KB/s）低带宽路径同样会在途超 10s，同本放宽。
 fn relay_send_config() -> SendConfig {
     SendConfig {
         ack_timeout: Duration::from_secs(90),
@@ -794,7 +795,7 @@ fn open_cache(session_id: &str) -> Result<(MirrorCache, Option<SessionState>), S
 /// 完整性断言（C-1：RecvReport 对账，不引 blake3——VERIFY 帧内建整文件复算）。
 /// files 维度恒等不分档（失守记 FILES_UNVERIFIED——整文件校验未全过，查文件面）；
 /// bytes 维度按 strict_bytes 分档：loop 内存对传无重传必须恒等（多计型缺陷不得被
-/// loop 档放过），涉网档按引擎「含再确认」口径取下界（session.rs:236-241 设计
+/// loop 档放过），涉网档按引擎「含再确认」口径取下界（crates/aerofold-recv/src/session.rs:236-241 设计
 /// 行为，差额=重传非失败）。INTEGRITY_MISMATCH 语义收窄=files 已过但字节不达
 /// （防御位，不应出现）。返回 retransmit_bytes=saturating(bytes_total−want) 供
 /// 终报恒在字段；不符记码入 errors（计数收口在调用方）。
@@ -1246,7 +1247,9 @@ async fn cmd_sender(cli: Cli) -> Report {
             manifest,
             cache,
             prior,
-            SendConfig::default(),
+            // 跨机 strict 同用 90s（审查 P2）：档 B 蜂窝上行 <840KB/s 时分片在途同超 10s，
+            // default 会触发在途重传；selfloop strict=localhost 即达，仍保持 default。
+            relay_send_config(),
             SendVecSink::new(),
         )
         .await

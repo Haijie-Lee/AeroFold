@@ -23,7 +23,7 @@
 | 2026-09-26 | 严格模式 FPX 信道信任模型注记：FPX 经 relay 控制信道交换（U-C-04 裁定 D-C2a）与架构页 p2p-direct-path.md 信任模型节一致性已核——信道=Noise-E2E 中继信道，strict 复用控制面不违「禁中继兜底」数据面语义 | p2p-direct-path.md 修订或安全复审时批补注 strict 分支 | open |
 | 2026-09-26 | punch.rs while_let_loop workspace clippy 存量债 1 条（75b9bb1 前已存在，transport-quic 非触碰面——U-C-04 实证） | 下次 crates 批 | open |
 | 2026-09-26 | rusqlite bundled 编译 16.05s 基线（libsqlite3-sys cc） | CI 时长劣化或 toolchain 变更时复核 | open |
-| 2026-09-26 | WAL+synchronous=FULL 的 8MiB 分片级 commit 吞吐实测未做 | 待入口封锁解除后跑 `e2e selfloop --mode relay --size-mib 64` 取 mbps（现状：源 IP 被阿里云入口防护拉黑冷却中；memory pair 回环基准 29.2Mbps 非本行口径） | open |
+| 2026-09-26 | WAL+synchronous=FULL 的 8MiB 分片级 commit 吞吐实测未做 | 【已闭环 2026-09-28 U-P-0R】真链 64MiB relay 实测 4.06Mbps（126s 单遍零重传，WAL+FULL 落盘全程参与；瓶颈=服务端 shaper ~750KB/s 爬坡而非落盘——带宽面归服务端调优档） | closed |
 | 2026-09-28 | 客户端 PQ-TLS 判定实验（rustls+aws-lc-rs/X25519MLKEM768 能否过阿里云入口形态过滤——KI-018b 终局归因的对策验证）+ 工单结果回收（用户已提交） | 【已闭环 2026-09-28：spike 坐实（key_share 键控）+产品面推广 U-P-00（T0 六闸绿+T1 真链判据命中）】遗留=CI/打包机 aws-lc 工具链（cmake）适配（U-P-01 client-smoke 首跑核） | closed |
 | 2026-09-27 | Layer B 探针发起侧未实现（接收侧 probe_responder 已落 punch 帧回显+计数；发起侧逐候选探测 reachable/rtt_ms/punch_time_ms 与 FR-9.5「40B×N」量级对齐——来源 U-R-02 T2/C-3 doc 钉） | 链路体检批（Layer A/C 同批） | open |
 | 2026-09-27 | Layer A 本机画像/Layer C 双向带宽实测/体检报告 UI/档位/冷却期实现挂起（FR-9.1-9.14 全量面——来源 U-R-02 本面未触及） | U-R-03 UI 批或独立体检批裁定 | open |
@@ -31,3 +31,5 @@
 | 2026-09-27 | strict_direct_loop/answer_interop 双回环的 mock REST 应答器形态重复（两测试各持一份 `mod mock_http` 手卷 HTTP/1.1 应答器——来源 U-R-02 T4 测试面实证） | 下次测试基建批提取共用 | open |
 | 2026-09-27 | 通知点击聚焦无桌面 API 面（@tauri-apps/plugin-notification 2.5.0 桌面无 onNotificationClicked——T3 实文核对；点击聚焦诉求挂起） | 插件版本升级提供桌面 click 事件或改 Rust 侧通知实现 | open |
 | 2026-09-27 | 托盘/关窗隐藏/通知发送的运行时行为实测未做（T0-T4 全编译级验证，运行时清单=托盘菜单三键/关窗隐藏/通知弹出/密钥倒计时环滚动） | U-R-04 真链档人工联调顺带或用户日常使用首报 | open |
+| 2026-09-28 | 产品路径 ack_timeout 地雷（send_engine.rs relaypair host 腿 SendConfig::default=10s，与 e2e 同款中继整形失配——KI-021 ②层，产品真网传输同样会 2x 重传+verify 死线） | 修复三选一裁定：装配层放宽（同 e2e 配方最轻）/引擎按带宽缩放/控制帧优先通道（协议级另立项）；e2e strict 跨机分支已同批放宽（2026-09-28 审查 P2） | open |
+| 2026-09-28 | fake_relay 慢交付确定性回归用例缺失（≥11s 注入跑 8MiB 单分片：旧配置红新配置绿——KI-021 回归面） | 测试基建批（transport-relay tests.rs cfg(test)） | open |
