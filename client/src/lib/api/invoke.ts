@@ -520,3 +520,15 @@ export function sessionAccept(server: string, sessionId: string): Promise<void> 
 export function sessionReject(server: string, sessionId: string, reason: string): Promise<void> {
   return invoke<void>("session_reject", { server, sessionId, reason });
 }
+
+/* ---- 2026-09-28 hotfix（十一段）：诊断文件日志 invoke 面 ----
+   弹窗链五轮热修后仍间歇不通，埋点统一经 diag_trace 落盘壳内文件
+   （%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log）。G4/G3 红线：msg 由调用方
+   构造，凭据（ticket/token/nonce/signature）与 payload 禁入——只记类型名/短码/sid
+   前 8；fire-and-forget（不 await 不冒泡），诊断通道自身失败静默。 */
+
+/** diag_trace 落盘（浏览器 demo 线无 invoke 桥，isTauri 短路——ws/dialog 埋点两侧共用）。 */
+export function diagTrace(msg: string): void {
+  if (!isTauri()) return;
+  void invoke("diag_trace", { msg }).catch(() => {});
+}

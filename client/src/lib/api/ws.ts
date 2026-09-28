@@ -15,7 +15,7 @@
    pair.request/connect.session_offer 全收不到，弹窗链根因），鉴权成功=服务端静默，
    心跳即起；浏览器 = mock 专形 device.auth 信封（TS localStorage 身份 + crypto.subtle
    签名现状，demo 线零改动）。 */
-import { isTauri, getServerBase, wsAuthFrame, punchPeerCandidates } from "./invoke";
+import { isTauri, getServerBase, wsAuthFrame, punchPeerCandidates, diagTrace } from "./invoke";
 import { ensureDevice, forgetDevice } from "./rest";
 import {
   useSessionStore,
@@ -54,6 +54,16 @@ function payloadNum(p: Record<string, unknown>, key: string): number {
 
 function payloadStrArr(p: Record<string, unknown>, key: string): string[] {
   return Array.isArray(p[key]) ? (p[key] as unknown as string[]) : [];
+}
+
+/* 诊断埋点错误短码（2026-09-28 hotfix 十一段）：只取 CmdError.code——invoke 报错
+   message 可能含路径/nonce 原文（G3 红线），禁入日志。 */
+function diagErrCode(err: unknown): string {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    const c = (err as { code: unknown }).code;
+    if (typeof c === "string") return c;
+  }
+  return "UNKNOWN";
 }
 
 function b64Of(bytes: Uint8Array): string {
@@ -114,8 +124,11 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   // 错误面承担未注册语义，见头注），浏览器保留 ensureDevice 预建 TS 身份（现状语义
   // ——连接前身份必须已落 localStorage）
   if (!isTauri()) await ensureDevice();
-  // 基址双态（C-4①）：Tauri = get_server_base 绝对 wss；浏览器 = 同源相对（原现状）
-  const ws = new WebSocket(await wsEndpoint());
+  // 基址双态（C-4①）：Tauri = get_server_base 绝对 wss；浏览器 = 同源相对（原现状）。
+  // 表达式拆出仅为落 base 埋点（host only——URL host 无 path 无凭据，G4 面）。
+  const endpoint = await wsEndpoint();
+  diagTrace(`[ws] connect base=${new URL(endpoint).host}`);
+  const ws = new WebSocket(endpoint);
   socket = ws;
 
   const authTimer = window.setTimeout(() => {
@@ -132,12 +145,22 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   };
 
   ws.onopen = () => {
+    diagTrace("[ws] open");
     void (async () => {
       if (isTauri()) {
         // 真服务端（§9-2 裁定①）：扁平三键帧 + 成功=静默无确认帧——心跳即起
         // （presence.rs 同语义；服务端 45s 判死窗自首帧起计，15s 间隔恒有 3x 余量）。
-        // 帧源 = 壳内 ws_auth_frame 整帧（十段起，原 apiFetch challenge 跨源挂已清场）
-        ws.send(JSON.stringify(await wsAuthFrame()));
+        // 帧源 = 壳内 ws_auth_frame 整帧（十段起，原 apiFetch challenge 跨源挂已清场）。
+        // 十一段埋点：ok/err=<code>——nonce/signature 禁入日志（G3），只记短码；
+        // rethrow 保持原 reject→close 语义（埋点零行为变更）
+        try {
+          const frame = await wsAuthFrame();
+          ws.send(JSON.stringify(frame));
+          diagTrace("[ws] auth frame ok");
+        } catch (err) {
+          diagTrace(`[ws] auth frame err=${diagErrCode(err)}`);
+          throw err;
+        }
         armHeartbeat();
         return;
       }
@@ -147,6 +170,11 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     })().catch(() => ws.close());
   };
 
+  // 十一段埋点：error 事件原无 handler（error 后必随 onclose，本 handler 纯观测零行为）
+  ws.onerror = () => {
+    diagTrace("[ws] error");
+  };
+
   ws.onmessage = (m) => {
     let ev: WSEvent;
     try {
@@ -154,6 +182,8 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     } catch {
       return;
     }
+    // 十一段埋点：只记 type 不记 payload（G4——transfer.progress 等载荷含字节面，禁入日志）
+    diagTrace(`[ws] rx type=${ev.type}`);
     if (ev.type === "device.authed") {
       retries = 0;
       window.clearTimeout(authTimer);
@@ -166,6 +196,9 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
   };
 
   ws.onclose = (e) => {
+    // 十一段埋点：close 码 + 当时重试计数（disposed/4401 早退分支也留痕——弹窗链
+    // 间歇断因常在「没走到重连分支」的那次 close）
+    diagTrace(`[ws] close code=${e.code} retries=${retries}`);
     window.clearTimeout(authTimer);
     if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer); // 清点在守卫前：disposed 早退也不能漏
     if (disposed || socket !== ws) return;
@@ -271,6 +304,8 @@ function dispatchToStore(ev: WSEvent): void {
         rate_hint: payloadNum(p, "rate_hint"),
       };
       st.set({ relayOffer: offer });
+      // 十一段埋点：role+sid 前 8（短标识面；ticket/relay_urls 载荷禁入日志）
+      diagTrace(`[ws] dispatch session_offer role=${offer.role} sid=${offer.sid.slice(0, 8)}`);
       break;
     }
     case "pair.request": {
@@ -280,6 +315,8 @@ function dispatchToStore(ev: WSEvent): void {
       const rawFiles = Array.isArray(p.files) ? (p.files as unknown[]) : [];
       // sender 三元组嵌套面：宽容解析（非对象落空对象 → 零值），避免对方载荷缺 sender 炸解析
       const sender = (p.sender ?? {}) as Record<string, unknown>;
+      // 十一段埋点：开窗事件入 store 即打点（sid 前 8；sender/ip/files 载荷禁入日志）
+      diagTrace(`[ws] dispatch pair.request sid=${payloadStr(p, "session_id").slice(0, 8)}`);
       st.set({
         incomingRequest: {
           session_id: payloadStr(p, "session_id"),

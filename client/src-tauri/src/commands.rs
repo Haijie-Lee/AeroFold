@@ -1356,6 +1356,94 @@ pub fn punch_peer_candidates(
     crate::strict_direct::push_peer_candidates(&session_id, candidates).map_err(CmdError::internal)
 }
 
+// ---- 2026-09-28 hotfix（十一段）：诊断文件日志命令 ----
+// 弹窗链五轮热修后仍间歇不通，需要决定性观测数据：前端埋点（ws/dialog/backstop 节点）
+// 统一经本命令 append 落盘，替代转瞬即逝的 webview console。G4/G3 红线：调用方责任
+// 不传凭据——ws 帧的 ticket/token/nonce/signature 禁入本命令（埋点处只记类型名与
+// 长度/sid 前 8），本函数零脱敏面、防线在埋点调用侧。
+
+/// 单行上限（字符数）：诊断行只承载事件名与短标识，防误传 payload 撑爆日志。
+const DIAG_LINE_MAX_CHARS: usize = 500;
+/// 轮转阈值：超 512KB 清空重写（诊断日志不追史，防长驻接收端无限膨胀占盘）。
+const DIAG_ROTATE_BYTES: u64 = 512 * 1024;
+
+/// 诊断日志路径（任务钉：`%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log`）——
+/// app_local_data_dir 在 Windows 恰解析为 LOCALAPPDATA + identifier（tauri.conf.json
+/// `com.aerofold.app` 实文），比手读 env LOCALAPPDATA 跨平台且免空值分支。
+fn diag_log_path(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
+    use tauri::Manager;
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| CmdError::internal(e.to_string()))?
+        .join("aerofold-debug.log"))
+}
+
+/// SystemTime → RFC3339 UTC（`2026-09-28T12:34:56Z`）：time crate 刻意只开
+/// std+parsing（Cargo.toml 注记禁拉格式化面），零新依赖纪律下手算 civil 日
+///（Howard Hinnant civil_from_days 反演，纯整数运算，单测 ㉗ 钉已知时刻）。
+fn rfc3339_from_unix(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // 1970-01-01 = day 0；z 平移到 0000-03-01 纪元后按 400 年周期取模
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(mo <= 2);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+
+fn rfc3339_now() -> String {
+    rfc3339_from_unix(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    )
+}
+
+/// diag_trace 内核（壳/核切分同族判例，纯 Path 注入可单测）：目录不存在则建 →
+/// 超 512KB 轮转清空 → append 单行 `[RFC3339] msg`（超 500 字符截断）。IO 失败
+/// 显式 Result 上抛——吞错误会让「日志通道自身坏了」不可观测，shell 层再降级。
+pub(crate) fn diag_trace_core(dir: &Path, msg: &str) -> Result<(), CmdError> {
+    std::fs::create_dir_all(dir).map_err(|e| CmdError::internal(e.to_string()))?;
+    let path = dir.join("aerofold-debug.log");
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > DIAG_ROTATE_BYTES {
+        // 轮转失败不阻断本行写入（append 打开时旧内容语义已无关紧要）
+        let _ = std::fs::write(&path, b"");
+    }
+    // 按字符截断（非字节）：中英混排埋点文案不得劈出非法 UTF-8
+    let line: String = if msg.chars().count() > DIAG_LINE_MAX_CHARS {
+        msg.chars().take(DIAG_LINE_MAX_CHARS).collect()
+    } else {
+        msg.to_string()
+    };
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    writeln!(f, "[{}] {}", rfc3339_now(), line)
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(())
+}
+
+/// diag_trace 壳：前端埋点唯一落盘通道（fire-and-forget——诊断通道自身失败静默，
+/// 禁在弹窗链排障现场制造新错误面；调用方 invoke 不 await 不 catch 亦可）。
+#[tauri::command]
+pub fn diag_trace(app: tauri::AppHandle, msg: String) {
+    if let Ok(dir) = diag_log_path(&app) {
+        let _ = diag_trace_core(&dir, &msg);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
@@ -2711,6 +2799,43 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "SESSION_STATE_CONFLICT");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉗ diag_trace（2026-09-28 hotfix 十一段）：行格式 `[RFC3339] msg` 逐字 + 500
+    /// 字符截断（中英混排不劈 UTF-8）+ 512KB 轮转清空重写；RFC3339 已知时刻钉死
+    ///（unix 0 与 1700000000 两锚——civil_from_days 手算的漂移即日志时间线全废）。
+    #[test]
+    fn diag_trace_line_format_truncate_and_rotate() {
+        assert_eq!(rfc3339_from_unix(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339_from_unix(1_700_000_000), "2023-11-14T22:13:20Z");
+
+        let dir = temp_dir("diag");
+        diag_trace_core(&dir, "hello 埋点").unwrap();
+        let content = fs::read_to_string(dir.join("aerofold-debug.log")).unwrap();
+        let line = content.trim_end();
+        assert!(line.starts_with('[') && line.ends_with("] hello 埋点"), "{line}");
+        // 时间戳段恰 `[YYYY-MM-DDTHH:MM:SSZ]`：分隔符逐位钉死（20 字符 RFC3339 秒精度）
+        let ts = &line[1..21];
+        assert_eq!(line[..22].ends_with(']'), true, "{line}");
+        for (i, expect) in [(4, '-'), (7, '-'), (10, 'T'), (13, ':'), (16, ':'), (19, 'Z')] {
+            assert_eq!(ts.chars().nth(i), Some(expect), "{ts}");
+        }
+
+        // 截断：600 个中文字符 → 恰 500 字符且整行可解码（合法 UTF-8）
+        let long = "埋".repeat(600);
+        diag_trace_core(&dir, &long).unwrap();
+        let content = fs::read_to_string(dir.join("aerofold-debug.log")).unwrap();
+        let last = content.lines().last().unwrap();
+        let body = last.split("] ").nth(1).unwrap();
+        assert_eq!(body.chars().count(), 500);
+
+        // 轮转：预置 >512KB 垃圾 → 下一行写入即清空重写（文件恰剩本行）
+        fs::write(dir.join("aerofold-debug.log"), vec![b'x'; 513 * 1024]).unwrap();
+        diag_trace_core(&dir, "after-rotate").unwrap();
+        let content = fs::read_to_string(dir.join("aerofold-debug.log")).unwrap();
+        assert_eq!(content.lines().count(), 1);
+        assert!(content.ends_with("] after-rotate\n"), "{content}");
         fs::remove_dir_all(&dir).ok();
     }
 }

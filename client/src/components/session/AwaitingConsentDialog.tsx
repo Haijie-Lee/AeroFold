@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSessionStore, type RelayOffer } from "../../state/store";
 import { postConsent, type ConsentDecision } from "../../lib/api/rest";
 import {
@@ -9,6 +9,7 @@ import {
   getSettings,
   sessionAccept,
   sessionReject,
+  diagTrace,
 } from "../../lib/api/invoke";
 
 /* 同意弹窗 — Radix 受控，双开窗路径：
@@ -102,6 +103,16 @@ export default function AwaitingConsentDialog() {
   // 自动跑（SendBridge 起跑发送）/ guest = 弹窗（本组件，接收端 UI）。开窗源 =
   // incomingRequest（F1 重钉）；guest offer 到位后不再驱动开窗（本组件 accept 链内消费）
   const realOpen = incomingRequest !== null;
+
+  // 十一段诊断埋点：开窗位变化打点（realOpen 判定的数据源观测——弹窗不弹时先看本行
+  // 是否缺席）；sid 只取前 8（G4 短标识面），null = 位清（关窗/拒绝/链完成）
+  useEffect(() => {
+    diagTrace(
+      `[dialog] incomingRequest=${
+        incomingRequest ? incomingRequest.session_id.slice(0, 8) : "null"
+      } realOpen=${realOpen}`,
+    );
+  }, [incomingRequest, realOpen]);
   const open = mockOpen || realOpen;
   const etaSec =
     awaiting && awaiting.measured_mbps > 0

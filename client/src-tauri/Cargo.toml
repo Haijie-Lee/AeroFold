@@ -15,7 +15,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # U-R-03 T0（C-1）：tray-icon feature 为托盘面（TrayIconBuilder 在 tauri::tray，feature-gated）
-tauri = { version = "2", features = ["tray-icon"] }
+# TODO(2026-09-28 hotfix 十一段)：devtools 为诊断期临时开启（release 包右键可开
+# webview 检查器，弹窗链排障用）——诊断结束必须移除本 feature
+tauri = { version = "2", features = ["tray-icon", "devtools"] }
 # U-R-03 T0（C-1）：通知/对话框两插件；cargo 解析实测回填——notification 2.5.0 / dialog 2.8.0
 # （npm JS 面 @tauri-apps/plugin-{notification,dialog} 同版 2.5.0/2.8.0，对齐 tauri 2.12 同链）；
 # default-features 保持默认（无 aws-lc 面，T0 tree 闸核验）

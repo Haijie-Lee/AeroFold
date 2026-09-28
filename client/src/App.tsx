@@ -19,6 +19,7 @@ import {
   sendStatus,
   onSendEvent,
   onRecvEvent,
+  diagTrace,
   type SendEventPayload,
   type RecvEventPayload,
 } from "./lib/api/invoke";
@@ -465,6 +466,8 @@ function NotificationBridge(): null {
    socket 语义幂等（ws.ts 重入闸），重复挂载/重连竞态零副作用。 */
 function WsBridge(): null {
   useEffect(() => {
+    // 十一段诊断埋点：桥挂载时刻留痕（弹窗链第一环——mount 缺席 = 后续全链不可达）
+    diagTrace("[bridge] ws bridge mount");
     void connectWS();
   }, []);
   return null;

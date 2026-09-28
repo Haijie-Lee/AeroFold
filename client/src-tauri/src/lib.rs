@@ -108,6 +108,8 @@ pub fn run() {
         // challenge 壳内跨源挂致 TS WS 永不鉴权的弹窗链根因；白名单卡三件 + accept/
         // reject 两件——AllowlistCardLive 与 AwaitingConsentDialog 真路径 apiFetch 残留
         // 同批清场）
+        // + 2026-09-28 hotfix 十一段一命令（诊断文件日志 diag_trace——弹窗链观测埋点
+        // 落盘通道，G4/G3 红线：凭据不入参，防线在埋点调用侧）
         .invoke_handler(tauri::generate_handler![
             commands::register_device,
             commands::presence_start,
@@ -144,7 +146,9 @@ pub fn run() {
             commands::keys_list,
             commands::keys_create_fixed,
             commands::open_recv_dir,
-            commands::toggle_autostart
+            commands::toggle_autostart,
+            // 2026-09-28 hotfix 十一段：诊断文件日志（弹窗链观测，不改行为）
+            commands::diag_trace
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

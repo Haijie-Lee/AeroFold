@@ -11,6 +11,7 @@ import {
   pairPrepare as invokePairPrepare,
   startPair,
   fetchRelayOffer,
+  diagTrace,
   type PairReceiverIdent,
 } from "../lib/api/invoke";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -92,26 +93,38 @@ function keyErrorFace(err: unknown): { title: string; hint: string | null } {
    重新发起）则本轮询过期自停——禁用过期 offer 覆写新会话现值。仅壳内线消费（浏览器
    demo 线无 invoke 桥，轮询不可达）。 */
 async function pollRelayOfferBackstop(base: string, sessionId: string): Promise<void> {
+  // 十一段诊断埋点：start/offer/stop reason——host 引擎不起跑时先看本链走到哪步
+  //（sid 前 8 短标识；base/key 禁入日志）
+  diagTrace(`[backstop] start sid=${sessionId.slice(0, 8)}`);
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 3000));
     const st = useSessionStore.getState();
-    if (st.sessionId !== sessionId) return; // 会话已切换/取消复位：本轮询过期
+    if (st.sessionId !== sessionId) {
+      diagTrace("[backstop] stop reason=session_switched"); // 会话已切换/取消复位：本轮询过期
+      return;
+    }
     if (st.relayOffer && st.relayOffer.session_id === sessionId && st.relayOffer.ticket) {
-      return; // WS 推送先到：闸由既有 effect 消费，此处零改写
+      diagTrace("[backstop] stop reason=ws_offer_present"); // WS 推送先到：闸由既有 effect 消费，此处零改写
+      return;
     }
     try {
       const offer = await fetchRelayOffer(base, sessionId);
       // 含非空 ticket 才入 store：空票（理论不可达，防御面）不触闸，续试
       if (offer.ticket) {
+        diagTrace("[backstop] offer fetched");
         useSessionStore.getState().set({ relayOffer: offer });
         return;
       }
     } catch (err) {
       const code = errCode(err);
-      if (code === "KEY_INVALID" || code === "SESSION_NOT_FOUND") return; // 终局面
+      if (code === "KEY_INVALID" || code === "SESSION_NOT_FOUND") {
+        diagTrace(`[backstop] stop reason=${code}`); // 终局面
+        return;
+      }
       // 409 SESSION_STATE_CONFLICT（accept 未落）与其余（网络错/5xx）静默续试
     }
   }
+  diagTrace("[backstop] stop reason=exhausted"); // 40 次 × 3s 窗尽未得 offer（观测原静默出口）
 }
 
 export function SendScreen() {
