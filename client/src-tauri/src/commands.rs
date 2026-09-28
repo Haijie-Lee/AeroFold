@@ -1430,8 +1430,7 @@ pub(crate) fn diag_trace_core(dir: &Path, msg: &str) -> Result<(), CmdError> {
         .append(true)
         .open(&path)
         .map_err(|e| CmdError::internal(e.to_string()))?;
-    writeln!(f, "[{}] {}", rfc3339_now(), line)
-        .map_err(|e| CmdError::internal(e.to_string()))?;
+    writeln!(f, "[{}] {}", rfc3339_now(), line).map_err(|e| CmdError::internal(e.to_string()))?;
     Ok(())
 }
 
@@ -2814,11 +2813,21 @@ mod tests {
         diag_trace_core(&dir, "hello 埋点").unwrap();
         let content = fs::read_to_string(dir.join("aerofold-debug.log")).unwrap();
         let line = content.trim_end();
-        assert!(line.starts_with('[') && line.ends_with("] hello 埋点"), "{line}");
+        assert!(
+            line.starts_with('[') && line.ends_with("] hello 埋点"),
+            "{line}"
+        );
         // 时间戳段恰 `[YYYY-MM-DDTHH:MM:SSZ]`：分隔符逐位钉死（20 字符 RFC3339 秒精度）
         let ts = &line[1..21];
         assert_eq!(line[..22].ends_with(']'), true, "{line}");
-        for (i, expect) in [(4, '-'), (7, '-'), (10, 'T'), (13, ':'), (16, ':'), (19, 'Z')] {
+        for (i, expect) in [
+            (4, '-'),
+            (7, '-'),
+            (10, 'T'),
+            (13, ':'),
+            (16, ':'),
+            (19, 'Z'),
+        ] {
             assert_eq!(ts.chars().nth(i), Some(expect), "{ts}");
         }
 
