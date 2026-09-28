@@ -1,4 +1,5 @@
-// Package session 实现会话状态机（13 状态 / 23 条转移逐字 SRS §5.4 边表）与
+// Package session 实现会话状态机（13 状态 / 26 条转移 = 23 条逐字 SRS §5.4 边表
+// + 3 条 UR-05 完成上报直迁边）与
 // sessions/transfer_events 持久化（plan §6 session Service 段 + §7 持久化点）。
 //
 // 纯函数（ValidState/Terminal/Can/NewID 与常量）在本文件；Service 写路径在
@@ -53,17 +54,18 @@ const (
 	IDPrefix               = "sess_" // 会话 id 前缀（R-ID-FORM，与 dev_/key_ 同构）
 )
 
-// edges 为 21 条状态→状态边邻接表（闭集）。23 条转移 = 本表 21 条 + 2 条入口边
+// edges 为 24 条状态→状态边邻接表（闭集）。26 条转移 = 本表 24 条 + 2 条入口边
 // （[*] → pending/accepted，无 from 形态，由 Create 承担）；5 行终态注记
 // （终态 → [*]）不计边。闭世界语义：集合外任意 (from,to) 恒 false——含
 // paused → connecting（R-Q7 撤销裁定：该边不存在，恢复必须经 transferring）。
+// 24 = 21 条 SRS 状态边 +3 完成上报直迁边（UR-05 D2，非 SRS 边）。
 var edges = map[string]map[string]bool{
 	StatePending:         {StateAccepted: true, StateRejected: true, StateExpired: true},
-	StateAccepted:        {StateConnecting: true},
-	StateConnecting:      {StateTransferring: true, StateRelayVerifying: true, StateFailed: true},
+	StateAccepted:        {StateConnecting: true, StateCompleted: true},
+	StateConnecting:      {StateTransferring: true, StateRelayVerifying: true, StateFailed: true, StateCompleted: true},
 	StateRelayVerifying:  {StateTransferring: true, StateAwaitingConsent: true, StateFailed: true},
 	StateAwaitingConsent: {StateTransferring: true, StateFailed: true},
-	StateTransferring:    {StateRelayVerifying: true, StatePaused: true, StateVerifying: true, StateFailed: true, StateExpired: true},
+	StateTransferring:    {StateRelayVerifying: true, StatePaused: true, StateVerifying: true, StateFailed: true, StateExpired: true, StateCompleted: true},
 	StatePaused:          {StateTransferring: true, StateAbandoned: true},
 	StateVerifying:       {StateCompleted: true, StateTransferring: true},
 }

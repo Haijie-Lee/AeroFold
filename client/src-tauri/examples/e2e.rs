@@ -1457,7 +1457,20 @@ async fn cmd_receiver(cli: Cli) -> Report {
 
     match recv_res {
         // cross 腿不跑 assert_integrity（无 want 口径）——retransmit 恒 0（非 assert 档）
-        Ok(rep) => ok_report("cross", rep.files_verified as u32, rep.bytes_total, 0, dur),
+        Ok(rep) => {
+            // UR-05 D6：完成上报（收端权威终态账本）；失败仅警告不污染终报
+            if let Err(e) = rest
+                .post_json::<serde_json::Value>(
+                    &format!("/api/v1/sessions/{session_id}/completion"),
+                    &serde_json::json!({ "transferred_bytes": rep.bytes_total }),
+                    Some(&guest.token),
+                )
+                .await
+            {
+                eprintln!("[e2e] completion report failed: {}", rest_err_code(&e));
+            }
+            ok_report("cross", rep.files_verified as u32, rep.bytes_total, 0, dur)
+        }
         Err(e) => run.fail(false, recv_err_code(&e).to_string()),
     }
 }

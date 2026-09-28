@@ -158,6 +158,63 @@ func (s *Service) Transition(ctx context.Context, sessionID, from, to, pauseReas
 	return rec, nil
 }
 
+// Complete 落完成上报（UR-05）：活态（accepted/connecting/transferring/verifying）
+// → completed + transferred_bytes/ended_at 同写 + 审计事件；幂等（已 completed 零
+// 事件返回现记录）；其余态 ErrConflict。D3 逐字。
+func (s *Service) Complete(ctx context.Context, sessionID string, transferredBytes int64, now time.Time) (Record, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rec, err := scanRecord(tx.QueryRow(ctx,
+		`SELECT `+recCols+` FROM sessions WHERE session_id = $1`, sessionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Record{}, ErrNotFound
+	}
+	if err != nil {
+		return Record{}, err
+	}
+	switch rec.State {
+	case StateCompleted:
+		return rec, nil // 幂等：零事件零改写
+	case StateAccepted, StateConnecting, StateTransferring, StateVerifying:
+		// 允许集，走下方条件 UPDATE
+	default:
+		return Record{}, fmt.Errorf("%w: session %s in state %q", ErrConflict, sessionID, rec.State)
+	}
+	newRec, err := scanRecord(tx.QueryRow(ctx,
+		`UPDATE sessions SET state = $2, transferred_bytes = $3, ended_at = $4, last_activity_at = $4
+		  WHERE session_id = $1 AND state = $5 RETURNING `+recCols,
+		sessionID, StateCompleted, transferredBytes, now, rec.State))
+	if errors.Is(err, pgx.ErrNoRows) {
+		// 并发败者：重查定态（幂等/冲突/消失三分，镜像 Transition :127-148 判例）
+		re, qErr := scanRecord(tx.QueryRow(ctx,
+			`SELECT `+recCols+` FROM sessions WHERE session_id = $1`, sessionID))
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return Record{}, ErrNotFound
+		}
+		if qErr != nil {
+			return Record{}, qErr
+		}
+		if re.State == StateCompleted {
+			return re, nil
+		}
+		return Record{}, fmt.Errorf("%w: session %s no longer in state %q", ErrConflict, sessionID, rec.State)
+	}
+	if err != nil {
+		return Record{}, err
+	}
+	if err := insertStateEvent(ctx, tx, sessionID, rec.State, StateCompleted, "completion_report", now); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Record{}, err
+	}
+	return newRec, nil // RETURNING 新行：state=completed/transferred_bytes/ended_at 已落（handler 响应面）
+}
+
 // reportPathBranch POST path 状态门槛的 Q5 分支决策（纯函数，state_test 表驱动钉死）：
 // connecting→transferring（迁移）/ transferring（仅列更新，无迁移无事件）/
 // paused→transferring（迁移，FR-4.6e 触发点）；accepted 无 accepted→transferring

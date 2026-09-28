@@ -14,6 +14,7 @@ import {
 } from "./state/store";
 import {
   isTauri,
+  getServerBase,
   getSettings,
   sendStart,
   sendStatus,
@@ -21,6 +22,7 @@ import {
   onRecvEvent,
   diagTrace,
   pendingFlashSet,
+  sessionComplete,
   type SendEventPayload,
   type RecvEventPayload,
 } from "./lib/api/invoke";
@@ -318,6 +320,18 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files: st.recvProgress?.files ?? {},
         },
       });
+      if (isTauri()) {
+        void (async () => {
+          const sid = useSessionStore.getState().sessionId;
+          if (!sid) return;
+          try {
+            const base = await getServerBase();
+            await sessionComplete(base, sid, p.bytes_total);
+          } catch (e) {
+            diagTrace(`[completion] err=${e && typeof e === "object" && "code" in e ? String((e as { code: unknown }).code) : "UNKNOWN"}`);
+          }
+        })();
+      }
       break;
     case "recv-report":
       // 终态载荷（run_recv 返回面）：ok 终值校正对齐 session-done，error 落 failed
