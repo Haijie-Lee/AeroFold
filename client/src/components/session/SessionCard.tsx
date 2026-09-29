@@ -7,7 +7,18 @@ import {
 } from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
 import Button from "../ui/Button";
-import { isTauri, sendCancel, answerCancel, openRecvDir } from "../../lib/api/invoke";
+import {
+  isTauri,
+  sendCancel,
+  answerCancel,
+  openRecvDir,
+  getServerBase,
+  getSettings,
+  fetchRelayOffer,
+  sendStart,
+  toCmdError,
+} from "../../lib/api/invoke";
+import { maskSids } from "../../lib/format";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -61,12 +72,25 @@ const barWrap: React.CSSProperties = {
 };
 
 export default function SessionCard() {
-  const { sessionId, state, progress, prev, pathType, lastReason, resumeHint, recvProgress } =
-    useSessionStore();
+  const {
+    sessionId,
+    state,
+    progress,
+    prev,
+    pathType,
+    lastReason,
+    resumeHint,
+    recvProgress,
+    lastSendPaths,
+  } = useSessionStore();
   const [cancelling, setCancelling] = useState(false);
   // 打开目录（U-R-03 T3/F9）：失败落 code 短行（message 可含路径——G4 面不入 UI 态）
   const [opening, setOpening] = useState(false);
   const [dirErr, setDirErr] = useState<string | null>(null);
+  // 「继续发送」（UC-04 T4/U2）：loading 至 sendStart resolve；失败行内错误原文
+  //（本屏无 toast 设施，沿 dirErr 行内短行形态；过 maskSids 截断 sid——G3）
+  const [resuming, setResuming] = useState(false);
+  const [resumeErr, setResumeErr] = useState<string | null>(null);
 
   /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
      确有会话被取消）；成功即整卡复位（idle 可重发）并清 relayOffer——防触发闸凭残票
@@ -85,10 +109,43 @@ export default function SessionCard() {
             prev: null,
             lastReason: null,
             resumeHint: null,
+            lastSendPaths: null, // cancelled 终态清 UC-04 快照（T4）
           });
         }
       })
       .finally(() => setCancelling(false));
+  };
+
+  /* 「继续发送」（UC-04 T4/U2）两步编排：① GET relay-offer（A4：状态门
+     transferring/paused 放行，本端票按角色）→ ② sendStart 七参全给（A7：薄壳零逻辑，
+     不会自己取 offer）。禁把 offer 写 store.relayOffer——SendBridge 触发闸（A17）会
+     竞态自动双起跑；strict 沿本端 settings；成功后卡态由 WS 事件自然驱动回 transferring。 */
+  const onResumeSend = () => {
+    if (!sessionId || resuming || lastSendPaths === null) return;
+    setResuming(true);
+    setResumeErr(null);
+    void (async () => {
+      try {
+        const base = await getServerBase();
+        const offer = await fetchRelayOffer(base, sessionId);
+        const strict = (await getSettings()).strict_direct;
+        await sendStart({
+          session_id: sessionId,
+          ticket: offer.ticket,
+          relay_urls: offer.relay_urls,
+          sid: offer.sid,
+          // offer 载荷缺 rate_hint 时宽容解析落 0：0 视为未设 → null（引擎默认）
+          rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
+          file_paths: lastSendPaths,
+          strict,
+          stun_servers: offer.stun_servers,
+        });
+      } catch (err) {
+        setResumeErr(maskSids(toCmdError(err).message));
+      } finally {
+        setResuming(false);
+      }
+    })();
   };
 
   /* 接收会话取消（U-R-02 T3 最小分支）：answerCancel 幂等对偶（recvProgress 判据——
@@ -202,6 +259,25 @@ export default function SessionCard() {
             {lastReason && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
                 原因：{lastReason}
+              </div>
+            )}
+            {/* 「继续发送」（UC-04 T4/U2）：仅快照在档渲染（null 不渲染，不留灰按钮）；
+                resumeHint 横幅保持纯文案（下方既有渲染臂）。 */}
+            {isTauri() && lastSendPaths !== null && (
+              <div
+                style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px" }}
+              >
+                <Button variant="default" size="sm" disabled={resuming} onClick={onResumeSend}>
+                  {resuming ? "续传发起中…" : "继续发送"}
+                </Button>
+                {resumeErr !== null && (
+                  <span
+                    className="af-mono"
+                    style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+                  >
+                    {resumeErr}
+                  </span>
+                )}
               </div>
             )}
           </div>

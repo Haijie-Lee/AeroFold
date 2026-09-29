@@ -26,3 +26,10 @@ export function formatTime(iso: string): string {
 export function shortId(id: string): string {
   return id.length <= 8 ? id : `${id.slice(0, 8)}…`;
 }
+
+/** 报错原文直显面的 sid 截断闸（G3：报错里 sid 只许 %.8s——UC-04 T3/T4 错误提示
+    统一过此函数）：≥16 位 [A-Za-z0-9_-] 连续串（session_id/device_id 域）截前 8 位，
+    人类可读文案（中文/契约码）不受影响。 */
+export function maskSids(msg: string): string {
+  return msg.replace(/[A-Za-z0-9_-]{16,}/g, (t) => `${t.slice(0, 8)}…`);
+}

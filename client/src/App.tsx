@@ -143,6 +143,8 @@ function onSendEventPayload(p: SendEventPayload): void {
       break;
     case "send-report":
       ackedChunks.clear();
+      // 终态清 UC-04 快照（T4：completed/failed——cancelled 走引擎 error 臂同达此处）
+      useSessionStore.getState().set({ lastSendPaths: null });
       if (p.result === "ok") {
         const cur = st.progress;
         // 终值校正（C-3）：bytes_confirmed 为引擎权威口径
@@ -226,6 +228,9 @@ function SendBridge(): null {
           strict,
           stun_servers: relayOffer.stun_servers,
         });
+        // UC-04 T4（plan §3 裁定 3）：起跑成功即落档会话级 file_paths 快照——
+        // paused 卡「继续发送」按钮唯一消费源（senderStore 暂存区可被随时增删，A15）
+        useSessionStore.getState().set({ lastSendPaths: paths });
       } catch (err) {
         // 只取 CmdError.code 入 store（message 可能含路径——G4 面不入 UI 态）
         const code =

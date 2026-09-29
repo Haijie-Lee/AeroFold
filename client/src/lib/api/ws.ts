@@ -387,10 +387,11 @@ function dispatchToStore(ev: WSEvent): void {
       });
       break;
     case "transfer.completed":
-      st.set({ state: "completed" });
+      // 终态清 UC-04 lastSendPaths 快照（T4：completed/failed 清 null——paused 保留）
+      st.set({ state: "completed", lastSendPaths: null });
       break;
     case "transfer.failed":
-      st.set({ state: "failed", lastReason: payloadStr(p, "reason") });
+      st.set({ state: "failed", lastReason: payloadStr(p, "reason"), lastSendPaths: null });
       break;
     default:
       break;

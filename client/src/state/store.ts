@@ -142,6 +142,11 @@ interface SessionStore {
   lastReason: string | null;
   // connect.progress 仅透传（不驱动状态），供调试/后续 UI 消费
   lastEvent: Record<string, unknown> | null;
+  // UC-04 A 档 T4（plan §3 裁定 3）：会话级 sendStart file_paths 快照——SendBridge
+  // 起跑成功处落档，「继续发送」按钮唯一消费源；与 senderStore 暂存区彻底解耦
+  //（A15：暂存清单无 session_id 关联且可被用户随时增删，禁作续传来源）。
+  // null = 无快照（按钮不渲染，不留灰按钮）；会话终态 completed/failed/cancelled 清 null。
+  lastSendPaths: string[] | null;
   set: (patch: Partial<Omit<SessionStore, "set">>) => void;
 }
 
@@ -157,6 +162,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   recvProgress: null,
   narrative: null,
   resumeHint: null,
+  lastSendPaths: null,
   receiverOnline: false,
   lastReason: null,
   lastEvent: null,
