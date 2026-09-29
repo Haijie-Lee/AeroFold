@@ -603,3 +603,57 @@ export function deviceIdGet(): Promise<string | null> {
 export function pendingFlashSet(active: boolean): Promise<void> {
   return invoke<void>("pending_flash_set", { active });
 }
+
+/* ---- UC-04 A 档 T2（C2/C1）：待续收枚举 + resume-state 上报 ---- */
+
+/** 待续收单文件（Rust PendingRecvFileState 同形镜像；serde camelCase 桥面；
+    bitmapRanges = (idx, crc) 数组对原样透传，禁合并）。 */
+export interface PendingRecvFile {
+  fileId: number;
+  name: string;
+  size: number;
+  contiguousOffset: number;
+  bitmapRanges: [number, number][];
+  verifiedOk: boolean;
+}
+
+/** 待续收单会话（Rust PendingRecvSession 同形镜像；磁盘残留 ∧ 服务端 paused 双条件）。 */
+export interface PendingRecvSession {
+  sessionId: string;
+  files: PendingRecvFile[];
+}
+
+/** 磁盘残留待续收会话列表（recv root 枚举 + 逐会话 session_get paused 过滤全在
+    Rust 侧；server 取 server_base 单源，前端零入参）。 */
+export function pendingRecvList(): Promise<PendingRecvSession[]> {
+  return invoke<PendingRecvSession[]>("pending_recv_list");
+}
+
+/** resume_state 入参（snake_case 形参面——PendingRecvFile 同构，调用方直接回传
+    pendingRecvList 的行；桥面映射收口在本薄层）。 */
+export interface ResumeStateFileIn {
+  file_id: number;
+  name: string;
+  size: number;
+  contiguous_offset: number;
+  bitmap_ranges: [number, number][];
+  verified_ok: boolean;
+}
+
+/** 逐文件上报续传进度（Rust 侧串行 POST /api/v1/sessions/{id}/resume-state ×N；
+    任一失败 reject 带「第 N 个文件」+ 服务端错误原文）。 */
+export function resumeState(sessionId: string, files: ResumeStateFileIn[]): Promise<void> {
+  // 桥映射：顶层参 camelCase（answerStart 同判例）；嵌套对象 serde 直解，逐字段
+  // snake→camel（file_id u8 → 桥面 number 原样，Rust 侧 to_string 出 wire）
+  return invoke<void>("resume_state", {
+    sessionId,
+    files: files.map((f) => ({
+      fileId: f.file_id,
+      name: f.name,
+      size: f.size,
+      contiguousOffset: f.contiguous_offset,
+      bitmapRanges: f.bitmap_ranges,
+      verifiedOk: f.verified_ok,
+    })),
+  });
+}

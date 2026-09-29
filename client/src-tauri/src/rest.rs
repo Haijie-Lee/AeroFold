@@ -74,6 +74,18 @@ pub(crate) struct TokenResponse {
     pub device_token: String,
 }
 
+/// resume-state 单文件请求体（UC-04 T2/C1；server sessions.go:456-461
+/// resumeStateRequest 四键逐字，勿抄 :463 转发载荷——后者多 session_id 键）。
+/// file_id 服务端为 string（M1 不查表校验）；contiguous_offset = int64 字节；
+/// bitmap_ranges 序列化为 [[idx,crc],…] 数组对（[u64;2] 与服务端 [2]uint64 同形）。
+#[derive(Serialize)]
+pub struct ResumeStateFile {
+    pub file_id: String,
+    pub contiguous_offset: i64,
+    pub bitmap_ranges: Vec<[u64; 2]>,
+    pub verified_ok: bool,
+}
+
 pub struct RestClient {
     http: reqwest::Client,
     /// 形如 `https://host`（无尾斜杠；构造时归一）。
@@ -164,6 +176,18 @@ impl RestClient {
     /// hotfix 十段增补——移除幂等 200 {}，无 404 面）。
     pub async fn authed_delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, CmdError> {
         self.authed_send(|tok| self.http.delete(self.url(path)).bearer_auth(tok))
+            .await
+    }
+
+    /// resume-state 上报（UC-04 T2/C1）：POST /api/v1/sessions/{id}/resume-state，
+    /// 401 自愈走 authed 统一层（调用方以 with_identity 构造 RestClient）。
+    /// 响应体即 `{}`——200 即成功；Value 承接（send() 要求 DeserializeOwned，禁 `()`）。
+    pub async fn resume_state(
+        &self,
+        session_id: &str,
+        body: &ResumeStateFile,
+    ) -> Result<serde_json::Value, CmdError> {
+        self.authed_post_json(&format!("/api/v1/sessions/{session_id}/resume-state"), body)
             .await
     }
 
