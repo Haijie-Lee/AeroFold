@@ -43,6 +43,8 @@
 
 | 产物 | 平台 | 大小 | SHA-256 | 构建机/时间 |
 |---|---|---|---|---|
+| AeroFold_0.2.2_x64-setup.exe | Windows x64 | 7,192,258 B | f500cca2f672e65efe175f3d22bf656c11094ad2a372148169163c9ad6bd9583 | 本机 / 2026-09-29 |
+| AeroFold_0.2.2_aarch64.dmg | macOS arm64 | 8,960,477 B | 05bc5f4560c4d7656c256146b007942751ce77f05fcf48e813378417e0b7afb8 | macmini / 2026-09-29（hdiutil UDZO；源=uc-04-resume-a 与 merge 79d9911 同源） |
 | AeroFold_0.2.1_x64-setup.exe | Windows x64 | 7,177,273 B | d2d54bb98564ffb527c88b4b8aa94fd9fb975a2a507bdf6916f3ae57f32fb7a4 | 本机 / 2026-09-29 |
 | AeroFold_0.2.1_aarch64.dmg | macOS arm64 | 8,919,010 B | e9319e05bc10bfe421af2a925c5497f01c4ae4fb8a6a5a54f41003e22b67f900 | macmini / 2026-09-29（hdiutil UDZO，staging 含 Applications 软链） |
 | AeroFold_0.2.0_x64-setup.exe | Windows x64 | 7,154,653 B | d7da4d6246ff23be977ef3d94db2987cd114c7b40745bd39f2712fb2184915a9 | 本机 / 2026-09-29 |
@@ -53,5 +55,6 @@
 
 > 构建方法：`cd client && npm run tauri build`（Windows 出 NSIS；macOS 出 app+dmg；平台 targets 由 tauri.{windows,macos}.conf.json overlay 控制）。构建机前置：node≥20+npm ci。
 > **macOS dmg SSH 无 GUI 会话路线（UC-02 实证 2026-09-29）**：`npm run tauri build -- --bundles app`（绕开 bundler 的 dmg AppleScript 步）→ staging（AeroFold.app + ln -s /Applications Applications）→ `hdiutil create -volname AeroFold -srcfolder <staging> -ov -format UDZO x.dmg`——零第三方依赖免 create-dmg，hdiutil 无 GUI 会话约束。
+> **UC-04 补充（2026-09-29）**：①macmini 非交互 SSH 不载 profile，`node: command not found`——脚本首行 `export PATH=/opt/homebrew/bin:$PATH`（homebrew node v26 ≥20 达标；nvm 里 v18 不可用）。②macmini 克隆有 tar 同步残留 untracked 文件会挡 `git checkout` 分支——脚本用 `git checkout -f`。③Windows worktree 里全新 release target ≈11G（F 盘曾被撑到 2.5MB 剩余，os error 112）——release 出包一律在主仓热缓存增量构建（合并后），worktree 只跑 dev 测试。
 >
 > **本网络构建要领（2026-09-28 实证）**：①tauri-cli 的 NSIS/WebView2 工具链下载器不吃 env 代理、github/go.microsoft 直连均拒——预置缓存三件到 `%LOCALAPPDATA%	auri\`：`NSIS\`（nsis-3.11.zip 解压后**扁平**置于 NSIS/ 根，makensis.exe 与 Bin/ 同层；nsis_tauri_utils.dll 放 `NSIS\Plugins-unicodedditional\`，sha1=75197FEE…）+ `MicrosoftEdgeWebview2Setup.exe`（fwlink 2124703）；注意缺任一必需文件会触发 bundler 整目录删除重建。②Git Bash 下静默安装必须 `MSYS_NO_PATHCONV=1`（`/S` 会被 MSYS 改写成路径，安装器进 GUI 挂起）。③SSH 驱动 macOS 打 dmg 时 create-dmg 的 Finder AppleScript 必超时（无 GUI 会话）——用 `--sandbox-safe` 且 staging 内勿预建 Applications 软链（脚本自建，重复即 ln 报错）。

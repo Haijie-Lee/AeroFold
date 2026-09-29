@@ -1634,9 +1634,7 @@ pub(crate) async fn pending_recv_list_core(
 ///（前端零 server 入参，ws_auth_frame 判例）；recv_root 与 answer_start 同源
 /// default_recv_root（plan §4-T2 钉定，禁另起派生）。
 #[tauri::command]
-pub async fn pending_recv_list(
-    app: tauri::AppHandle,
-) -> Result<Vec<PendingRecvSession>, CmdError> {
+pub async fn pending_recv_list(app: tauri::AppHandle) -> Result<Vec<PendingRecvSession>, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
     let recv_root = crate::recv_answer::default_recv_root(&app);
@@ -3365,11 +3363,8 @@ mod tests {
         id.save(&dir).unwrap();
 
         // 成功臂：两文件两击 200 {}（响应体即空对象）
-        let (base, log) = test_http::spawn_server(vec![
-            (200, "{}".to_string()),
-            (200, "{}".to_string()),
-        ])
-        .await;
+        let (base, log) =
+            test_http::spawn_server(vec![(200, "{}".to_string()), (200, "{}".to_string())]).await;
         let files = vec![
             PartFileStateIn {
                 file_id: 0,
@@ -3388,9 +3383,15 @@ mod tests {
                 verified_ok: false,
             },
         ];
-        resume_state_core(&http_client_test(), &dir, &base, "sess-resume000000000001", &files)
-            .await
-            .unwrap();
+        resume_state_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "sess-resume000000000001",
+            &files,
+        )
+        .await
+        .unwrap();
         let rec = log.lock().unwrap().clone();
         assert_eq!(rec.len(), 2, "逐文件串行 POST ×N");
         assert_eq!(
@@ -3402,7 +3403,10 @@ mod tests {
         let body0: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
         assert_eq!(body0["file_id"], "0");
         assert_eq!(body0["contiguous_offset"], 2_097_152);
-        assert_eq!(body0["bitmap_ranges"], serde_json::json!([[0, 11], [1, 22]]));
+        assert_eq!(
+            body0["bitmap_ranges"],
+            serde_json::json!([[0, 11], [1, 22]])
+        );
         assert_eq!(body0["verified_ok"], false);
         let body1: serde_json::Value = serde_json::from_str(&rec[1].body).unwrap();
         assert_eq!(body1["file_id"], "1");
