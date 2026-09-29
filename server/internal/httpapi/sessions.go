@@ -331,6 +331,53 @@ func rejectSessionHandler(d sessionDeps) http.HandlerFunc {
 	}
 }
 
+// completeSessionRequest POST /{id}/completion 请求体（UR-05 D4）。指针形态承载
+// 「缺字段」态：decodeJSON 裸 Decode 无 DisallowUnknownFields，缺字段静默零值——
+// nil 才能把「缺字段」与「0」分开（缺 → 400，0 合法）。
+type completeSessionRequest struct {
+	TransferredBytes *int64 `json:"transferred_bytes"`
+}
+
+// completeSessionHandler POST /api/v1/sessions/{id}/completion（UR-05）：当事方皆可
+// 上报（D1 双 party），活态直迁 completed + transferred_bytes/ended_at 落账；已
+// completed 幂等返回现记录（零事件），其余态 409（service Complete 三分语义）。
+// 响应 = newSessionResponse 10 字段（getSessionHandler 判例——非 accept 空对象面）。
+func completeSessionHandler(d sessionDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		deviceID, ok := authedDeviceID(w, r)
+		if !ok {
+			return
+		}
+		rec, ok := partyOr404(w, r, d, chi.URLParam(r, "id"), deviceID)
+		if !ok {
+			return
+		}
+		var req completeSessionRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		// 缺字段（nil）/负数 → 400 单一口径；非整数如 1.5 由解码错误天然 400（D4）
+		if req.TransferredBytes == nil || *req.TransferredBytes < 0 {
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "transferred_bytes must be a non-negative integer", nil)
+			return
+		}
+		rec, err := d.Sessions.Complete(r.Context(), rec.ID, *req.TransferredBytes, time.Now().UTC())
+		if errors.Is(err, session.ErrConflict) {
+			writeError(w, r, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not accept completion report", nil)
+			return
+		}
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil)
+			return
+		}
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, newSessionResponse(rec))
+	}
+}
+
 // filesUpsertHandler POST /api/v1/sessions/{id}/files（plan R-C2 认领；§7 时序 4
 // 逐字：decode → party → 状态门槛 → 批量与字段校验 → UpsertMetadata → 200 {}）。
 // 元数据声明端点：直连路径下仅登记元数据、数据不经此接口（SRS §6.5 端点表

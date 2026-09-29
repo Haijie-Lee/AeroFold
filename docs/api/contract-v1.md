@@ -1,5 +1,6 @@
-# AeroFold API 契约 v1.3（定版）
+# AeroFold API 契约 v1.4（定版）
 
+> 版本：v1.4（2026-09-29，UR-05 MINOR：§3.6 completion 端点首载）
 > 版本：v1.3（2026-09-28，UR-01 REVISION/MINOR：§3.8 /history 响应 schema 首载）
 > 版本：v1.2（2026-09-26，U-C-01 REVISION/MINOR：§2.2 新增 IDEMPOTENCY_CONFLICT/§2.4 Idempotency-Key 实施状态翻正/§3 /sessions/{id}/path measured_mbps 上界）
 > 基线：AeroFold SRS v0.7 §6.5 / §6.6 / §6.1 / §8.2；本文档为接口**规范源**，SRS §6.5/§6.6 降级为摘要——冲突以本契约为准（裁决 R-CONTRACT-1）。
@@ -140,6 +141,7 @@
 | `POST` | `/sessions/{id}/path` | 建链结果上报（C5）：`{path_type, measured_mbps, rtt_ms}`，`path_type ∈ lan\|ipv6\|udp_punch\|tcp_punch\|relay`；`measured_mbps ∈ [0, 100000]`，违则 400 VALIDATION_FAILED（details.fields[0]="measured_mbps"）；用于成本归因/排障/配额 |
 | `POST` | `/sessions/{id}/resume-state` | 接收端上报续传状态：`{file_id, contiguous_offset, bitmap_ranges, verified_ok}`，云端转发发送端 |
 | `POST` | `/sessions/{id}/files` | 声明文件元数据 `{rel_path, size, hash}`；直连路径仅控制面登记，数据不经此接口 |
+| `POST` | `/sessions/{id}/completion` | 完成上报（当事方皆可，幂等）：`{"transferred_bytes": ≥0 整数}` → `200` 会话记录（同 GET 形）；活态（accepted/connecting/transferring/verifying）直迁 completed 并落 ended_at/transferred_bytes；pending/paused/awaiting_consent/relay_verifying 及终态 `409 SESSION_STATE_CONFLICT`；非当事方 `404`；body 缺/负/非整数 `400` |
 | `GET` | `/stun/credentials` | （可选）自建 STUN 临时凭据；STUN 本身走标准协议不经业务网关 |
 | `POST` | `/sessions/{id}/relay-usage` | 上报本端中继用量（FR-8.11，U-M2-06）：`{reporter:"host"\|"guest", bytes:<int64>0}`；`reporter` 为闭集且必须与调用方会话角色一致（sender 只能报 `host`，receiver 只能报 `guest`，防代报多算）。→ `200 {recorded:true, left:<int64>}`；同会话同报告方重放 = 幂等吸收 `200 {recorded:false, left:<int64>}`（left 与成功态对称恒返回——终审 Minor 处置）（上报语义是「通知」非「创建资源」，故 200 非 409）。错误：404 非当事方/会话不存在；400 `VALIDATION_FAILED`（`reporter` 闭集外/角色不匹配/`bytes`≤0）；503 `INTERNAL_ERROR`（PG 不可用，账未落，客户端可重试——上报路径不做 fail-open） |
 | `GET` | `/sessions/{id}/relay-usage` | 当事方中继配额余量查询（FR-8.11，U-M2-06）→ `200 {quota_bytes:<int64>, used:<int64>, left:<int64>, unlimited:<bool>}`；`used` 为当月账面直出、`quota_bytes` 为配置值直出（禁 used+left 反推）；配额未配置（quota=0）→ `unlimited:true`。错误：404 非当事方/会话不存在；503 `INTERNAL_ERROR`（PG 不可用——查询路径如实错误面，不做 fail-open 假 200） |
@@ -159,7 +161,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/history` | 传输历史，`cursor`/`limit` 分页（本设备为 sender **或** receiver 的会话双向投影）。查询参数：`cursor`（不透明分页游标，首页省略）、`limit`（缺省 50，上限 200，超出钳制）。响应 `200`：`{"items":[{session_id, role:"sender"\|"receiver", peer_device_id, key_type, state, path_type:null\|"lan"\|"ipv4_punch"\|"tcp_punch"\|"ipv6"\|"relay", total_bytes, transferred_bytes, created_at, accepted_at:null, ended_at:null}], "next_cursor":null\|"..."}`；`items` 按 `created_at` 倒序；无更多页 `next_cursor:null`。错误：401 未鉴权；400 `VALIDATION_FAILED`（`cursor` 畸形 message="malformed cursor"/`limit` 非整数）【UR-01 2026-09-28 首载】 |
+| `GET` | `/history` | 传输历史，`cursor`/`limit` 分页（本设备为 sender **或** receiver 的会话双向投影）。查询参数：`cursor`（不透明分页游标，首页省略）、`limit`（缺省 50，上限 200，超出钳制）。响应 `200`：`{"items":[{session_id, role:"sender"\|"receiver", peer_device_id, key_type, state, path_type:null\|"lan"\|"ipv4_punch"\|"tcp_punch"\|"ipv6"\|"relay", total_bytes, transferred_bytes, created_at, accepted_at:null, ended_at:null}], "next_cursor":null\|"..."}`；`items` 按 `created_at` 倒序；无更多页 `next_cursor:null`。错误：401 未鉴权；400 `VALIDATION_FAILED`（`cursor` 畸形 message="malformed cursor"/`limit` 非整数）【UR-01 2026-09-28 首载】。state=completed 由完成上报落定（UR-05），transferred_bytes 为上报权威值；其下历史账面为服务端已知态 |
 
 ### 3.9 体检（/diag/*，【新增·G2】用户裁定 2026-09-21）
 
@@ -247,6 +249,7 @@
 | 限流（§2.3） | §6.1.2、NFR-4.3 |
 | 错误码 `QUOTA_EXCEEDED` | C10、§8.2 配额 |
 | 中继用量上报与配额余量（§3.6 `relay-usage` 两端点） | FR-8.11、C10、§8.2 配额 |
+| 会话完成上报（§3.6 `completion` 端点） | C3（收端权威终态账本）；直迁边为 UR-05 增量、非 SRS 边（0.2.0 回归实证补落） |
 
 ---
 *U-M0-02 产出；2026-09-24 契约出仓固化（ADR-0002）。修订走 campaign REVISION 模式（§0 变更流程）。*
@@ -259,3 +262,5 @@
 
 > 2026-09-26 U-C-01（REVISION/MINOR）：§2.2 新增 `IDEMPOTENCY_CONFLICT` 409；§2.4 Idempotency-Key 实施状态翻正（三端点执法已上线）；§3 `/sessions/{id}/path` 增 measured_mbps ∈ [0, 100000] 上界（KI-015）。
 > 2026-09-28 UR-01（REVISION/MINOR）：§3.8 `/history` 响应 schema 首次入契（11 字段行+role 双向+keyset 分页语义+错误码面）；服务端实现同批落地（internal/history 包+integration 六场景）。版本 v1.2→v1.3。
+
+> 2026-09-29 UR-05（REVISION/MINOR）：§3.6 新增 POST `/sessions/{id}/completion` 完成上报端点（当事方皆可、语义幂等：活态 accepted/connecting/transferring/verifying 直迁 completed 并落 ended_at/transferred_bytes，门槛外态 409，非当事方 404，body 缺/负/非整数 400）；§3.8 history 行补 completed 落账语义；§6 追溯矩阵加行；服务端实现同批落地（state 三直迁边+Service.Complete+integration 五场景）。版本 v1.3→v1.4。

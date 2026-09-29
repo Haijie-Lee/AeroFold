@@ -286,6 +286,9 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			sr.Get("/{id}", getSessionHandler(sdeps))
 			sr.Post("/{id}/accept", acceptSessionHandler(sdeps))
 			sr.Post("/{id}/reject", rejectSessionHandler(sdeps))
+			// POST completion（UR-05）：完成上报直迁 completed；幂等在语义层（D1），
+			// 不进幂等键执法——accept/reject 同形态裸挂
+			sr.Post("/{id}/completion", completeSessionHandler(sdeps))
 			// POST files（U-M1-04 R-C2）：Files 缺席不挂本路由（devices 组 presence
 			// 子组先例——组内追加路由以自身依赖为挂载前置，不影响既有三路由）
 			if cfg.Files != nil {

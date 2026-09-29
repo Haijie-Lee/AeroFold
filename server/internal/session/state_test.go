@@ -1,7 +1,7 @@
 package session
 
-// 状态机纯函数表驱动测试（plan Task 4 步骤④，TDD 先红后绿）：23 条转移逐字
-// SRS §5.4 边表（:1635-1657 = 2 条入口边 + 21 条状态边）、brief 逐条非法边拒绝
+// 状态机纯函数表驱动测试（plan Task 4 步骤④，TDD 先红后绿）：23 条 SRS + 3 条
+// UR-05 完成上报边（SRS §5.4 边表 :1635-1657 = 2 条入口边 + 21 条状态边）、brief 逐条非法边拒绝
 //（含 paused → connecting——R-Q7 撤销裁定钉死该边不存在）、13×13 闭世界核查、
 // Terminal 五态、ValidState 全 13 态与拼写负向、NewID 形态、常量数值哨兵
 //（R-CONTRACT-4 豁免句：断言即文档）。纯内存，无 DB 依赖（无 tag 单测）。
@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// transitions 为 23 条转移的完整登记（plan §7 图逐行）。entry 行 = [*] 入口边，
+// transitions 为 23 条 SRS + 3 条 UR-05 完成上报边的完整登记（plan §7 图逐行 +
+// UR-05 D2 直迁边三行）。entry 行 = [*] 入口边，
 // 无 from 形态故 Can 恒 false——落库入口由 Create 承担（集成测试断言两初态）。
 var transitions = []struct {
 	from, to string
@@ -42,13 +43,16 @@ var transitions = []struct {
 	{StateVerifying, StateTransferring, false, true},         // 校验失败，重传异常分片
 	{StateTransferring, StateFailed, false, true},            // 重试超限
 	{StateTransferring, StateExpired, false, true},           // 空闲超时
+	{StateAccepted, StateCompleted, false, true},             // UR-05 D2（非 SRS 边——完成上报直迁）
+	{StateConnecting, StateCompleted, false, true},           // UR-05 D2（非 SRS 边——完成上报直迁）
+	{StateTransferring, StateCompleted, false, true},         // UR-05 D2（非 SRS 边——完成上报直迁）
 }
 
-// TestCanAllTransitions 逐条走查 23 行：21 条状态边 Can 必真；2 条入口边 Can 必假
-// （[*] 不是状态，入口属 Create 职责）。行数守卫防登记表与 SRS 边表漂移。
+// TestCanAllTransitions 逐条走查 26 行：24 条状态边 Can 必真；2 条入口边 Can 必假
+// （[*] 不是状态，入口属 Create 职责）。行数守卫防登记表与 SRS+UR-05 边表漂移。
 func TestCanAllTransitions(t *testing.T) {
-	if len(transitions) != 23 {
-		t.Fatalf("登记行数 = %d, want 23（SRS §5.4 边表 :1635-1657 逐行）", len(transitions))
+	if len(transitions) != 26 {
+		t.Fatalf("登记行数 = %d, want 26（SRS §5.4 边表 :1635-1657 逐行 + UR-05 直迁边 3 行）", len(transitions))
 	}
 	canCount := 0
 	for _, tr := range transitions {
@@ -59,12 +63,12 @@ func TestCanAllTransitions(t *testing.T) {
 			canCount++
 		}
 	}
-	if canCount != 21 {
-		t.Fatalf("状态边数 = %d, want 21（23 条转移 = 21 状态边 + 2 入口边）", canCount)
+	if canCount != 24 {
+		t.Fatalf("状态边数 = %d, want 24（26 条转移 = 24 状态边 + 2 入口边）", canCount)
 	}
 }
 
-// TestCanClosedWorld 全 13×13 交叉积闭世界核查：邻接表恰 21 条边、集合外恒 false。
+// TestCanClosedWorld 全 13×13 交叉积闭世界核查：邻接表恰 24 条边、集合外恒 false。
 // 任何未来误加边（如「宽容边集」回潮）在此炸出——这是 R-Q7 的机器钉子。
 func TestCanClosedWorld(t *testing.T) {
 	flat := map[string]bool{}
@@ -79,8 +83,8 @@ func TestCanClosedWorld(t *testing.T) {
 			flat[from+"->"+to] = true
 		}
 	}
-	if len(flat) != 21 {
-		t.Fatalf("邻接表边数 = %d, want 21", len(flat))
+	if len(flat) != 24 {
+		t.Fatalf("邻接表边数 = %d, want 24", len(flat))
 	}
 	for _, tr := range transitions {
 		if tr.entry {
@@ -93,7 +97,7 @@ func TestCanClosedWorld(t *testing.T) {
 	for _, from := range allStates {
 		for _, to := range allStates {
 			if got, want := Can(from, to), flat[from+"->"+to]; got != want {
-				t.Errorf("Can(%q, %q) = %v, want %v（闭世界：仅边表 21 条为真）", from, to, got, want)
+				t.Errorf("Can(%q, %q) = %v, want %v（闭世界：仅边表 24 条为真）", from, to, got, want)
 			}
 		}
 	}

@@ -521,6 +521,19 @@ export function sessionReject(server: string, sessionId: string, reason: string)
   return invoke<void>("session_reject", { server, sessionId, reason });
 }
 
+/** 会话完成上报（UR-05）：收端 session-done 时调用；幂等面在服务端。 */
+export function sessionComplete(
+  server: string,
+  sessionId: string,
+  transferredBytes: number,
+): Promise<unknown> {
+  return invoke<unknown>("session_complete", {
+    server,
+    sessionId,
+    transferredBytes,
+  });
+}
+
 /* ---- 2026-09-28 hotfix（十一段）：诊断文件日志 invoke 面 ----
    弹窗链五轮热修后仍间歇不通，埋点统一经 diag_trace 落盘壳内文件
    （%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log）。G4/G3 红线：msg 由调用方

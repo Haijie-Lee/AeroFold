@@ -632,6 +632,40 @@ pub async fn session_reject(
     session_reject_core(&client, &dir, &server, &session_id, &reason).await
 }
 
+/// session_complete 内核：POST /api/v1/sessions/{id}/completion body
+/// {transferred_bytes} → 200 会话记录（UR-05：响应即弃——幂等面在服务端 D1，收端
+/// 钩子失败静默不冒泡）；409 SESSION_STATE_CONFLICT（pending/paused 等门槛外态）/
+/// 400 VALIDATION_FAILED 信封透传。
+pub(crate) async fn session_complete_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+    transferred_bytes: i64,
+) -> Result<(), CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_post_json::<serde_json::Value>(
+        &format!("/api/v1/sessions/{session_id}/completion"),
+        &serde_json::json!({ "transferred_bytes": transferred_bytes }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// session_complete 壳：App.tsx session-done 臂消费（UR-05 T2；server+session_id+
+/// transferred_bytes 入参同 session_reject 三件判例）。AppHandle 壳不入单测（⑤ 判例）。
+#[tauri::command]
+pub async fn session_complete(
+    server: String,
+    session_id: String,
+    transferred_bytes: i64,
+    app: tauri::AppHandle,
+) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    session_complete_core(&client, &dir, &server, &session_id, transferred_bytes).await
+}
+
 // ---- U-P-03 T1：开机自启翻转（OS 注册项真源 + settings 镜像同步） ----
 
 /// toggle_autostart 壳（U-P-03 T1/plan §4）：先翻 OS 自启注册项（tauri-plugin-autostart
@@ -2925,6 +2959,60 @@ mod tests {
         let err = session_accept_core(&http_client_test(), &dir, &base, "sess_old000000000000")
             .await
             .unwrap_err();
+        assert_eq!(err.code, "SESSION_STATE_CONFLICT");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ㉗ session_complete（UR-05 T2）：路径含 /completion + body transferred_bytes
+    /// 键值 + Bearer 在档（200 会话记录响应即弃）；409 SESSION_STATE_CONFLICT 信封
+    /// 透传（pending/paused 等门槛外态）。
+    #[tokio::test]
+    async fn session_complete_path_body_and_passthrough() {
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"session_id":"sess_cmp000000000000","state":"completed","key_type":"temp","total_bytes":1000,"transferred_bytes":454,"pause_reason":null,"reject_reason":null,"created_at":"2026-09-29T10:00:00Z","accepted_at":null,"ended_at":"2026-09-29T10:05:00Z"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("sesscmp");
+        let mut id = identity::generate();
+        id.device_id = "dev_sesscmp0000000000".to_string();
+        id.token = "tok-cmp".to_string();
+        id.save(&dir).unwrap();
+        session_complete_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "sess_cmp000000000000",
+            454,
+        )
+        .await
+        .unwrap();
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(rec[0]
+            .head
+            .starts_with("POST /api/v1/sessions/sess_cmp000000000000/completion"));
+        assert!(rec[0].head.contains("Bearer tok-cmp"));
+        let sent: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(sent["transferred_bytes"], 454);
+        fs::remove_dir_all(&dir).ok();
+
+        // 错误臂：409 SESSION_STATE_CONFLICT 信封透传（门槛外态面）
+        let (base, _log) = test_http::spawn_server(vec![(
+            409,
+            r#"{"error":"SESSION_STATE_CONFLICT","message":"session state does not accept completion report"}"#.to_string(),
+        )])
+        .await;
+        let dir = temp_dir("sesscmp-409");
+        let mut id = identity::generate();
+        id.device_id = "dev_sesscmp40900000000".to_string();
+        id.token = "tok-cmp".to_string();
+        id.save(&dir).unwrap();
+        let err =
+            session_complete_core(&http_client_test(), &dir, &base, "sess_old000000000000", 0)
+                .await
+                .unwrap_err();
         assert_eq!(err.code, "SESSION_STATE_CONFLICT");
         fs::remove_dir_all(&dir).ok();
     }
