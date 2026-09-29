@@ -141,7 +141,9 @@ export default function SessionCard() {
           stun_servers: offer.stun_servers,
         });
       } catch (err) {
-        setResumeErr(maskSids(toCmdError(err).message));
+        // 契约 code 前缀 + 原文截断，与 InboxScreen「继续」错误行同形态
+        const e = toCmdError(err);
+        setResumeErr(`${e.code}：${maskSids(e.message)}`);
       } finally {
         setResuming(false);
       }

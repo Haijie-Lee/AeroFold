@@ -1619,10 +1619,11 @@ pub(crate) async fn pending_recv_list_core(
             }),
             Ok(_) => {}
             Err(e) => eprintln!(
-                "pending_recv_list: skip {}…: {} {}",
+                // G3：只打 code 不打 message——Transport 臂 message 含 reqwest URL
+                //（…/sessions/{sid}），原样打会把全量 sid 带进日志（review P1）
+                "pending_recv_list: skip {}…: {}",
                 p.session_id.chars().take(8).collect::<String>(),
-                e.code,
-                e.message
+                e.code
             ),
         }
     }
