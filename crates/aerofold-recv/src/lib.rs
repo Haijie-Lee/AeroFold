@@ -13,6 +13,7 @@
 //! - [`event`]：RecvEvent/RecvEventSink 事件面（plan §4 C-6 逐字）
 //! - [`report`]：RecvReport 会话结算
 //! - [`store`]：RecvStore SQLite 位图持久化（plan §4 C-3 逐字段 DDL）
+//! - [`enum_sessions`]：recv root 残留会话枚举+位图导出（UC-04 T1/E2，禁副作用枚举）
 //! - [`partfile`]：PartFile .part 定位写入器（plan §4 C-4：seek 写/逐片 flush/转正 rename）
 //! - [`session`]：run_recv 会话核心（plan §4 C-5 完整环——对账段 + CHUNK/ACK 批双触发/
 //!   DONE/VERIFY 单任务 select! 环 + VERIFY-fail 刷新位图重收环 + F6 转正/恢复幂等）
@@ -20,6 +21,7 @@
 //!   全经 `aerofold_wire`（GC-B2：本 crate 禁自写编解码）
 
 pub mod config;
+pub mod enum_sessions;
 pub mod error;
 pub mod event;
 pub mod partfile;
@@ -28,6 +30,7 @@ pub mod session;
 pub mod store;
 
 pub use config::RecvConfig;
+pub use enum_sessions::{PartFileState, PartSessionSummary, list_part_sessions};
 pub use error::RecvError;
 pub use event::{RecvEvent, RecvEventSink, VecSink};
 pub use partfile::PartFile;
