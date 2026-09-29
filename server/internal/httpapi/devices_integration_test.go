@@ -26,8 +26,11 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/history"
 	"github.com/Haijie-Lee/AeroFold/server/internal/httpapi"
 	"github.com/Haijie-Lee/AeroFold/server/internal/keys"
+	"github.com/Haijie-Lee/AeroFold/server/internal/presence"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
+	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
+	"github.com/Haijie-Lee/AeroFold/server/internal/ws"
 )
 
 // newIntegrationServer 组装真实栈：NewPool → Migrate → 随机 seed Signer → NewRouter → httptest。
@@ -71,9 +74,17 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *store.Pool) {
 	// History 注入（UR-01）：integration 自建 Router 不经 main.go——缺席则
 	// /api/v1/history 在测试栈静默不挂载（生产接线盲区的测试侧镜像，彩排 F1）
 	historySvc := &history.Service{DB: pool}
+	// 会话三件注入（UR-05 补，main.go:266-272 生产判例同形）：/api/v1/sessions
+	// 组挂载门槛 = Sessions/Hub/Presence 非 nil——缺席则整个会话路由组在测试栈
+	// 不挂载，会话 HTTP 面全部落 chi 默认 404（completion 集成测试首打即暴露）。
+	// presence.Redis 留空：completion 面不触 Redis，presence 端点不在本测试射程
+	sessionSvc := &session.Service{DB: pool}
+	hub := ws.NewHub()
+	presenceSvc := &presence.Service{DB: pool}
 	mux, err := httpapi.NewRouter(httpapi.Config{
 		Version: "it-v1", Pool: pool, Signer: signer, Limiter: limiter,
 		Keys: keySvc, Allowlist: allowSvc, Auditor: auditor, History: historySvc,
+		Sessions: sessionSvc, Presence: presenceSvc, Hub: hub,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
