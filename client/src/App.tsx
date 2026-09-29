@@ -35,6 +35,7 @@ import { CheckupScreen } from "./screens/CheckupScreen";
 import { SenderHistoryScreen } from "./screens/SenderHistoryScreen";
 import { ReceiverHistoryScreen } from "./screens/ReceiverHistoryScreen";
 import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
+import { InboxScreen } from "./screens/InboxScreen";
 import Onboarding from "./components/ui/Onboarding";
 import AwaitingConsentDialog from "./components/session/AwaitingConsentDialog";
 import PresenceIndicator from "./components/ui/PresenceIndicator";
@@ -69,6 +70,7 @@ const ENDS: Record<EndId, EndConfig> = {
     sideTitle: "AEROFOLD · 接收端",
     nav: [
       { id: "standby", label: "待命", cap: "密钥 · 白名单 · 常驻" },
+      { id: "inbox", label: "收件箱", cap: "确认 · 进度 · 待续收" },
       { id: "recv-history", label: "接收历史", cap: "FR-5.7 · 残留清理" },
       { id: "recv-settings", label: "设置", cap: "存放路径 · 密钥 · 续传" },
     ],
@@ -82,6 +84,7 @@ const SCREENS: Record<ViewId, () => JSX.Element> = {
   "send-history": SenderHistoryScreen,
   "send-settings": SettingsScreen,
   standby: ReceiveScreen,
+  inbox: InboxScreen,
   "recv-history": ReceiverHistoryScreen,
   "recv-settings": ReceiverSettingsScreen,
 };
