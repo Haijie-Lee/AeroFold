@@ -244,7 +244,10 @@ pub fn run() {
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）
-            commands::session_complete
+            commands::session_complete,
+            // UC-04 A 档 T2（C2/C1）：待续收枚举 + resume-state 上报（收件箱「继续」腿）
+            commands::pending_recv_list,
+            commands::resume_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

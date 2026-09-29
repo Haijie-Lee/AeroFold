@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::identity::{self, IdentityError};
 // C-1 换票 wire 面单源 rest.rs（七段下沉 refresh 链时迁出；注册链同消费）
 use crate::rest::{
-    self, ChallengeRequest, ChallengeResponse, RestClient, RestError, TokenRequest, TokenResponse,
+    self, ChallengeRequest, ChallengeResponse, RestClient, RestError, ResumeStateFile,
+    TokenRequest, TokenResponse,
 };
 
 /// C-4 逐字：`DeviceInfo{device_id, created}`（serde 字段名=JSON 形态）。
@@ -1561,6 +1562,149 @@ pub async fn device_id_get(app: tauri::AppHandle) -> Result<Option<String>, CmdE
     Ok(device_id_get_core(&dir))
 }
 
+// ---- UC-04 A 档 T2（C2/C1）：待续收枚举 + resume-state 上报 ----
+
+/// 待续收单文件投影（aerofold-recv T1 `PartFileState` 同构出站面；serde camelCase
+/// 桥面——invoke.ts `PendingRecvFile` 同形镜像；bitmap_ranges 保持 (idx,crc) 数组对
+/// 原样透传，禁合并）。
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRecvFileState {
+    pub file_id: u8,
+    pub name: String,
+    pub size: u64,
+    pub contiguous_offset: u64,
+    pub bitmap_ranges: Vec<(u32, u32)>,
+    pub verified_ok: bool,
+}
+
+/// 待续收单会话投影（aerofold-recv T1 `PartSessionSummary` 同构出站面）。
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRecvSession {
+    pub session_id: String,
+    pub files: Vec<PendingRecvFileState>,
+}
+
+/// pending_recv_list 内核（UC-04 T2/C2）：recv root 磁盘枚举（aerofold-recv
+/// list_part_sessions）→ 逐会话 session_get 过滤 → 只留服务端态 paused（防御条款：
+/// 「磁盘有残片 ∧ 服务端 paused」双条件，非 paused 不进列表）。单会话查询失败只跳过
+/// 该会话留痕（G3：sid 截 8）——陈旧磁盘目录（服务端已清）不许拖死整表，与 T1
+/// 「损坏目录跳过」同判。
+pub(crate) async fn pending_recv_list_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    recv_root: &Path,
+) -> Result<Vec<PendingRecvSession>, CmdError> {
+    let parts = aerofold_recv::list_part_sessions(recv_root)
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    let mut out = Vec::new();
+    for p in parts {
+        match session_get_core(client, dir, server, &p.session_id).await {
+            Ok(info) if info.state == "paused" => out.push(PendingRecvSession {
+                session_id: p.session_id,
+                files: p
+                    .files
+                    .into_iter()
+                    .map(|f| PendingRecvFileState {
+                        file_id: f.file_id,
+                        name: f.name,
+                        size: f.size,
+                        contiguous_offset: f.contiguous_offset,
+                        bitmap_ranges: f.bitmap_ranges,
+                        verified_ok: f.verified_ok,
+                    })
+                    .collect(),
+            }),
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                // G3：只打 code 不打 message——Transport 臂 message 含 reqwest URL
+                //（…/sessions/{sid}），原样打会把全量 sid 带进日志（review P1）
+                "pending_recv_list: skip {}…: {}",
+                p.session_id.chars().take(8).collect::<String>(),
+                e.code
+            ),
+        }
+    }
+    Ok(out)
+}
+
+/// pending_recv_list 壳：InboxScreen 待续收表消费。server 取 server_base() 单源
+///（前端零 server 入参，ws_auth_frame 判例）；recv_root 与 answer_start 同源
+/// default_recv_root（plan §4-T2 钉定，禁另起派生）。
+#[tauri::command]
+pub async fn pending_recv_list(
+    app: tauri::AppHandle,
+) -> Result<Vec<PendingRecvSession>, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    let recv_root = crate::recv_answer::default_recv_root(&app);
+    pending_recv_list_core(&client, &dir, &server_base(), &recv_root).await
+}
+
+/// resume-state 入参（aerofold-recv T1 `PartFileState` 同构入站面；serde camelCase
+/// 桥面——invoke.ts `resumeState` 薄层做 snake→camel 映射后直传）。name/size 随同构
+/// 面透传（前端零变换回传 pendingRecvList 行），wire 四键在 core 侧摘取。
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PartFileStateIn {
+    pub file_id: u8,
+    #[allow(dead_code)] // 同构直传面：桥面携带、wire 不消费（防 never-read 告警）
+    pub name: String,
+    #[allow(dead_code)] // 同上
+    pub size: u64,
+    pub contiguous_offset: i64,
+    pub bitmap_ranges: Vec<[u64; 2]>,
+    pub verified_ok: bool,
+}
+
+/// resume_state 内核（UC-04 T2/C1）：逐文件串行 POST resume-state（§3 裁定 2——
+/// 端点单文件粒度，零服务端改动）。任一失败整体 Err 带「第 N 个文件 + 错误原文」
+///（code 保服务端契约码原样，CONVENTIONS 优先级 1）；已成功文件不回滚（服务端
+/// transferring 态幂等可重入，sessions.go:626 状态门含 transferring）。
+pub(crate) async fn resume_state_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+    files: &[PartFileStateIn],
+) -> Result<(), CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    for (i, f) in files.iter().enumerate() {
+        // file_id 桥面 u8 → wire string（服务端 resumeStateRequest.FileID 为 string，
+        // sessions.go:456-461 逐字；M1 不查表校验）
+        rest.resume_state(
+            session_id,
+            &ResumeStateFile {
+                file_id: f.file_id.to_string(),
+                contiguous_offset: f.contiguous_offset,
+                bitmap_ranges: f.bitmap_ranges.clone(),
+                verified_ok: f.verified_ok,
+            },
+        )
+        .await
+        .map_err(|e| CmdError {
+            code: e.code,
+            message: format!("第 {} 个文件 resume-state 上报失败：{}", i + 1, e.message),
+        })?;
+    }
+    Ok(())
+}
+
+/// resume_state 壳：InboxScreen「继续」消费。server 取 server_base() 单源（同
+/// pending_recv_list 判例）。
+#[tauri::command]
+pub async fn resume_state(
+    app: tauri::AppHandle,
+    session_id: String,
+    files: Vec<PartFileStateIn>,
+) -> Result<(), CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    resume_state_core(&client, &dir, &server_base(), &session_id, &files).await
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
@@ -3097,5 +3241,206 @@ mod tests {
         assert!(crate::TRAY_PENDING.load(Ordering::Relaxed));
         super::pending_flash_set(false);
         assert!(!crate::TRAY_PENDING.load(Ordering::Relaxed));
+    }
+
+    // ---- UC-04 A 档 T2 壳测试（沿 fetch_relay_offer_core mock server 判例）----
+
+    /// ㉙ pending_recv_list_core paused 臂：磁盘残留 ∧ 服务端 paused 才进表；字段
+    /// 同构透传（contiguous_offset = 2 片 × 1_048_576）；GET path/Bearer 逐字。
+    #[tokio::test]
+    async fn pending_recv_list_paused_with_disk_state() {
+        let dir = temp_dir("pendlist");
+        let mut id = identity::generate();
+        id.device_id = "dev_pendlist00000000000".to_string();
+        id.token = "tok-pend".to_string();
+        id.save(&dir).unwrap();
+
+        // recv root 种残留会话甲：两分片已收（T1 判例同款建库）
+        let recv_root = temp_dir("pendroot");
+        use aerofold_wire::transfer::HelloFile;
+        let mut store =
+            aerofold_recv::RecvStore::open(&recv_root, "sess-pend0000000000001").unwrap();
+        store
+            .init_files(
+                &[HelloFile {
+                    file_id: 0,
+                    name: "a.bin".to_string(),
+                    size: 4096,
+                    blake3: "0".repeat(64),
+                }],
+                1_048_576,
+            )
+            .unwrap();
+        store.record_chunk(0, 0, 11).unwrap();
+        store.record_chunk(0, 1, 22).unwrap();
+        drop(store);
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"session_id":"sess-pend0000000000001","state":"paused","key_type":"temp","total_bytes":4096,"transferred_bytes":2097152,"pause_reason":"peer-offline","reject_reason":null,"created_at":"2026-09-29T00:00:00Z","accepted_at":null,"ended_at":null}"#
+                .to_string(),
+        )])
+        .await;
+        let out = pending_recv_list_core(&http_client_test(), &dir, &base, &recv_root)
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 1, "磁盘+paused 双条件命中");
+        assert_eq!(out[0].session_id, "sess-pend0000000000001");
+        assert_eq!(out[0].files.len(), 1);
+        let f = &out[0].files[0];
+        assert_eq!(f.file_id, 0);
+        assert_eq!(f.name, "a.bin");
+        assert_eq!(f.size, 4096);
+        assert_eq!(f.contiguous_offset, 2_097_152, "2 片 × chunk_size 换算");
+        assert_eq!(f.bitmap_ranges, vec![(0, 11), (1, 22)]);
+        assert!(!f.verified_ok);
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "恰一次 session_get");
+        assert_eq!(rec[0].path, "/api/v1/sessions/sess-pend0000000000001");
+        assert!(rec[0].head.contains("Bearer tok-pend"));
+        fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&recv_root).ok();
+    }
+
+    /// ㉚ pending_recv_list_core 负两臂：服务端 completed（非 paused）不进表但请求
+    /// 发出；空 recv root 空表且零出站（磁盘枚举先于 REST）。
+    #[tokio::test]
+    async fn pending_recv_list_excludes_non_paused_and_empty_root() {
+        let dir = temp_dir("pendlist-neg");
+        let mut id = identity::generate();
+        id.device_id = "dev_pendlistneg00000000".to_string();
+        id.token = "tok-pend".to_string();
+        id.save(&dir).unwrap();
+
+        let (base, log) = test_http::spawn_server(vec![(
+            200,
+            r#"{"session_id":"sess-done00000000000001","state":"completed","key_type":"temp","total_bytes":4096,"transferred_bytes":4096,"pause_reason":null,"reject_reason":null,"created_at":"2026-09-29T00:00:00Z","accepted_at":"2026-09-29T00:01:00Z","ended_at":"2026-09-29T00:02:00Z"}"#
+                .to_string(),
+        )])
+        .await;
+        let recv_root = temp_dir("pendroot-neg");
+        use aerofold_wire::transfer::HelloFile;
+        let mut store =
+            aerofold_recv::RecvStore::open(&recv_root, "sess-done00000000000001").unwrap();
+        store
+            .init_files(
+                &[HelloFile {
+                    file_id: 0,
+                    name: "a.bin".to_string(),
+                    size: 4096,
+                    blake3: "0".repeat(64),
+                }],
+                1_048_576,
+            )
+            .unwrap();
+        store.record_chunk(0, 0, 11).unwrap();
+        drop(store);
+
+        let out = pending_recv_list_core(&http_client_test(), &dir, &base, &recv_root)
+            .await
+            .unwrap();
+        assert!(out.is_empty(), "completed 不进待续收表（防御条款 1）");
+        assert_eq!(log.lock().unwrap().len(), 1, "查询仍发出（过滤在响应侧）");
+
+        let empty_root = temp_dir("pendroot-empty");
+        let out = pending_recv_list_core(&http_client_test(), &dir, &base, &empty_root)
+            .await
+            .unwrap();
+        assert!(out.is_empty(), "空 root = 零残留");
+        fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&recv_root).ok();
+        fs::remove_dir_all(&empty_root).ok();
+    }
+
+    /// ㉛ resume_state_core 逐文件串行 POST：两文件两请求、路径/体形逐字（file_id
+    /// string、bitmap_ranges [[idx,crc],…]）；第二文件 409 → Err 带序号「第 2 个
+    /// 文件」+ 契约码原样；首文件体不受影响。
+    #[tokio::test]
+    async fn resume_state_posts_per_file_and_fails_with_index() {
+        let dir = temp_dir("resume-state");
+        let mut id = identity::generate();
+        id.device_id = "dev_resume0000000000000".to_string();
+        id.token = "tok-resume".to_string();
+        id.save(&dir).unwrap();
+
+        // 成功臂：两文件两击 200 {}（响应体即空对象）
+        let (base, log) = test_http::spawn_server(vec![
+            (200, "{}".to_string()),
+            (200, "{}".to_string()),
+        ])
+        .await;
+        let files = vec![
+            PartFileStateIn {
+                file_id: 0,
+                name: "a.bin".to_string(),
+                size: 4096,
+                contiguous_offset: 2_097_152,
+                bitmap_ranges: vec![[0, 11], [1, 22]],
+                verified_ok: false,
+            },
+            PartFileStateIn {
+                file_id: 1,
+                name: "b.bin".to_string(),
+                size: 4096,
+                contiguous_offset: 0,
+                bitmap_ranges: vec![],
+                verified_ok: false,
+            },
+        ];
+        resume_state_core(&http_client_test(), &dir, &base, "sess-resume000000000001", &files)
+            .await
+            .unwrap();
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 2, "逐文件串行 POST ×N");
+        assert_eq!(
+            rec[0].path,
+            "/api/v1/sessions/sess-resume000000000001/resume-state"
+        );
+        assert!(rec[0].head.contains("Bearer tok-resume"));
+        // 请求体四键逐字（file_id → wire string；bitmap_ranges 数组对原样）
+        let body0: serde_json::Value = serde_json::from_str(&rec[0].body).unwrap();
+        assert_eq!(body0["file_id"], "0");
+        assert_eq!(body0["contiguous_offset"], 2_097_152);
+        assert_eq!(body0["bitmap_ranges"], serde_json::json!([[0, 11], [1, 22]]));
+        assert_eq!(body0["verified_ok"], false);
+        let body1: serde_json::Value = serde_json::from_str(&rec[1].body).unwrap();
+        assert_eq!(body1["file_id"], "1");
+        assert_eq!(body1["bitmap_ranges"], serde_json::json!([]));
+        fs::remove_dir_all(&dir).ok();
+
+        // 失败臂：第二文件 409 → Err 带序号 + 契约码原样（首文件已成功不回滚不重试）
+        let dir = temp_dir("resume-state-409");
+        let mut id = identity::generate();
+        id.device_id = "dev_resume40900000000000".to_string();
+        id.token = "tok-resume".to_string();
+        id.save(&dir).unwrap();
+        let (base, log) = test_http::spawn_server(vec![
+            (200, "{}".to_string()),
+            (
+                409,
+                r#"{"error":"SESSION_STATE_CONFLICT","message":"session state does not accept resume report"}"#
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let err = resume_state_core(
+            &http_client_test(),
+            &dir,
+            &base,
+            "sess-resume000000000001",
+            &files,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "SESSION_STATE_CONFLICT", "契约码原样透传");
+        let msg = err.message;
+        assert!(msg.contains("第 2 个文件"), "带序号：{msg}");
+        assert!(
+            msg.contains("session state does not accept resume report"),
+            "错误原文随行：{msg}"
+        );
+        assert_eq!(log.lock().unwrap().len(), 2, "失败即止不续发");
+        fs::remove_dir_all(&dir).ok();
     }
 }
