@@ -10,6 +10,8 @@ export type ViewId =
   | "send-history"
   | "send-settings"
   | "standby"
+  // UC-01 恢复（UR-03 曾删；收件箱真化重建）
+  | "inbox"
   | "recv-history"
   | "recv-settings";
 
