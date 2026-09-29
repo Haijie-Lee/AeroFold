@@ -43,6 +43,8 @@
 
 | 产物 | 平台 | 大小 | SHA-256 | 构建机/时间 |
 |---|---|---|---|---|
+| AeroFold_0.2.1_x64-setup.exe | Windows x64 | 7,177,273 B | d2d54bb98564ffb527c88b4b8aa94fd9fb975a2a507bdf6916f3ae57f32fb7a4 | 本机 / 2026-09-29 |
+| AeroFold_0.2.1_aarch64.dmg | macOS arm64 | 8,919,010 B | e9319e05bc10bfe421af2a925c5497f01c4ae4fb8a6a5a54f41003e22b67f900 | macmini / 2026-09-29（hdiutil UDZO，staging 含 Applications 软链） |
 | AeroFold_0.2.0_x64-setup.exe | Windows x64 | 7,154,653 B | d7da4d6246ff23be977ef3d94db2987cd114c7b40745bd39f2712fb2184915a9 | 本机 / 2026-09-29 |
 | AeroFold_0.1.0_x64-setup.exe | Windows x64 | 7,020,403 B | 5d8535ff8534407416f971b35e0961a64f929460caa26fb3ac18c84f87303623 | 本机 / 2026-09-28 |
 | AeroFold_0.1.0_aarch64.dmg | macOS arm64 | 7.9 MB | 3c042d54d2043237427cda43051b0b732101f8fbd48f436562e221218d7e60eb | macmini / 2026-09-28 |
@@ -50,5 +52,6 @@
 装机冒烟实录（本机 2026-09-28）：静默装 `/S` 四件验证全过（目录+快捷方式+HKCU 卸载项元数据全量+DisplayVersion 0.1.0）→ 静默卸载零残留（注册表/目录/快捷方式三空）。实录 .caliber/exec/2026-09-28-u-p-03-bundle/raw/。
 
 > 构建方法：`cd client && npm run tauri build`（Windows 出 NSIS；macOS 出 app+dmg；平台 targets 由 tauri.{windows,macos}.conf.json overlay 控制）。构建机前置：node≥20+npm ci。
+> **macOS dmg SSH 无 GUI 会话路线（UC-02 实证 2026-09-29）**：`npm run tauri build -- --bundles app`（绕开 bundler 的 dmg AppleScript 步）→ staging（AeroFold.app + ln -s /Applications Applications）→ `hdiutil create -volname AeroFold -srcfolder <staging> -ov -format UDZO x.dmg`——零第三方依赖免 create-dmg，hdiutil 无 GUI 会话约束。
 >
 > **本网络构建要领（2026-09-28 实证）**：①tauri-cli 的 NSIS/WebView2 工具链下载器不吃 env 代理、github/go.microsoft 直连均拒——预置缓存三件到 `%LOCALAPPDATA%	auri\`：`NSIS\`（nsis-3.11.zip 解压后**扁平**置于 NSIS/ 根，makensis.exe 与 Bin/ 同层；nsis_tauri_utils.dll 放 `NSIS\Plugins-unicodedditional\`，sha1=75197FEE…）+ `MicrosoftEdgeWebview2Setup.exe`（fwlink 2124703）；注意缺任一必需文件会触发 bundler 整目录删除重建。②Git Bash 下静默安装必须 `MSYS_NO_PATHCONV=1`（`/S` 会被 MSYS 改写成路径，安装器进 GUI 挂起）。③SSH 驱动 macOS 打 dmg 时 create-dmg 的 Finder AppleScript 必超时（无 GUI 会话）——用 `--sandbox-safe` 且 staging 内勿预建 Applications 软链（脚本自建，重复即 ln 报错）。
