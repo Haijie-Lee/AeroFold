@@ -37,12 +37,17 @@ impl Role {
     }
 }
 
-/// race 失败形态：Timeout=window 尽；Candidates=peers 空/全 Err；Malformed=decode 长度/魔数/截断（litmus P11）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// race 失败形态：Timeout=window 尽；Candidates=仅 peers 空入参（全 Err 改判 Io——
+/// LAN-02 P1）；Malformed=decode 长度/魔数/截断（litmus P11）；Io=send_to 首错上抛
+/// （os 源错文本，macOS 本地网络授权 EHOSTUNREACH 判例）。
+// Io(String) 使 Copy 不可派生：消费点已核零 Copy 依赖（strict_direct 仅 format!("{e}")、
+// controller 仅 Err(_)、内部均构造值）
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PunchError {
     Timeout,
     Candidates,
     Malformed,
+    Io(String),
 }
 
 impl std::fmt::Display for PunchError {
@@ -51,6 +56,7 @@ impl std::fmt::Display for PunchError {
             PunchError::Timeout => f.write_str("punch window elapsed"),
             PunchError::Candidates => f.write_str("no viable punch candidate"),
             PunchError::Malformed => f.write_str("malformed punch frame"),
+            PunchError::Io(src) => write!(f, "punch send error: {src}"),
         }
     }
 }
@@ -173,8 +179,10 @@ pub fn decode(buf: &[u8]) -> Result<Wire, PunchError> {
 /// 短窗竞速：对 `peers` 按节奏互发 PUNCH，双向确认（PUNCH→ACK 回源 + ACK echo 命中）即成功。
 ///
 /// - 成功：`RaceResult.socket` 为入参 socket 的 std 形态（同一 socket，NAT 映射不换）。
-/// - `peers` 空 → 立即 `Err(Candidates)`；存活 peer 全灭（send_to 报错）→ 立即 `Err(Candidates)`。
-/// - window 尽 → `Err(Timeout)`。
+/// - `peers` 空 → 立即 `Err(Candidates)`（Candidates 语义残部仅此入点）；存活 peer 全灭
+///   （send_to 报错）→ 立即返回，目击过 send 错误时以 Io 替代返回（LAN-02 macOS 本地
+///   网络授权 EHOSTUNREACH 判例）。
+/// - window 尽 → `Err(Timeout)`；目击过 send 错误时以 Io 替代返回。
 pub async fn race(
     sock: UdpSocket,
     tag: [u8; 16],
@@ -188,8 +196,12 @@ pub async fn race(
     }
     // 存活 peer 表：send_to 报错的 peer 即刻除名（UDP 发送错误=EINVAL/不可达类持久故障；
     // Windows 下对无监听端口的 send 恒成功、ICMP 异步以 ConnectionReset 落在 recv 侧，
-    // 故除名不会误杀 NAT 后的哑对端）。全灭时立即 Err(Candidates)，不等 window。
+    // 故除名不会误杀 NAT 后的哑对端）。全灭时立即返回：目击过 send 错误以 Io 替代
+    // （LAN-02 macOS 本地网络授权 EHOSTUNREACH 判例），不等 window。
     let mut alive: Vec<SocketAddr> = peers.to_vec();
+    // send_to 首错（LAN-02 P1）：race 失败时随错误链上抛——macOS 本地网络授权缺失的
+    // EHOSTUNREACH/os error 65 原被 is_ok() 静默吞掉，终报 Timeout 零信号（learnings 实证）
+    let mut first_send_err: Option<std::io::Error> = None;
     // 本端 nonce 空间：基值=进程时钟纳秒（跨会话碰撞可忽略），单调递增；
     // ACK 确认判据 = echo ∈ (base, counter]（恰为本端已发出过的 nonce 全集——防假通）
     let base = system_nanos();
@@ -201,7 +213,11 @@ pub async fn race(
 
     loop {
         if TokioInstant::now() >= deadline {
-            return Err(PunchError::Timeout);
+            // match 移动 first_send_err 后即 return，无跨点借用问题（plan A2）
+            return Err(match first_send_err {
+                Some(e) => PunchError::Io(e.to_string()),
+                None => PunchError::Timeout,
+            });
         }
         // 下一事件时点全部自锚点推导（anchor-drift 纪律：禁相对 sleep 累加漂移）——
         // 包 seq 目标时点=轮首+seq*100ms；轮间切换点=轮首+500ms（litmus P13 自轮首包起算）
@@ -255,8 +271,8 @@ pub async fn race(
                             }
                         }
                         let std_sock = sock.into_std().map_err(|_| {
-                            // into_std 仅在 socket 已失效时失败——PunchError 无 IO 变体，
-                            // 按候选失效口径归并（此刻路径已确认，实务上不可达）
+                            // into_std 仅在 socket 已失效时失败——按候选失效口径归并
+                            // （此刻路径已确认，实务上不可达；非 send_to 首错，不占 Io 判例）
                             PunchError::Candidates
                         })?;
                         return Ok(RaceResult { socket: std_sock, confirmed_addr: src });
@@ -267,7 +283,10 @@ pub async fn race(
             }
             _ = sleep_until(wake_at) => {
                 if TokioInstant::now() >= deadline {
-                    return Err(PunchError::Timeout);
+                    return Err(match first_send_err {
+                        Some(e) => PunchError::Io(e.to_string()),
+                        None => PunchError::Timeout,
+                    });
                 }
                 if seq >= PACKETS_PER_ROUND {
                     // 下一轮：轮首锚点=当下（上轮 8 包跨 700ms，500ms 轮间隔锚点届时必已越过）
@@ -278,14 +297,24 @@ pub async fn race(
                 let frame = encode_packet(&PunchPacket { tag, role, nonce: counter });
                 let mut survivors = Vec::with_capacity(alive.len());
                 for peer in &alive {
-                    if sock.send_to(&frame, *peer).await.is_ok() {
-                        survivors.push(*peer);
+                    match sock.send_to(&frame, *peer).await {
+                        Ok(_) => survivors.push(*peer),
+                        // 除名 + 记首错（仅记首条——后续错不覆盖，错误链只需一个判例签名）
+                        Err(e) => {
+                            if first_send_err.is_none() {
+                                first_send_err = Some(e);
+                            }
+                        }
                     }
                 }
                 alive = survivors;
                 if alive.is_empty() {
-                    // peers 全 Err：立即失败，不等 window（契约：Candidates）
-                    return Err(PunchError::Candidates);
+                    // peers 全 Err：立即失败，不等 window（首错 → Io；None 臂仅类型完备——
+                    // alive 空 ⟺ 本轮全部 send 失败 ⟺ first_send_err 恒 Some）
+                    return Err(match first_send_err {
+                        Some(e) => PunchError::Io(e.to_string()),
+                        None => PunchError::Candidates,
+                    });
                 }
                 seq += 1;
             }
@@ -514,6 +543,61 @@ mod tests {
         );
     }
 
+    /// LAN-02 P1：send_to 首错随 PunchError::Io 上抛。v4 sock 向 v6 peer（[::1]:9）
+    /// 族不匹配 → 全平台同步立错（Linux/macOS EINVAL、Windows WSAEAFNOSUPPORT/
+    /// WSAEINVAL；本模块 alive 注释「Windows 下对无监听端口的 send 恒成功」仅指同族
+    /// 无监听端口场景，不覆盖族不匹配）——走 alive 全灭点立即失败，不耗窗。
+    #[tokio::test]
+    async fn race_send_error_surfaces_io() {
+        let tag = demux_tag("lan-02-p1-send-io");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let t0 = StdInstant::now();
+        let verdict = race(
+            me,
+            tag,
+            Role::Host,
+            &["[::1]:9".parse::<SocketAddr>().expect("v6 peer")],
+            Duration::from_secs(3),
+        )
+        .await;
+        // 断言变体而非整个 Result（RaceResult 含 UdpSocket 不可比较，既有判例同）
+        assert!(matches!(verdict, Err(PunchError::Io(_))));
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "send error must fail immediately, took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// LAN-02 P1：混合候选——v6 peer 立错除名并记首错 + v4 哑口静默存活 → 窗口耗尽
+    /// 返回 Io 而非 Timeout（首错优先于超时口径，plan §5 混合场景语义）。
+    #[tokio::test]
+    async fn race_window_with_send_error_maps_io() {
+        let tag = demux_tag("lan-02-p1-window-io");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        // 哑口：真实绑定只吞包不读——send_to 恒成功（race_timeout_window 既有手法）
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind silent");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        let window = Duration::from_millis(300);
+        let verdict = tokio::time::timeout(
+            window * 3,
+            race(
+                me,
+                tag,
+                Role::Host,
+                &[
+                    "[::1]:9".parse::<SocketAddr>().expect("v6 peer"),
+                    silent_addr,
+                ],
+                window,
+            ),
+        )
+        .await
+        .expect("race must not hang past window");
+        // 断言变体而非整个 Result（既有判例同）；Err 形态钉死「非 Timeout 走 Io」
+        assert!(matches!(verdict, Err(PunchError::Io(_))));
+    }
+
     /// T2 具名测试 8：peers 空 → 立即 Err(Candidates)，不耗 window。
     #[tokio::test]
     async fn race_early_fail_zero_peers() {
@@ -536,13 +620,14 @@ mod tests {
         );
     }
 
-    /// 补充测试（race 纪律「peers 全 Err 立即 Err(Candidates)」半边）：全部 peer send_to
-    /// 失败 → 立即 Err(Candidates)。0.0.0.0 目标在 Windows 上 send_to 恒 WSAEADDRNOTAVAIL；
+    /// 补充测试（race 纪律「peers 全 Err 立即返回」半边，LAN-02 P1 语义迁移）：全部
+    /// peer send_to 失败 → 立即 Err(Io)（首错上抛——EHOSTUNREACH 快失败正是修复目标，
+    /// 原 Candidates 改判）。0.0.0.0 目标在 Windows 上 send_to 恒 WSAEADDRNOTAVAIL；
     /// Linux 语义不同（0.0.0.0 视同 loopback），故 cfg(windows) 限定——本单元 Rust 面
     /// 以本地 Windows cargo 为准（plan §3）。
     #[cfg(windows)]
     #[tokio::test]
-    async fn race_all_peers_send_err_candidates() {
+    async fn race_all_peers_send_err_io() {
         let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
         let t0 = StdInstant::now();
         let verdict = race(
@@ -554,7 +639,7 @@ mod tests {
         )
         .await;
         // 同上：断言变体而非整个 Result
-        assert!(matches!(verdict, Err(PunchError::Candidates)));
+        assert!(matches!(verdict, Err(PunchError::Io(_))));
         assert!(
             t0.elapsed() < Duration::from_millis(500),
             "all-err peers must fail immediately, took {:?}",

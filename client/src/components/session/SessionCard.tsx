@@ -80,6 +80,7 @@ export default function SessionCard() {
     pathType,
     lastReason,
     lastRetryAfter,
+    lastLocalNetHint,
     resumeHint,
     recvProgress,
     lastSendPaths,
@@ -344,9 +345,18 @@ export default function SessionCard() {
             {/* U-C-04 T5（C-6）：strict start_send reject 落的三分类码 → 中文原因 +
                 FR-10.9 提示语；未命中码不进此臂（lastReason 原样面归下方既有呈现） */}
             {state === "failed" && lastReason !== null && STRICT_CODE_TEXT[lastReason] && (
-              <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
-                直连失败（{STRICT_CODE_TEXT[lastReason]}）——可关闭严格模式以启用中继兜底
-              </div>
+              <>
+                <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
+                  直连失败（{STRICT_CODE_TEXT[lastReason]}）——可关闭严格模式以启用中继兜底
+                </div>
+                {/* LAN-02 P1：本地网络权限 hint——仅 punch_timeout 且 sendStart catch 正则
+                    命中 macOS 签名时追加（纯超时零误伤）；样式与既有提示行同级 */}
+                {lastReason === "punch_timeout" && lastLocalNetHint && (
+                  <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
+                    若反复出现：请检查 macOS 系统设置 › 隐私与安全性 › 本地网络 中允许 AeroFold
+                  </div>
+                )}
+              </>
             )}
             {state !== "completed" && lastReason && state !== "failed" && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>

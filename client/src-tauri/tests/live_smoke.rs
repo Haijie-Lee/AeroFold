@@ -786,7 +786,7 @@ async fn strict_direct_live() {
             .filter_map(|c| Some(SocketAddr::from((c.ip.parse::<Ipv4Addr>().ok()?, c.port))))
             .collect();
         eprintln!("[live-strict] ⑦ guest 学得 host 候选 {peers:?}，开 race");
-        // ⑦-g2 punch race 对发（tag 同源 demux_tag(sid)；PunchError 三变体在 C-3
+        // ⑦-g2 punch race 对发（tag 同源 demux_tag(sid)；PunchError 四变体在 C-3
         //    判据表全映射 punch_timeout——留痕即分类）
         guest_sock
             .set_nonblocking(true)

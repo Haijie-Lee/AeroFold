@@ -346,7 +346,7 @@ where
         }
     }
 
-    // 步④：punch race（window 可注入；C-3 映射表：PunchError 三变体 →
+    // 步④：punch race（window 可注入；C-3 映射表：PunchError 四变体 →
     // punch_timeout，detail 载 Display 源错）
     let tag = demux_tag(&opts.sid);
     let raced = race(tokio_sock, tag, opts.role, &peers, punch_window)
@@ -1015,8 +1015,8 @@ mod tests {
         );
     }
 
-    /// ⑫ PunchError 映射（Candidates→punch_timeout，detail 载源错）：候选全部
-    /// send 失败（0.0.0.0:1 Windows 判例）→ race 立即 Candidates 不耗窗。
+    /// ⑫ PunchError 映射（Io→punch_timeout，detail 载源错）：候选全部
+    /// send 失败（0.0.0.0:1 Windows 判例）→ race 立即 Io 不耗窗。
     #[cfg(windows)]
     #[tokio::test]
     async fn punch_candidates_error_maps_punch_timeout() {
@@ -1046,13 +1046,13 @@ mod tests {
         };
         assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
         assert!(
-            e.detail.contains("no viable punch candidate"),
+            e.detail.contains("punch send error"),
             "detail 必须载 PunchError 源错：{}",
             e.detail
         );
         assert!(
             t0.elapsed() < Duration::from_secs(2),
-            "Candidates 立即失败不耗窗，took {:?}",
+            "Io 立即失败不耗窗，took {:?}",
             t0.elapsed()
         );
     }

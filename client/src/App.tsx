@@ -109,6 +109,7 @@ function onSendEventPayload(p: SendEventPayload): void {
         prev: null,
         lastReason: null,
         lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
+        lastLocalNetHint: false, // LAN-02 P1：清除点与 lastReason 同点
         resumeHint: null,
       });
       break;
@@ -134,7 +135,7 @@ function onSendEventPayload(p: SendEventPayload): void {
       break;
     }
     case "retrying":
-      st.set({ lastReason: `重试中(#${p.attempt})` }); // C-3 表：lastReason="重试中(#attempt)"
+      st.set({ lastReason: `重试中(#${p.attempt})`, lastLocalNetHint: false }); // C-3 表：lastReason="重试中(#attempt)"；hint 同点清除（LAN-02 P1）
       break;
     case "resumed":
       st.set({ resumeHint: `已从镜像恢复：跳过 ${p.skipped_chunks} 个已确认分片` });
@@ -153,13 +154,14 @@ function onSendEventPayload(p: SendEventPayload): void {
           state: "completed",
           lastReason: null,
           lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
+          lastLocalNetHint: false, // LAN-02 P1：清除点与 lastReason 同点
           progress: {
             bytes_sent: p.bytes_confirmed,
             total_bytes: Math.max(cur.total_bytes, p.bytes_confirmed),
           },
         });
       } else {
-        st.set({ state: "failed", lastReason: p.error_code }); // G4：变体名级错误码
+        st.set({ state: "failed", lastReason: p.error_code, lastLocalNetHint: false }); // G4：变体名级错误码；hint 仅 sendStart catch 点置位（LAN-02 P1）
       }
       break;
     case "usage-report-failed":
@@ -249,9 +251,19 @@ function SendBridge(): null {
           typeof (err as { retry_after_seconds: unknown }).retry_after_seconds === "number"
             ? (err as { retry_after_seconds: number }).retry_after_seconds
             : null;
-        useSessionStore
-          .getState()
-          .set({ state: "failed", lastReason: code, lastRetryAfter: retryAfter });
+        // LAN-02 P1：message 只正则判读不落 store（G4）——os error 65/EHOSTUNREACH =
+        // macOS 本地网络授权缺失实证签名（docs/learnings/2026-10-01）
+        const localNetHint =
+          typeof err === "object" &&
+          err !== null &&
+          "message" in err &&
+          /os error 65\b|EHOSTUNREACH/i.test(String((err as { message: unknown }).message));
+        useSessionStore.getState().set({
+          state: "failed",
+          lastReason: code,
+          lastRetryAfter: retryAfter,
+          lastLocalNetHint: localNetHint,
+        });
       } finally {
         startingSends.delete(sessionId);
       }
@@ -283,6 +295,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
         },
         lastReason: null,
         lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
+        lastLocalNetHint: false, // LAN-02 P1：清除点与 lastReason 同点
       });
       break;
     case "file-progress": {
@@ -362,9 +375,9 @@ function onRecvEventPayload(p: RecvEventPayload): void {
       // 终态载荷（run_recv 返回面）：ok 终值校正对齐 session-done，error 落 failed
       //（G4：error_code 只给变体名，SessionCard 原样直显——send 线同判例）
       if (p.result === "ok") {
-        st.set({ state: "completed", lastReason: null, lastRetryAfter: null }); // 批 0 T2（C-12）
+        st.set({ state: "completed", lastReason: null, lastRetryAfter: null, lastLocalNetHint: false }); // 批 0 T2（C-12）+ LAN-02 P1 清除点同点
       } else {
-        st.set({ state: "failed", lastReason: p.error_code });
+        st.set({ state: "failed", lastReason: p.error_code, lastLocalNetHint: false });
       }
       break;
     default:
