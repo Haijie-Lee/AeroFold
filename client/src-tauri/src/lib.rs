@@ -249,7 +249,10 @@ pub fn run() {
             commands::session_complete,
             // UC-04 A 档 T2（C2/C1）：待续收枚举 + resume-state 上报（收件箱「继续」腿）
             commands::pending_recv_list,
-            commands::resume_state
+            commands::resume_state,
+            // 批 0 T4：待命页暂停接收卡接真（GET/PATCH /me——漏注册=command not found）
+            commands::get_me,
+            commands::me_set_receiving_paused
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1748,6 +1748,68 @@ pub async fn file_stats(paths: Vec<String>) -> Result<Vec<FileStat>, CmdError> {
     Ok(file_stats_core(&paths))
 }
 
+// ---- 批 0 T4：待命页暂停接收卡接真（GET/PATCH /me 命令面）----
+
+/// C-7 逐字：MeInfo 五键镜像 server me.go meResponse（GET/PATCH /me 200 同形——
+/// PATCH 端点 RETURNING 全形状，:140-143；serde 字段名 = JSON 键）。
+#[derive(Serialize, serde::Deserialize, Debug, PartialEq)]
+pub struct MeInfo {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub receiving_paused: bool,
+    pub created_at: String,
+}
+
+/// get_me 内核（批 0 T4/C-8 签名逐字）：with_identity + authed_get_json——401 死
+/// token 刷新链经 authed_send 既有面继承，本内核零自建刷新分支。
+pub(crate) async fn get_me_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    base: &str,
+) -> Result<MeInfo, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), base, dir);
+    rest.authed_get_json("/api/v1/devices/me").await
+}
+
+/// me_set_receiving_paused 内核（批 0 T4/C-8 签名逐字）：authed PATCH——body 恒
+/// `{"receiving_paused": <bool>}` 单键（me.go patchMeHandler 未知字段/全缺 400 面，
+/// 禁捎带 name）；成功响应 = RETURNING 全形状 MeInfo。
+pub(crate) async fn me_set_receiving_paused_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    base: &str,
+    paused: bool,
+) -> Result<MeInfo, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), base, dir);
+    rest.authed_patch_json(
+        "/api/v1/devices/me",
+        &serde_json::json!({ "receiving_paused": paused }),
+    )
+    .await
+}
+
+/// get_me 壳：ReceiveScreen 暂停卡读面消费。server 取 server_base() 单源（resume_state
+/// 壳判例，前端零 server 入参）。
+#[tauri::command]
+pub async fn get_me(app: tauri::AppHandle) -> Result<MeInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    get_me_core(&client, &dir, &server_base()).await
+}
+
+/// me_set_receiving_paused 壳：ReceiveScreen 暂停卡写面消费。server 取 server_base()
+/// 单源（同上判例）。
+#[tauri::command]
+pub async fn me_set_receiving_paused(
+    app: tauri::AppHandle,
+    paused: bool,
+) -> Result<MeInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    me_set_receiving_paused_core(&client, &dir, &server_base(), paused).await
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
@@ -3554,6 +3616,86 @@ mod tests {
         assert_eq!(out[0].size, Some(5));
         assert_eq!(out[1].path, paths[1]);
         assert_eq!(out[1].size, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- 批 0 T4：me 两内核测试（GET/PATCH /api/v1/devices/me；应答器沿 ㉛
+    // resume_state 本地区块判例，dir 注入沿上方 temp_dir+identity 落盘判例——
+    // authed_send 前置 identity_or_missing，空目录即 IDENTITY_MISSING）----
+
+    /// me 五键全形状响应（me.go meResponse :24-30 逐字；GET/PATCH 200 同形）
+    fn me_ok_body() -> String {
+        r#"{"device_id":"dev_x","name":"n","platform":"windows","receiving_paused":true,"created_at":"2026-10-01T00:00:00Z"}"#
+            .to_string()
+    }
+
+    /// get_me_core：mock 200 五键 JSON → 五键全解析、receiving_paused==true；
+    /// 请求 method=GET、path=/api/v1/devices/me（me.go meHandler 路由逐字）。
+    #[tokio::test]
+    async fn me_get_core_parses_five_keys_get_method_and_path() {
+        let dir = temp_dir("me-get");
+        let mut id = identity::generate();
+        id.device_id = "dev_meget0000000000000".to_string();
+        id.token = "tok-me".to_string();
+        id.save(&dir).unwrap();
+        let (base, log) = test_http::spawn_server(vec![(200, me_ok_body())]).await;
+        let info = get_me_core(&http_client_test(), &dir, &base).await.unwrap();
+        assert_eq!(info.device_id, "dev_x");
+        assert_eq!(info.name, "n");
+        assert_eq!(info.platform, "windows");
+        assert!(info.receiving_paused, "五键解析 receiving_paused=true");
+        assert_eq!(info.created_at, "2026-10-01T00:00:00Z");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/devices/me");
+        let method = rec[0]
+            .head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert_eq!(method, "GET", "读面走 GET 腿");
+        assert!(rec[0].head.contains("Bearer tok-me"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// me_set_receiving_paused_core(true)：请求 method=PATCH、path 同 GET、body 逐字
+    /// {"receiving_paused":true}——禁捎带 name（me.go patchMeHandler :96-100 未知字段
+    /// 400 面，body 串全等断言即单键+无双键同时锁定）；mock 200 回全形状 → 返回
+    /// receiving_paused==true。
+    #[tokio::test]
+    async fn me_set_receiving_paused_core_patches_body_verbatim() {
+        let dir = temp_dir("me-patch");
+        let mut id = identity::generate();
+        id.device_id = "dev_mepatch000000000000".to_string();
+        id.token = "tok-me".to_string();
+        id.save(&dir).unwrap();
+        let (base, log) = test_http::spawn_server(vec![(200, me_ok_body())]).await;
+        let info = me_set_receiving_paused_core(&http_client_test(), &dir, &base, true)
+            .await
+            .unwrap();
+        assert!(
+            info.receiving_paused,
+            "200 全形状回读 receiving_paused=true"
+        );
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/devices/me");
+        let method = rec[0]
+            .head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert_eq!(method, "PATCH", "写面走 PATCH 腿");
+        // 逐字全等：恰单键 receiving_paused=true，含 name 或多余键即断言红
+        assert_eq!(rec[0].body, r#"{"receiving_paused":true}"#);
         fs::remove_dir_all(&dir).ok();
     }
 }

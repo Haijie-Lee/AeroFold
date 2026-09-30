@@ -183,6 +183,22 @@ impl RestClient {
             .await
     }
 
+    /// authed PATCH JSON（批 0 T4/C-9 逐字签名）：/me receiving_paused 写面；401
+    /// 刷新链经 authed_send 既有面继承（rest.rs:199-225 统一层，禁另建第二刷新点）。
+    pub async fn authed_patch_json<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, CmdError> {
+        self.authed_send(|token| {
+            self.http
+                .patch(self.url(path))
+                .bearer_auth(token)
+                .json(body)
+        })
+        .await
+    }
+
     /// resume-state 上报（UC-04 T2/C1）：POST /api/v1/sessions/{id}/resume-state，
     /// 401 自愈走 authed 统一层（调用方以 with_identity 构造 RestClient）。
     /// 响应体即 `{}`——200 即成功；Value 承接（send() 要求 DeserializeOwned，禁 `()`）。

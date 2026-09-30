@@ -683,3 +683,26 @@ export interface FileStat {
 export function fileStats(paths: string[]): Promise<FileStat[]> {
   return invoke<FileStat[]>("file_stats", { paths });
 }
+
+/* ---- 批 0 T4（C-7/C-10）：待命页暂停接收卡 GET/PATCH /me invoke 面 ---- */
+
+/** MeInfo（C-7 逐字：镜像 server me.go meResponse 五键，snake 键禁本地改名；
+    GET 与 PATCH /me 的 200 同形——PATCH 端点 RETURNING 全形状）。 */
+export interface MeInfo {
+  device_id: string;
+  name: string;
+  platform: string;
+  receiving_paused: boolean;
+  created_at: string;
+}
+
+/** GET /api/v1/devices/me（server 取 server_base 单源；401 自愈在 Rust authed 统一层）。 */
+export function getMe(): Promise<MeInfo> {
+  return invoke<MeInfo>("get_me");
+}
+
+/** PATCH /api/v1/devices/me body 恒恰 {"receiving_paused":<bool>}——单键禁捎带 name
+    （me.go patchMeHandler 未知字段/两字段全缺 → 400 VALIDATION_FAILED 面）。 */
+export function meSetReceivingPaused(paused: boolean): Promise<MeInfo> {
+  return invoke<MeInfo>("me_set_receiving_paused", { paused });
+}
