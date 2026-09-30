@@ -18,11 +18,13 @@ pub const CANONICAL_NONCE_PREFIX: &str = "aerofold:device-auth:";
 #[derive(Debug)]
 pub enum RestError {
     /// 非 2xx：status + 服务端错误信封（error/message，可解析时携带——契约码
-    /// 唯一权威在服务端，本地禁自造映射覆盖之）。
+    /// 唯一权威在服务端，本地禁自造映射覆盖之）。retry_after_seconds = 信封
+    /// details 内的 429 重试间隔秒数（批 0 T2/C-4，仅信封携带时非 None）。
     Status {
         status: u16,
         code: Option<String>,
         message: Option<String>,
+        retry_after_seconds: Option<u64>,
     },
     /// 传输/解码失败（连接拒、超时、响应体非契约 JSON）。
     Transport(String),
@@ -31,10 +33,12 @@ pub enum RestError {
 impl std::fmt::Display for RestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // retry_after_seconds 不入 Display（日志面无需秒数；`..` 免未用变量告警）
             RestError::Status {
                 status,
                 code,
                 message,
+                ..
             } => write!(f, "http {status} {code:?}: {message:?}"),
             RestError::Transport(m) => write!(f, "transport: {m}"),
         }
@@ -248,12 +252,14 @@ impl RestClient {
             .await
             .map_err(|e| RestError::Transport(e.to_string()))?;
         if !(200..300).contains(&status) {
-            // 信封可解析则原样上抛 error/message（server 契约码），否则 None 走本地兜底
-            let (code, message) = parse_envelope(&text);
+            // 信封可解析则原样上抛 error/message + details.retry_after_seconds（429 面，
+            // 批 0 T2/C-4），否则 None 走本地兜底
+            let (code, message, retry_after_seconds) = parse_envelope(&text);
             return Err(RestError::Status {
                 status,
                 code,
                 message,
+                retry_after_seconds,
             });
         }
         serde_json::from_str(&text).map_err(|e| RestError::Transport(format!("bad json: {e}")))
@@ -265,12 +271,28 @@ struct ErrorEnvelope {
     error: String,
     #[serde(default)]
     message: String,
+    /// 信封可选扩展面（server errors.go `details,omitempty`）：429 时携
+    /// retry_after_seconds（批 0 T2/C-4）；缺 details 的信封零涟漪。
+    #[serde(default)]
+    details: Option<EnvelopeDetails>,
 }
 
-fn parse_envelope(text: &str) -> (Option<String>, Option<String>) {
+#[derive(serde::Deserialize)]
+struct EnvelopeDetails {
+    #[serde(default)]
+    retry_after_seconds: Option<u64>,
+}
+
+/// 三元返回（批 0 T2/C-4）：error/message 同既有面，第三元 = details.retry_after_seconds
+/// （信封不可解析或无 details 时 None——调用方据 status 走本地 fallback，禁伪造秒数）。
+fn parse_envelope(text: &str) -> (Option<String>, Option<String>, Option<u64>) {
     match serde_json::from_str::<ErrorEnvelope>(text) {
-        Ok(env) => (Some(env.error), Some(env.message)),
-        Err(_) => (None, None),
+        Ok(env) => (
+            Some(env.error),
+            Some(env.message),
+            env.details.and_then(|d| d.retry_after_seconds),
+        ),
+        Err(_) => (None, None, None),
     }
 }
 
@@ -486,5 +508,26 @@ mod tests {
             "重试击必须换新幂等键（闭包每击现调）"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 批 0 T2（C-4）：429 真实信封（fixture 逐字 = plan §3-1，形状锚 server errors.go
+    /// errorEnvelope + devices.go writeRateLimited）→ 三元全解出，第三元 17 秒。
+    #[test]
+    fn envelope_parses_rate_limit_retry_after() {
+        let (code, message, retry_after) = parse_envelope(
+            r#"{"error":"RATE_LIMITED","message":"rate limit exceeded","details":{"retry_after_seconds":17},"request_id":"x"}"#,
+        );
+        assert_eq!(code.as_deref(), Some("RATE_LIMITED"));
+        assert_eq!(message.as_deref(), Some("rate limit exceeded"));
+        assert_eq!(retry_after, Some(17));
+    }
+
+    /// 批 0 T2（C-4）：无 details 信封（非 429 错误常态）→ 第三元 None（可选面零涟漪）。
+    #[test]
+    fn envelope_without_details_retry_after_none() {
+        let (code, message, retry_after) = parse_envelope(r#"{"error":"X","message":"y"}"#);
+        assert_eq!(code.as_deref(), Some("X"));
+        assert_eq!(message.as_deref(), Some("y"));
+        assert_eq!(retry_after, None);
     }
 }

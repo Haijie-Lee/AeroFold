@@ -387,11 +387,17 @@ function dispatchToStore(ev: WSEvent): void {
       });
       break;
     case "transfer.completed":
-      // 终态清 UC-04 lastSendPaths 快照（T4：completed/failed 清 null——paused 保留）
-      st.set({ state: "completed", lastSendPaths: null });
+      // 终态清 UC-04 lastSendPaths 快照（T4：completed/failed 清 null——paused 保留）；
+      // 批 0 T2（C-12）：lastRetryAfter 终态清除与 lastReason 同点
+      st.set({ state: "completed", lastSendPaths: null, lastRetryAfter: null });
       break;
     case "transfer.failed":
-      st.set({ state: "failed", lastReason: payloadStr(p, "reason"), lastSendPaths: null });
+      st.set({
+        state: "failed",
+        lastReason: payloadStr(p, "reason"),
+        lastSendPaths: null,
+        lastRetryAfter: null, // 批 0 T2（C-12）：终态清除（reason 是 WS 面，无 429 间隔）
+      });
       break;
     default:
       break;

@@ -140,6 +140,9 @@ interface SessionStore {
   resumeHint: string | null;
   receiverOnline: boolean;
   lastReason: string | null;
+  // 批 0 T2（C-12）：429 信封 retry_after_seconds（秒）——SendBridge/handleResume
+  // catch 透传入位；终态清除与 lastReason 同点。null = 无重试间隔面
+  lastRetryAfter: number | null;
   // connect.progress 仅透传（不驱动状态），供调试/后续 UI 消费
   lastEvent: Record<string, unknown> | null;
   // UC-04 A 档 T4（plan §3 裁定 3）：会话级 sendStart file_paths 快照——SendBridge
@@ -165,6 +168,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   lastSendPaths: null,
   receiverOnline: false,
   lastReason: null,
+  lastRetryAfter: null,
   lastEvent: null,
   set: (patch) => set(patch),
 }));

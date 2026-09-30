@@ -28,10 +28,14 @@ pub struct DeviceInfo {
 }
 
 /// C-4 逐字：`CmdError{code, message}`（Serialize；前端消费 error.code 分支）。
+/// 批 0 T2/C-3 扩 `retry_after_seconds`：仅信封携带（429）时序列化（skip_none——
+/// 前端 TS 面按键缺席判定「无间隔」，不收 undefined/null 噪声）。
 #[derive(Serialize, Debug)]
 pub struct CmdError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub retry_after_seconds: Option<u64>,
 }
 
 impl CmdError {
@@ -39,6 +43,7 @@ impl CmdError {
         CmdError {
             code: "INTERNAL_ERROR".to_string(),
             message: message.into(),
+            retry_after_seconds: None,
         }
     }
 }
@@ -50,6 +55,7 @@ impl From<IdentityError> for CmdError {
             IdentityError::Corrupt(why) => CmdError {
                 code: "IDENTITY_CORRUPT".to_string(),
                 message: format!("identity file corrupt: {why}"),
+                retry_after_seconds: None,
             },
             other => CmdError::internal(other.to_string()),
         }
@@ -208,16 +214,19 @@ pub async fn register_device(
 }
 
 /// RestError → CmdError（协议码映射唯一入口，审查 P3 修：presence.rs 复用本函数，
-/// 禁他处再建 status→code 表）。
+/// 禁他处再建 status→code 表）。批 0 T2/C-3：Status 臂透传信封 retry_after_seconds
+///（429 面；None 时 serde skip——前端按缺席判定）。
 pub(crate) fn to_cmd_error(e: RestError) -> CmdError {
     match e {
         RestError::Status {
             status,
             code,
             message,
+            retry_after_seconds,
         } => CmdError {
             code: code.unwrap_or_else(|| fallback_code(status).to_string()),
             message: message.unwrap_or_else(|| format!("http {status}")),
+            retry_after_seconds,
         },
         RestError::Transport(m) => CmdError::internal(m),
     }
@@ -240,6 +249,7 @@ pub(crate) fn identity_or_missing(dir: &Path) -> Result<crate::identity::Identit
             // 本地态码（非契约码）：未注册即调 presence/session 的可辨识错误面
             code: "IDENTITY_MISSING".to_string(),
             message: "device not registered; call register_device first".to_string(),
+            retry_after_seconds: None,
         }),
     }
 }
@@ -704,6 +714,7 @@ pub fn sign_ws_nonce_core(dir: &Path, device_id: &str, nonce: &str) -> Result<St
             // 本地态码（非契约码）：与 IDENTITY_MISSING/IDENTITY_CORRUPT 同族
             code: "IDENTITY_MISMATCH".to_string(),
             message: "device_id does not match local identity".to_string(),
+            retry_after_seconds: None,
         });
     }
     Ok(rest::sign_nonce(&id.secret_key, nonce))
@@ -1344,12 +1355,14 @@ pub(crate) fn validate_recv_dir(dir: &Path) -> Result<(), CmdError> {
         return Err(CmdError {
             code: "RECV_DIR_MISSING".to_string(),
             message: format!("receive dir does not exist: {}", dir.display()),
+            retry_after_seconds: None,
         });
     }
     if !dir.is_dir() {
         return Err(CmdError {
             code: "RECV_DIR_NOT_DIR".to_string(),
             message: format!("receive dir is not a directory: {}", dir.display()),
+            retry_after_seconds: None,
         });
     }
     Ok(())
@@ -1685,6 +1698,7 @@ pub(crate) async fn resume_state_core(
         .map_err(|e| CmdError {
             code: e.code,
             message: format!("第 {} 个文件 resume-state 上报失败：{}", i + 1, e.message),
+            retry_after_seconds: None, // C-3 逐字：字面构造点补 None（e 已部分移走，不透传）
         })?;
     }
     Ok(())
@@ -2010,6 +2024,20 @@ mod tests {
             Err(CmdError { .. })
         ));
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 批 0 T2（C-3/C-4）：无信封 429（code/message/retry_after 全 None）→ fallback_code
+    /// 既有面出 RATE_LIMITED；retry_after_seconds=None（信封未携带禁伪造）。
+    #[test]
+    fn retry_after_none_on_status_429_without_envelope() {
+        let err = to_cmd_error(RestError::Status {
+            status: 429,
+            code: None,
+            message: None,
+            retry_after_seconds: None,
+        });
+        assert_eq!(err.code, "RATE_LIMITED");
+        assert_eq!(err.retry_after_seconds, None);
     }
 
     /// ⑥ WS 鉴权腿（§9-2 裁定①）：签名对 rest.rs CANONICAL_NONCE_PREFIX+nonce 可验

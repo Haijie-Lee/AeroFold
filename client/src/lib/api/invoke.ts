@@ -582,10 +582,22 @@ export function getHistory(
   });
 }
 
-/** invoke reject 形状归一（非 CmdError 形状——如漏注册的字符串——兜底 UNKNOWN）。 */
-export function toCmdError(e: unknown): { code: string; message: string } {
+/** invoke reject 形状归一（非 CmdError 形状——如漏注册的字符串——兜底 UNKNOWN）。
+    批 0 T2（C-13）：归一消费类型含可选 retry_after_seconds（仅 Rust CmdError 携带
+    且为 number 时透传，否则省略——键缺席即「无间隔」，429 展示面消费）。 */
+export type CmdErrorInfo = {
+  code: string;
+  message: string;
+  retry_after_seconds?: number;
+};
+
+export function toCmdError(e: unknown): CmdErrorInfo {
   if (e && typeof e === "object" && "code" in e && "message" in e) {
-    return e as { code: string; message: string };
+    const base = e as { code: string; message: string; retry_after_seconds?: unknown };
+    // C-13 逐字：入参对象含该键且为 number 时携带，否则省略（防 string 等噪声入 TS 面）
+    return typeof base.retry_after_seconds === "number"
+      ? { code: base.code, message: base.message, retry_after_seconds: base.retry_after_seconds }
+      : { code: base.code, message: base.message };
   }
   return { code: "UNKNOWN", message: String(e) };
 }
