@@ -5,13 +5,16 @@ import {
   allowlistAdd,
   allowlistDelete,
   allowlistList,
+  getMe,
   getServerBase,
   isTauri,
   keysCreateFixed,
   keysList,
   keyCopyCurrent,
   keyRotateNow,
+  meSetReceivingPaused,
   onKeyRotated,
+  toCmdError,
   type AllowlistEntryInfo,
   type KeyCreateFixedResult,
   type KeyRotatedPayload,
@@ -26,8 +29,9 @@ import { useSessionStore } from "../state/store";
    双态不沿用 SendScreen「数据层共用」模式（其成立前提=mock 有对位端点）。临时密钥卡
    （T3）isTauri 分支实化（key-rotated 事件→组件态倒计时/复制/手动刷新）。固定密钥
    槽位卡（2026-09-28 hotfix 七段 B）isTauri 分支实化（keys_list 投影 + keys_create_fixed
-   一次性明文——原 S1-S5 假行与无 onClick 假按钮清场，浏览器线静态保留）；暂停卡与
-   开关交互仍为 D-24 纯组件态演示（实化范围以 plan §5 为准，挂起后续批）。 */
+   一次性明文——原 S1-S5 假行与无 onClick 假按钮清场，浏览器线静态保留）；暂停接收卡
+   （批 0 T4）isTauri 分支实化（GET/PATCH /me 的 receiving_paused，乐观更新+失败回滚），
+   浏览器线静态保留（原暂停卡 JSX 原样内迁 PauseCardStatic）。 */
 export function ReceiveScreen() {
   /* 开关布尔态=纯组件态演示交互（D-24 裁定 A）；初值对齐原硬编码类名，初渲染字节级不变 */
   const [switches, setSwitches] = useState({
@@ -316,45 +320,13 @@ export function ReceiveScreen() {
         )}
       </div>
 
-      <div
-        className="af-card"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "18px",
-          padding: "18px 22px",
-          flexWrap: "wrap",
-          marginTop: "24px",
-        }}
-      >
-        <div style={{ flex: 1, minWidth: "240px" }}>
-          <span className="af-card-t">暂停接收</span>
-          <div
-            style={{
-              fontSize: "var(--fs-12)",
-              color: "var(--color-text-secondary)",
-              marginTop: "6px",
-            }}
-          >
-            暂停期间所有密钥（含全部固定密钥槽位与临时密钥）失效，对端无法发起投递
-          </div>
-        </div>
-        <span
-          className={switches.paused ? "af-switch af-switch-on" : "af-switch"}
-          role="switch"
-          aria-checked={switches.paused ? "true" : "false"}
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              toggleSwitch("paused");
-            }
-          }}
-        >
-          <i></i>
-        </span>
-        <span className="af-tag">未暂停 · 正常待命中</span>
-      </div>
+      {/* 暂停接收卡（批 0 T4）：isTauri 实化（GET/PATCH /me 接真，乐观更新+失败回滚）/
+         浏览器线保留原静态壳（demo 面，JSX 原样内迁） */}
+      {isTauri() ? (
+        <PauseCardLive />
+      ) : (
+        <PauseCardStatic switches={switches} onToggle={() => toggleSwitch("paused")} />
+      )}
 
       {/* 白名单卡（U-R-03 T2）：isTauri 真数据 / 浏览器保留静态壳（demo 面，JSX 原样） */}
       {isTauri() ? <AllowlistCardLive /> : <AllowlistCardStatic />}
@@ -1319,6 +1291,141 @@ function SlotCardLive() {
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+/* 浏览器/demo 分支静态壳：原暂停接收卡 JSX 原样内迁（demo 线零改动面；开关态由父
+   组件传入，TempKeyCardStatic 同判例） */
+function PauseCardStatic({
+  switches,
+  onToggle,
+}: {
+  switches: { paused: boolean };
+  onToggle: () => void;
+}) {
+  return (
+    <div
+      className="af-card"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "18px",
+        padding: "18px 22px",
+        flexWrap: "wrap",
+        marginTop: "24px",
+      }}
+    >
+      <div style={{ flex: 1, minWidth: "240px" }}>
+        <span className="af-card-t">暂停接收</span>
+        <div
+          style={{
+            fontSize: "var(--fs-12)",
+            color: "var(--color-text-secondary)",
+            marginTop: "6px",
+          }}
+        >
+          暂停期间所有密钥（含全部固定密钥槽位与临时密钥）失效，对端无法发起投递
+        </div>
+      </div>
+      <span
+        className={switches.paused ? "af-switch af-switch-on" : "af-switch"}
+        role="switch"
+        aria-checked={switches.paused ? "true" : "false"}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+      >
+        <i></i>
+      </span>
+      <span className="af-tag">未暂停 · 正常待命中</span>
+    </div>
+  );
+}
+
+/* 暂停接收卡实化分支（批 0 T4）：数据源 = GET/PATCH /api/v1/devices/me 的
+   receiving_paused（server me.go meResponse 五键面；401 自愈在 Rust authed 统一层）。
+   乐观更新先行——PATCH 往返期间 UI 即时翻转，失败回滚旧值并呈现契约码（plan §3-5）；
+   挂载读失败静默回 null（加载中态开关禁点）——本卡无列表面，错误只在用户主动
+   toggle 时才有操作语义可回滚，与白名单卡「列表加载失败显码」不同判。 */
+function PauseCardLive() {
+  const [paused, setPaused] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errCode, setErrCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    void getMe()
+      .then((m) => setPaused(m.receiving_paused))
+      .catch(() => setPaused(null));
+  }, []);
+
+  const toggle = () => {
+    // 加载中 / 上一击在途直接 return（防双击重复 PATCH）
+    if (paused === null || busy) return;
+    const old = paused;
+    // 乐观翻转先行（失败回滚）——等待响应再翻会有可感知迟滞
+    setPaused(!old);
+    setBusy(true);
+    void meSetReceivingPaused(!old)
+      .then((m) => {
+        // 以服务端响应为准收官（乐观值与服务端真相的竞态收敛点）
+        setPaused(m.receiving_paused);
+        setErrCode(null);
+      })
+      .catch((e) => {
+        setPaused(old);
+        setErrCode(toCmdError(e).code);
+      })
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div
+      className="af-card"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "18px",
+        padding: "18px 22px",
+        flexWrap: "wrap",
+        marginTop: "24px",
+      }}
+    >
+      <div style={{ flex: 1, minWidth: "240px" }}>
+        <span className="af-card-t">暂停接收</span>
+        <div
+          style={{
+            fontSize: "var(--fs-12)",
+            color: "var(--color-text-secondary)",
+            marginTop: "6px",
+          }}
+        >
+          暂停期间所有密钥（含全部固定密钥槽位与临时密钥）失效，对端无法发起投递
+        </div>
+      </div>
+      <span
+        className={paused ? "af-switch af-switch-on" : "af-switch"}
+        role="switch"
+        aria-checked={paused ? "true" : "false"}
+        tabIndex={0}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <i></i>
+      </span>
+      <span className="af-tag">
+        {paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"}
+        {errCode !== null && `（操作失败：${errCode}）`}
+      </span>
     </div>
   );
 }

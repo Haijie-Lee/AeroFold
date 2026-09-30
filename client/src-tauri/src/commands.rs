@@ -28,10 +28,14 @@ pub struct DeviceInfo {
 }
 
 /// C-4 逐字：`CmdError{code, message}`（Serialize；前端消费 error.code 分支）。
+/// 批 0 T2/C-3 扩 `retry_after_seconds`：仅信封携带（429）时序列化（skip_none——
+/// 前端 TS 面按键缺席判定「无间隔」，不收 undefined/null 噪声）。
 #[derive(Serialize, Debug)]
 pub struct CmdError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub retry_after_seconds: Option<u64>,
 }
 
 impl CmdError {
@@ -39,6 +43,7 @@ impl CmdError {
         CmdError {
             code: "INTERNAL_ERROR".to_string(),
             message: message.into(),
+            retry_after_seconds: None,
         }
     }
 }
@@ -50,6 +55,7 @@ impl From<IdentityError> for CmdError {
             IdentityError::Corrupt(why) => CmdError {
                 code: "IDENTITY_CORRUPT".to_string(),
                 message: format!("identity file corrupt: {why}"),
+                retry_after_seconds: None,
             },
             other => CmdError::internal(other.to_string()),
         }
@@ -208,16 +214,19 @@ pub async fn register_device(
 }
 
 /// RestError → CmdError（协议码映射唯一入口，审查 P3 修：presence.rs 复用本函数，
-/// 禁他处再建 status→code 表）。
+/// 禁他处再建 status→code 表）。批 0 T2/C-3：Status 臂透传信封 retry_after_seconds
+///（429 面；None 时 serde skip——前端按缺席判定）。
 pub(crate) fn to_cmd_error(e: RestError) -> CmdError {
     match e {
         RestError::Status {
             status,
             code,
             message,
+            retry_after_seconds,
         } => CmdError {
             code: code.unwrap_or_else(|| fallback_code(status).to_string()),
             message: message.unwrap_or_else(|| format!("http {status}")),
+            retry_after_seconds,
         },
         RestError::Transport(m) => CmdError::internal(m),
     }
@@ -240,6 +249,7 @@ pub(crate) fn identity_or_missing(dir: &Path) -> Result<crate::identity::Identit
             // 本地态码（非契约码）：未注册即调 presence/session 的可辨识错误面
             code: "IDENTITY_MISSING".to_string(),
             message: "device not registered; call register_device first".to_string(),
+            retry_after_seconds: None,
         }),
     }
 }
@@ -704,6 +714,7 @@ pub fn sign_ws_nonce_core(dir: &Path, device_id: &str, nonce: &str) -> Result<St
             // 本地态码（非契约码）：与 IDENTITY_MISSING/IDENTITY_CORRUPT 同族
             code: "IDENTITY_MISMATCH".to_string(),
             message: "device_id does not match local identity".to_string(),
+            retry_after_seconds: None,
         });
     }
     Ok(rest::sign_nonce(&id.secret_key, nonce))
@@ -1344,12 +1355,14 @@ pub(crate) fn validate_recv_dir(dir: &Path) -> Result<(), CmdError> {
         return Err(CmdError {
             code: "RECV_DIR_MISSING".to_string(),
             message: format!("receive dir does not exist: {}", dir.display()),
+            retry_after_seconds: None,
         });
     }
     if !dir.is_dir() {
         return Err(CmdError {
             code: "RECV_DIR_NOT_DIR".to_string(),
             message: format!("receive dir is not a directory: {}", dir.display()),
+            retry_after_seconds: None,
         });
     }
     Ok(())
@@ -1685,6 +1698,7 @@ pub(crate) async fn resume_state_core(
         .map_err(|e| CmdError {
             code: e.code,
             message: format!("第 {} 个文件 resume-state 上报失败：{}", i + 1, e.message),
+            retry_after_seconds: None, // C-3 逐字：字面构造点补 None（e 已部分移走，不透传）
         })?;
     }
     Ok(())
@@ -1701,6 +1715,99 @@ pub async fn resume_state(
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
     resume_state_core(&client, &dir, &server_base(), &session_id, &files).await
+}
+
+// ---- 批 0 T1：发送页文件清单大小 stat 回填（file_stats 命令面）----
+
+/// 单文件 stat 投影（批 0 T1/C-1 逐字：serde 字段名 = JSON 键 path/size）；
+/// size=None 表 stat 失败（文件已删/不可读）——前端按 null 过滤，留 0 B 与现行为
+/// 一致，禁伪造数值。
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FileStat {
+    pub path: String,
+    pub size: Option<u64>,
+}
+
+/// file_stats 内核（批 0 T1/C-2）：纯同步逐路径 std::fs::metadata（Option 组合子
+/// 收敛失败面，禁 unwrap——stat 失败即 None 原样透传）；顺序与输入一致（SendScreen
+/// 按 abs_path 对位回填，乱序即错位），零出站。
+pub(crate) fn file_stats_core(paths: &[String]) -> Vec<FileStat> {
+    paths
+        .iter()
+        .map(|p| FileStat {
+            path: p.clone(),
+            size: std::fs::metadata(p).ok().map(|m| m.len()),
+        })
+        .collect()
+}
+
+/// file_stats 壳：SendScreen dialog/drop 双站点回填消费。恒 Ok——单路径 stat 失败
+/// 已折为 size=None，无整体错误面（C-2 逐字）。
+#[tauri::command]
+pub async fn file_stats(paths: Vec<String>) -> Result<Vec<FileStat>, CmdError> {
+    Ok(file_stats_core(&paths))
+}
+
+// ---- 批 0 T4：待命页暂停接收卡接真（GET/PATCH /me 命令面）----
+
+/// C-7 逐字：MeInfo 五键镜像 server me.go meResponse（GET/PATCH /me 200 同形——
+/// PATCH 端点 RETURNING 全形状，:140-143；serde 字段名 = JSON 键）。
+#[derive(Serialize, serde::Deserialize, Debug, PartialEq)]
+pub struct MeInfo {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub receiving_paused: bool,
+    pub created_at: String,
+}
+
+/// get_me 内核（批 0 T4/C-8 签名逐字）：with_identity + authed_get_json——401 死
+/// token 刷新链经 authed_send 既有面继承，本内核零自建刷新分支。
+pub(crate) async fn get_me_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    base: &str,
+) -> Result<MeInfo, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), base, dir);
+    rest.authed_get_json("/api/v1/devices/me").await
+}
+
+/// me_set_receiving_paused 内核（批 0 T4/C-8 签名逐字）：authed PATCH——body 恒
+/// `{"receiving_paused": <bool>}` 单键（me.go patchMeHandler 未知字段/全缺 400 面，
+/// 禁捎带 name）；成功响应 = RETURNING 全形状 MeInfo。
+pub(crate) async fn me_set_receiving_paused_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    base: &str,
+    paused: bool,
+) -> Result<MeInfo, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), base, dir);
+    rest.authed_patch_json(
+        "/api/v1/devices/me",
+        &serde_json::json!({ "receiving_paused": paused }),
+    )
+    .await
+}
+
+/// get_me 壳：ReceiveScreen 暂停卡读面消费。server 取 server_base() 单源（resume_state
+/// 壳判例，前端零 server 入参）。
+#[tauri::command]
+pub async fn get_me(app: tauri::AppHandle) -> Result<MeInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    get_me_core(&client, &dir, &server_base()).await
+}
+
+/// me_set_receiving_paused 壳：ReceiveScreen 暂停卡写面消费。server 取 server_base()
+/// 单源（同上判例）。
+#[tauri::command]
+pub async fn me_set_receiving_paused(
+    app: tauri::AppHandle,
+    paused: bool,
+) -> Result<MeInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
+    me_set_receiving_paused_core(&client, &dir, &server_base(), paused).await
 }
 
 #[cfg(test)]
@@ -1979,6 +2086,20 @@ mod tests {
             Err(CmdError { .. })
         ));
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 批 0 T2（C-3/C-4）：无信封 429（code/message/retry_after 全 None）→ fallback_code
+    /// 既有面出 RATE_LIMITED；retry_after_seconds=None（信封未携带禁伪造）。
+    #[test]
+    fn retry_after_none_on_status_429_without_envelope() {
+        let err = to_cmd_error(RestError::Status {
+            status: 429,
+            code: None,
+            message: None,
+            retry_after_seconds: None,
+        });
+        assert_eq!(err.code, "RATE_LIMITED");
+        assert_eq!(err.retry_after_seconds, None);
     }
 
     /// ⑥ WS 鉴权腿（§9-2 裁定①）：签名对 rest.rs CANONICAL_NONCE_PREFIX+nonce 可验
@@ -3445,6 +3566,136 @@ mod tests {
             "错误原文随行：{msg}"
         );
         assert_eq!(log.lock().unwrap().len(), 2, "失败即止不续发");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- 批 0 T1：file_stats_core 三测试（发送页 stat 回填内核；temp 目录沿本 mod
+    // temp_dir 判例 = rest.rs:345 identity_dir 同源 std::env::temp_dir().join(唯一名)）----
+
+    /// ① 存在文件 → size=Some(实际字节数)（5 字节探针；顺序面单测③覆盖）
+    #[test]
+    fn file_stats_core_existing_file_reports_len() {
+        let dir = temp_dir("filestats");
+        let p = dir.join("five.bin");
+        fs::write(&p, vec![b'x'; 5]).unwrap();
+        let path_str = p.to_string_lossy().into_owned();
+        // from_ref 而非 &[clone]：clippy cloned_ref_to_slice_refs 单元素切片判例
+        let out = file_stats_core(std::slice::from_ref(&path_str));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, path_str);
+        assert_eq!(out[0].size, Some(5));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ② 不存在路径 → size=None（stat 失败折 None，禁 panic——前端留 0 B 与现行为一致）
+    #[test]
+    fn file_stats_core_missing_path_size_none() {
+        let dir = temp_dir("filestats");
+        let missing = dir.join("no-such-file.bin");
+        let out = file_stats_core(&[missing.to_string_lossy().into_owned()]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].size, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ③ 两项输入（一存在一不存在）→ 长度=2 且顺序与输入一致（SendScreen 回填按
+    /// abs_path 对位，乱序即错位回填）
+    #[test]
+    fn file_stats_core_two_inputs_order_preserved() {
+        let dir = temp_dir("filestats");
+        let hit = dir.join("hit.bin");
+        fs::write(&hit, b"abcde").unwrap();
+        let miss = dir.join("miss.bin");
+        let paths = vec![
+            hit.to_string_lossy().into_owned(),
+            miss.to_string_lossy().into_owned(),
+        ];
+        let out = file_stats_core(&paths);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].path, paths[0]);
+        assert_eq!(out[0].size, Some(5));
+        assert_eq!(out[1].path, paths[1]);
+        assert_eq!(out[1].size, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- 批 0 T4：me 两内核测试（GET/PATCH /api/v1/devices/me；应答器沿 ㉛
+    // resume_state 本地区块判例，dir 注入沿上方 temp_dir+identity 落盘判例——
+    // authed_send 前置 identity_or_missing，空目录即 IDENTITY_MISSING）----
+
+    /// me 五键全形状响应（me.go meResponse :24-30 逐字；GET/PATCH 200 同形）
+    fn me_ok_body() -> String {
+        r#"{"device_id":"dev_x","name":"n","platform":"windows","receiving_paused":true,"created_at":"2026-10-01T00:00:00Z"}"#
+            .to_string()
+    }
+
+    /// get_me_core：mock 200 五键 JSON → 五键全解析、receiving_paused==true；
+    /// 请求 method=GET、path=/api/v1/devices/me（me.go meHandler 路由逐字）。
+    #[tokio::test]
+    async fn me_get_core_parses_five_keys_get_method_and_path() {
+        let dir = temp_dir("me-get");
+        let mut id = identity::generate();
+        id.device_id = "dev_meget0000000000000".to_string();
+        id.token = "tok-me".to_string();
+        id.save(&dir).unwrap();
+        let (base, log) = test_http::spawn_server(vec![(200, me_ok_body())]).await;
+        let info = get_me_core(&http_client_test(), &dir, &base).await.unwrap();
+        assert_eq!(info.device_id, "dev_x");
+        assert_eq!(info.name, "n");
+        assert_eq!(info.platform, "windows");
+        assert!(info.receiving_paused, "五键解析 receiving_paused=true");
+        assert_eq!(info.created_at, "2026-10-01T00:00:00Z");
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/devices/me");
+        let method = rec[0]
+            .head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert_eq!(method, "GET", "读面走 GET 腿");
+        assert!(rec[0].head.contains("Bearer tok-me"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// me_set_receiving_paused_core(true)：请求 method=PATCH、path 同 GET、body 逐字
+    /// {"receiving_paused":true}——禁捎带 name（me.go patchMeHandler :96-100 未知字段
+    /// 400 面，body 串全等断言即单键+无双键同时锁定）；mock 200 回全形状 → 返回
+    /// receiving_paused==true。
+    #[tokio::test]
+    async fn me_set_receiving_paused_core_patches_body_verbatim() {
+        let dir = temp_dir("me-patch");
+        let mut id = identity::generate();
+        id.device_id = "dev_mepatch000000000000".to_string();
+        id.token = "tok-me".to_string();
+        id.save(&dir).unwrap();
+        let (base, log) = test_http::spawn_server(vec![(200, me_ok_body())]).await;
+        let info = me_set_receiving_paused_core(&http_client_test(), &dir, &base, true)
+            .await
+            .unwrap();
+        assert!(
+            info.receiving_paused,
+            "200 全形状回读 receiving_paused=true"
+        );
+
+        let rec = log.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].path, "/api/v1/devices/me");
+        let method = rec[0]
+            .head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert_eq!(method, "PATCH", "写面走 PATCH 腿");
+        // 逐字全等：恰单键 receiving_paused=true，含 name 或多余键即断言红
+        assert_eq!(rec[0].body, r#"{"receiving_paused":true}"#);
         fs::remove_dir_all(&dir).ok();
     }
 }

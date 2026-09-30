@@ -23,6 +23,10 @@ const END_DEFAULT_VIEW: Record<EndId, ViewId> = {
 interface AppState {
   end: EndId;
   view: ViewId;
+  // 批 0 T3（C-6）：本机设备 ID——Onboarding 注册成功后回写，SideInfo 订阅消费；
+  // null = 未注册（浏览器 demo 线无人回写，恒 null 零回归）
+  deviceId: string | null;
+  setDeviceId: (id: string | null) => void;
   setEnd: (end: EndId) => void;
   setView: (view: ViewId) => void;
 }
@@ -30,8 +34,10 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   end: "sender",
   view: "send",
+  deviceId: null,
   setEnd: (end) => set({ end, view: END_DEFAULT_VIEW[end] }),
   setView: (view) => set({ view }),
+  setDeviceId: (deviceId) => set({ deviceId }),
 }));
 
 /* ---- sessionStore（U-UI-03 状态机消费面；schema 按 plan 契约矩阵） ---- */
@@ -140,6 +146,9 @@ interface SessionStore {
   resumeHint: string | null;
   receiverOnline: boolean;
   lastReason: string | null;
+  // 批 0 T2（C-12）：429 信封 retry_after_seconds（秒）——SendBridge/handleResume
+  // catch 透传入位；终态清除与 lastReason 同点。null = 无重试间隔面
+  lastRetryAfter: number | null;
   // connect.progress 仅透传（不驱动状态），供调试/后续 UI 消费
   lastEvent: Record<string, unknown> | null;
   // UC-04 A 档 T4（plan §3 裁定 3）：会话级 sendStart file_paths 快照——SendBridge
@@ -165,6 +174,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   lastSendPaths: null,
   receiverOnline: false,
   lastReason: null,
+  lastRetryAfter: null,
   lastEvent: null,
   set: (patch) => set(patch),
 }));
@@ -188,6 +198,9 @@ interface SenderStore {
   keyInput: string;
   needConfirm: boolean;
   addFiles: (fs: Array<{ rel_path: string; size: number; abs_path?: string }>) => void;
+  // 批 0 T1（C-5）：file_stats stat 回填（SendScreen dialog/drop 双站点）——按
+  // abs_path 命中才覆写 size，无 abs_path 项天然跳过，已删项匹配不上原样保留
+  applyFileSizes: (entries: Array<{ abs_path: string; size: number }>) => void;
   removeFile: (id: string) => void;
   clearFiles: () => void;
   setKeyInput: (k: string) => void;
@@ -201,6 +214,14 @@ export const useSenderStore = create<SenderStore>((set) => ({
   addFiles: (fs) =>
     set((s) => ({
       files: [...s.files, ...fs.map((f) => ({ ...f, id: crypto.randomUUID() }))],
+    })),
+  applyFileSizes: (entries) =>
+    set((s) => ({
+      // map 内命中覆写（C-5 逐字）：浏览器线无 abs_path（undefined !== string）不误伤
+      files: s.files.map((f) => {
+        const hit = entries.find((e) => e.abs_path === f.abs_path);
+        return hit ? { ...f, size: hit.size } : f;
+      }),
     })),
   removeFile: (id) => set((s) => ({ files: s.files.filter((f) => f.id !== id) })),
   clearFiles: () => set({ files: [] }),

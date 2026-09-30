@@ -304,6 +304,7 @@ fn strict_cmd_error(e: strict_direct::StrictDirectError) -> CmdError {
     CmdError {
         code: e.code.to_string(),
         message: format!("{}：{}", e.detail, e.hint),
+        retry_after_seconds: None, // C-3 批 0 T2：字面构造点补齐（strict 三分类无 429 面）
     }
 }
 

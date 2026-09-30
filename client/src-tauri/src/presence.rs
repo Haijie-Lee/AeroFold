@@ -166,6 +166,7 @@ impl<S: EventSink> PresenceCore<S> {
                                 return Err(CmdError {
                                     code: "DEVICE_AUTH_FAILED".to_string(),
                                     message: "ws closed with 4401 (device auth failed)".to_string(),
+                                    retry_after_seconds: None, // C-3 批 0 T2：字面构造点补齐
                                 });
                             }
                             // 正常关闭/异常断开/流尽 = 连接丢失 → 退避重连；其余帧 drain

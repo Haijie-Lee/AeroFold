@@ -79,6 +79,7 @@ export default function SessionCard() {
     prev,
     pathType,
     lastReason,
+    lastRetryAfter,
     resumeHint,
     recvProgress,
     lastSendPaths,
@@ -108,6 +109,7 @@ export default function SessionCard() {
             relayOffer: null,
             prev: null,
             lastReason: null,
+            lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
             resumeHint: null,
             lastSendPaths: null, // cancelled 终态清 UC-04 快照（T4）
           });
@@ -144,6 +146,9 @@ export default function SessionCard() {
         // 契约 code 前缀 + 原文截断，与 InboxScreen「继续」错误行同形态
         const e = toCmdError(err);
         setResumeErr(`${e.code}：${maskSids(e.message)}`);
+        // 批 0 T2（T2-5 同形）：429 携带 retry_after_seconds 则透传入 store 供原因行
+        // 展示；不存在显式置 null——与终态清除同义，防上一次残留
+        useSessionStore.getState().set({ lastRetryAfter: e.retry_after_seconds ?? null });
       } finally {
         setResuming(false);
       }
@@ -164,6 +169,7 @@ export default function SessionCard() {
             recvProgress: null,
             incomingRequest: null,
             lastReason: null,
+            lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
           });
         }
       })
@@ -261,6 +267,8 @@ export default function SessionCard() {
             {lastReason && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
                 原因：{lastReason}
+                {/* 批 0 T2：429 retry_after_seconds 展示面（C-12/T2-7）——null 不渲染 */}
+                {lastRetryAfter !== null && `（约 ${lastRetryAfter} 秒后重试）`}
               </div>
             )}
             {/* 「继续发送」（UC-04 T4/U2）：仅快照在档渲染（null 不渲染，不留灰按钮）；
@@ -343,6 +351,8 @@ export default function SessionCard() {
             {state !== "completed" && lastReason && state !== "failed" && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
                 原因：{lastReason}
+                {/* 批 0 T2：429 retry_after_seconds 展示面（C-12/T2-7）——null 不渲染 */}
+                {lastRetryAfter !== null && `（约 ${lastRetryAfter} 秒后重试）`}
               </div>
             )}
           </div>

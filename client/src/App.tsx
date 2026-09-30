@@ -108,6 +108,7 @@ function onSendEventPayload(p: SendEventPayload): void {
         progress: { bytes_sent: 0, total_bytes: p.total_bytes },
         prev: null,
         lastReason: null,
+        lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
         resumeHint: null,
       });
       break;
@@ -151,6 +152,7 @@ function onSendEventPayload(p: SendEventPayload): void {
         st.set({
           state: "completed",
           lastReason: null,
+          lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
           progress: {
             bytes_sent: p.bytes_confirmed,
             total_bytes: Math.max(cur.total_bytes, p.bytes_confirmed),
@@ -237,7 +239,19 @@ function SendBridge(): null {
           typeof err === "object" && err !== null && "code" in err
             ? String((err as { code: unknown }).code)
             : "INTERNAL_ERROR";
-        useSessionStore.getState().set({ state: "failed", lastReason: code });
+        // 批 0 T2（T2-5/C-13）：429 时 Rust CmdError 携带 retry_after_seconds → 透传
+        // 入 store 供 SessionCard 展示；不存在（非 number）显式置 null——与终态清除
+        // 同义，防上一次会话残留
+        const retryAfter =
+          typeof err === "object" &&
+          err !== null &&
+          "retry_after_seconds" in err &&
+          typeof (err as { retry_after_seconds: unknown }).retry_after_seconds === "number"
+            ? (err as { retry_after_seconds: number }).retry_after_seconds
+            : null;
+        useSessionStore
+          .getState()
+          .set({ state: "failed", lastReason: code, lastRetryAfter: retryAfter });
       } finally {
         startingSends.delete(sessionId);
       }
@@ -268,6 +282,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files: {}, // 单文件粒度面（T4/C-6）随会话起清——防跨会话串扰（SendBridge ackedChunks 同纪律）
         },
         lastReason: null,
+        lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
       });
       break;
     case "file-progress": {
@@ -336,7 +351,9 @@ function onRecvEventPayload(p: RecvEventPayload): void {
             const base = await getServerBase();
             await sessionComplete(base, sid, p.bytes_total);
           } catch (e) {
-            diagTrace(`[completion] err=${e && typeof e === "object" && "code" in e ? String((e as { code: unknown }).code) : "UNKNOWN"}`);
+            diagTrace(
+              `[completion] err=${e && typeof e === "object" && "code" in e ? String((e as { code: unknown }).code) : "UNKNOWN"}`,
+            );
           }
         })();
       }
@@ -345,7 +362,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
       // 终态载荷（run_recv 返回面）：ok 终值校正对齐 session-done，error 落 failed
       //（G4：error_code 只给变体名，SessionCard 原样直显——send 线同判例）
       if (p.result === "ok") {
-        st.set({ state: "completed", lastReason: null });
+        st.set({ state: "completed", lastReason: null, lastRetryAfter: null }); // 批 0 T2（C-12）
       } else {
         st.set({ state: "failed", lastReason: p.error_code });
       }

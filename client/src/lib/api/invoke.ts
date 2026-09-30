@@ -582,10 +582,22 @@ export function getHistory(
   });
 }
 
-/** invoke reject 形状归一（非 CmdError 形状——如漏注册的字符串——兜底 UNKNOWN）。 */
-export function toCmdError(e: unknown): { code: string; message: string } {
+/** invoke reject 形状归一（非 CmdError 形状——如漏注册的字符串——兜底 UNKNOWN）。
+    批 0 T2（C-13）：归一消费类型含可选 retry_after_seconds（仅 Rust CmdError 携带
+    且为 number 时透传，否则省略——键缺席即「无间隔」，429 展示面消费）。 */
+export type CmdErrorInfo = {
+  code: string;
+  message: string;
+  retry_after_seconds?: number;
+};
+
+export function toCmdError(e: unknown): CmdErrorInfo {
   if (e && typeof e === "object" && "code" in e && "message" in e) {
-    return e as { code: string; message: string };
+    const base = e as { code: string; message: string; retry_after_seconds?: unknown };
+    // C-13 逐字：入参对象含该键且为 number 时携带，否则省略（防 string 等噪声入 TS 面）
+    return typeof base.retry_after_seconds === "number"
+      ? { code: base.code, message: base.message, retry_after_seconds: base.retry_after_seconds }
+      : { code: base.code, message: base.message };
   }
   return { code: "UNKNOWN", message: String(e) };
 }
@@ -656,4 +668,41 @@ export function resumeState(sessionId: string, files: ResumeStateFileIn[]): Prom
       verifiedOk: f.verified_ok,
     })),
   });
+}
+
+/* ---- 批 0 T1（C-1/C-10）：发送页文件大小 stat 回填 ---- */
+
+/** 单文件 stat 结果（Rust FileStat 镜像；size=null 表 stat 失败——调用方过滤后回填）。 */
+export interface FileStat {
+  path: string;
+  size: number | null;
+}
+
+/** 逐路径 stat（Rust 侧 std::fs::metadata 纯同步，顺序与输入一致，恒成功面——单路径
+    失败折为 size=null）。SendScreen dialog/drop 双站点回填消费。 */
+export function fileStats(paths: string[]): Promise<FileStat[]> {
+  return invoke<FileStat[]>("file_stats", { paths });
+}
+
+/* ---- 批 0 T4（C-7/C-10）：待命页暂停接收卡 GET/PATCH /me invoke 面 ---- */
+
+/** MeInfo（C-7 逐字：镜像 server me.go meResponse 五键，snake 键禁本地改名；
+    GET 与 PATCH /me 的 200 同形——PATCH 端点 RETURNING 全形状）。 */
+export interface MeInfo {
+  device_id: string;
+  name: string;
+  platform: string;
+  receiving_paused: boolean;
+  created_at: string;
+}
+
+/** GET /api/v1/devices/me（server 取 server_base 单源；401 自愈在 Rust authed 统一层）。 */
+export function getMe(): Promise<MeInfo> {
+  return invoke<MeInfo>("get_me");
+}
+
+/** PATCH /api/v1/devices/me body 恒恰 {"receiving_paused":<bool>}——单键禁捎带 name
+    （me.go patchMeHandler 未知字段/两字段全缺 → 400 VALIDATION_FAILED 面）。 */
+export function meSetReceivingPaused(paused: boolean): Promise<MeInfo> {
+  return invoke<MeInfo>("me_set_receiving_paused", { paused });
 }

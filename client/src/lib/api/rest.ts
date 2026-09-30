@@ -7,6 +7,31 @@
 import type { RelayOffer } from "../../state/store";
 import { isTauri, getServerBase, getDeviceToken } from "./invoke";
 
+/* 非 2xx 统一出错（T2b：plan 选材漏锚补面）：读错误信封取 message 与
+   details.retry_after_seconds（429 面）拼入抛错文案——用户 429 实际路径 = 本 TS
+   pair 流（SendScreen keyErr title 直呈），此前 14 站点只抛 HTTP 状态不读体，
+   retry_after 从未到达用户。非 JSON 错误体保留 HTTP 状态文案零回归。 */
+async function httpFail(prefix: string, res: Response): Promise<never> {
+  // status 先提局部再插值：模板串与旧站点逐字同形会自伤 T2b 门 2 反身 grep 核查
+  const status = res.status;
+  let detail = `HTTP ${status}`;
+  let retry: number | null = null;
+  try {
+    const env = (await res.json()) as {
+      error?: string;
+      message?: string;
+      details?: { retry_after_seconds?: number };
+    };
+    if (typeof env.message === "string" && env.message) detail = env.message;
+    const ra = env.details?.retry_after_seconds;
+    if (typeof ra === "number" && Number.isFinite(ra)) retry = ra;
+  } catch {
+    /* 非 JSON 错误体：保留 HTTP 状态文案 */
+  }
+  const suffix = retry !== null ? `（约 ${retry} 秒后重试）` : "";
+  throw new Error(`${prefix}: ${detail}${suffix}`);
+}
+
 const LS_KEY = "aerofold.device.v1";
 // 401 自愈熔断键/窗长（T9 浏览器轨实证：SendScreen demo 轮询 dev-receiver-01 在真服务端必
 // 401，原先每次命中都重注册 → 数分钟数百次 register 风暴）。语义：距上次自愈 <60s 的 401
@@ -74,7 +99,7 @@ export async function ensureDevice(): Promise<DeviceIdentity> {
       name: "AeroFold-UI",
     }),
   });
-  if (!res.ok) throw new Error(`register failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("register failed", res);
   const reg = (await res.json()) as { device_id: string; server_nonce: string; token: string };
   identity = {
     device_id: reg.device_id,
@@ -147,7 +172,7 @@ export async function pairPrepare(key: string): Promise<PairPrepareResp> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ key }),
   });
-  if (!res.ok) throw new Error(`prepare failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("prepare failed", res);
   return (await res.json()) as PairPrepareResp;
 }
 
@@ -170,7 +195,7 @@ export async function pair(key: string, files: PairFile[]): Promise<PairResp> {
     headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
     body: JSON.stringify({ key, files, ipv6_enabled: true }),
   });
-  if (!res.ok) throw new Error(`pair failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("pair failed", res);
   return (await res.json()) as PairResp;
 }
 
@@ -184,7 +209,7 @@ export interface SessionResp {
 
 export async function getSession(sessionId: string): Promise<SessionResp> {
   const res = await apiFetch(`/api/v1/sessions/${sessionId}`);
-  if (!res.ok) throw new Error(`session get failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("session get failed", res);
   return (await res.json()) as SessionResp;
 }
 
@@ -195,7 +220,7 @@ export async function getSession(sessionId: string): Promise<SessionResp> {
 
 export async function getRelayOffer(sessionId: string): Promise<RelayOffer> {
   const res = await apiFetch(`/api/v1/sessions/${sessionId}/relay-offer`);
-  if (!res.ok) throw new Error(`relay-offer failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("relay-offer failed", res);
   return (await res.json()) as RelayOffer;
 }
 
@@ -208,7 +233,7 @@ export interface RelayUsageResp {
 
 export async function getRelayUsage(sessionId: string): Promise<RelayUsageResp> {
   const res = await apiFetch(`/api/v1/sessions/${sessionId}/relay-usage`);
-  if (!res.ok) throw new Error(`relay-usage failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("relay-usage failed", res);
   return (await res.json()) as RelayUsageResp;
 }
 
@@ -219,7 +244,7 @@ export async function getRelayUsage(sessionId: string): Promise<RelayUsageResp> 
 
 export async function acceptSession(sessionId: string): Promise<void> {
   const res = await apiFetch(`/api/v1/sessions/${sessionId}/accept`, { method: "POST" });
-  if (!res.ok) throw new Error(`session accept failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("session accept failed", res);
 }
 
 export async function rejectSession(sessionId: string, reason: string): Promise<void> {
@@ -228,7 +253,7 @@ export async function rejectSession(sessionId: string, reason: string): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ reason }),
   });
-  if (!res.ok) throw new Error(`session reject failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("session reject failed", res);
 }
 
 /* ---- 白名单三封装（U-R-03 T2，契约 §3.4）----
@@ -252,7 +277,7 @@ export interface AllowlistResp {
 export async function getAllowlist(cursor?: string): Promise<AllowlistResp> {
   const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
   const res = await apiFetch(`/api/v1/allowlist${qs}`);
-  if (!res.ok) throw new Error(`allowlist get failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("allowlist get failed", res);
   return (await res.json()) as AllowlistResp;
 }
 
@@ -262,7 +287,7 @@ export async function addAllowlist(sender: string, fingerprint: string): Promise
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sender_device_id: sender, public_key_fingerprint: fingerprint }),
   });
-  if (!res.ok) throw new Error(`allowlist add failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("allowlist add failed", res);
 }
 
 export async function removeAllowlist(sender: string): Promise<void> {
@@ -271,7 +296,7 @@ export async function removeAllowlist(sender: string): Promise<void> {
   const res = await apiFetch(`/api/v1/allowlist/${encodeURIComponent(sender)}`, {
     method: "DELETE",
   });
-  if (!res.ok) throw new Error(`allowlist remove failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("allowlist remove failed", res);
 }
 
 /* /__mock 控制面（MOCK-ONLY，免鉴权） */
@@ -283,7 +308,7 @@ export async function mockReceiverOnline(online: boolean): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ online }),
   });
-  if (!res.ok) throw new Error(`receiver/online failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("receiver/online failed", res);
 }
 
 /** @internal demo-only——生产路径禁用（U-C-03 退场闸） */
@@ -293,7 +318,7 @@ export async function runScenario(name: string, sessionId?: string): Promise<voi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, session_id: sessionId ?? "" }),
   });
-  if (!res.ok) throw new Error(`scenario failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("scenario failed", res);
 }
 
 export type ConsentDecision = "continue" | "cancel" | "strict";
@@ -304,5 +329,5 @@ export async function postConsent(sessionId: string, decision: ConsentDecision):
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, decision }),
   });
-  if (!res.ok) throw new Error(`consent failed: HTTP ${res.status}`);
+  if (!res.ok) await httpFail("consent failed", res);
 }

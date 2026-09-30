@@ -241,13 +241,18 @@ pub fn run() {
             commands::history_list,
             // UR-03：本机 device_id 只读快照（侧栏显示面，禁注册副作用）
             commands::device_id_get,
+            // 批 0 T1：发送页文件大小 stat 回填（SendScreen dialog/drop 双站点清 0 B）
+            commands::file_stats,
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）
             commands::session_complete,
             // UC-04 A 档 T2（C2/C1）：待续收枚举 + resume-state 上报（收件箱「继续」腿）
             commands::pending_recv_list,
-            commands::resume_state
+            commands::resume_state,
+            // 批 0 T4：待命页暂停接收卡接真（GET/PATCH /me——漏注册=command not found）
+            commands::get_me,
+            commands::me_set_receiving_paused
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -2,6 +2,7 @@ import { useState } from "react";
 import Button from "./Button";
 import { ensureDevice } from "../../lib/api/rest";
 import { isTauri, presenceStart, registerDevice } from "../../lib/api/invoke";
+import { useAppStore } from "../../state/store";
 
 /* 首次引导层：hifi.html:1260-1304 1:1 重建（文案逐字）。偏离登记：
    1. <span class="fr">C3</span> 按 FR 溯源 chips 既有排除裁定省略（learnings 方法论 §一）；
@@ -68,7 +69,9 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
         //（失败以 CmdError 落下方 catch 展示）。
         // 身份双源注记（R-2）：下方 ensureDevice 是旧 TS 源（仅浏览器面走），
         // Tauri 壳内不触发——全迁 = U-C-03。
-        await registerDevice(base.origin);
+        const info = await registerDevice(base.origin);
+        // 注册即回写全局 store（批 0 T3）：侧栏 SideInfo 订阅此位，「设备：未注册」注册后即时刷新
+        useAppStore.getState().setDeviceId(info.device_id);
         await presenceStart(base.origin);
       } else {
         // 探测走契约 §3.1 免鉴权 GET /api/v1/health（浏览器面保留，同源无 CORS 面）；
