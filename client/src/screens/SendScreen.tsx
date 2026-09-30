@@ -50,13 +50,22 @@ function typeTag(name: string): string {
 }
 
 /* invoke 面错误是 Rust CmdError{code,message} 对象（非 Error 实例）——取 message 供
-   「发起失败」行呈现（App.tsx SendBridge 消费 code 判例的 message 侧）；其余原样字符串化 */
+   「发起失败」行呈现（App.tsx SendBridge 消费 code 判例的 message 侧）；其余原样字符串化。
+   429 面：对象携带有限数 retry_after_seconds 时追加「（约 N 秒后重试）」——生产壳内 pair 线
+   （invokePairPrepare/startPair）的 CmdError 经本函数到达 keyErr title 与「发起失败」行；
+   httpFail 的 Error 实例无该属性（后缀已在 message 内），不会双重追加 */
 function errText(err: unknown): string {
-  if (err instanceof Error) return err.message;
+  const retry =
+    typeof err === "object" && err !== null && "retry_after_seconds" in err
+      ? (err as { retry_after_seconds: unknown }).retry_after_seconds
+      : undefined;
+  const suffix =
+    typeof retry === "number" && Number.isFinite(retry) ? `（约 ${retry} 秒后重试）` : "";
+  if (err instanceof Error) return err.message + suffix;
   if (typeof err === "object" && err !== null && "message" in err) {
-    return String((err as { message: unknown }).message);
+    return String((err as { message: unknown }).message) + suffix;
   }
-  return String(err);
+  return String(err) + suffix;
 }
 
 /* 同族取 code 面：CmdError.code 供 prepare 失败分类（2026-09-28 hotfix 三段） */
