@@ -1,6 +1,6 @@
 # bundle-ops runbook——AeroFold 自用安装包操作本（U-P-03 T4，2026-09-28）
 
-> 产物：Windows NSIS 安装包（未签名）+ macOS dmg（未签名/未公证）。面向无开发经验使用者分发：随包附本文对应节选。版本 0.2.0（2026-09-29 起，0.1.0 指纹留档）；产物指纹表见文末（构建即更新）。
+> 产物：Windows NSIS 安装包（未签名）+ macOS dmg（未签名/未公证）。面向无开发经验使用者分发：随包附本文对应节选。版本 0.2.3（2026-10-01 起，0.1.0-0.2.2 指纹留档）；产物指纹表见文末（构建即更新）。
 
 ## 1. Windows 安装
 
@@ -43,6 +43,8 @@
 
 | 产物 | 平台 | 大小 | SHA-256 | 构建机/时间 |
 |---|---|---|---|---|
+| AeroFold_0.2.3_x64-setup.exe | Windows x64 | 7,230,066 B | 7ee75a40183900b7d2da31f8cc29a6380302cc1f41cc81b16878f8d0ce7e064f | 本机 / 2026-10-01 |
+| AeroFold_0.2.3_aarch64.dmg | macOS arm64 | 8,989,364 B | 4f7c3643ebefbe8a1cd1f4fffc32e0ea0bd50a99bfd206979c8b4bfa3655a0c4 | macmini / 2026-10-01（hdiutil UDZO；源=main e79ed69 批0 merge） |
 | AeroFold_0.2.2_x64-setup.exe | Windows x64 | 7,192,258 B | f500cca2f672e65efe175f3d22bf656c11094ad2a372148169163c9ad6bd9583 | 本机 / 2026-09-29 |
 | AeroFold_0.2.2_aarch64.dmg | macOS arm64 | 8,960,477 B | 05bc5f4560c4d7656c256146b007942751ce77f05fcf48e813378417e0b7afb8 | macmini / 2026-09-29（hdiutil UDZO；源=uc-04-resume-a 与 merge 79d9911 同源） |
 | AeroFold_0.2.1_x64-setup.exe | Windows x64 | 7,177,273 B | d2d54bb98564ffb527c88b4b8aa94fd9fb975a2a507bdf6916f3ae57f32fb7a4 | 本机 / 2026-09-29 |
