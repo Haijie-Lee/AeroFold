@@ -12,6 +12,8 @@ import {
   startPair,
   fetchRelayOffer,
   diagTrace,
+  fileStats,
+  type FileStat,
   type PairReceiverIdent,
 } from "../lib/api/invoke";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -132,6 +134,7 @@ export function SendScreen() {
   const keyInput = useSenderStore((s) => s.keyInput);
   const needConfirm = useSenderStore((s) => s.needConfirm);
   const addFiles = useSenderStore((s) => s.addFiles);
+  const applyFileSizes = useSenderStore((s) => s.applyFileSizes);
   const removeFile = useSenderStore((s) => s.removeFile);
   const clearFiles = useSenderStore((s) => s.clearFiles);
   const setKeyInput = useSenderStore((s) => s.setKeyInput);
@@ -238,6 +241,17 @@ export function SendScreen() {
               abs_path: p,
             })),
           );
+          // 批 0 T1 stat 回填：file_stats 实测字节按 abs_path 对位覆写 0 占位；
+          // null（stat 失败）过滤掉，已删项 store 内匹配不上即原样跳过
+          void fileStats(paths)
+            .then((stats) =>
+              applyFileSizes(
+                stats
+                  .filter((s): s is FileStat & { size: number } => s.size !== null)
+                  .map((s) => ({ abs_path: s.path, size: s.size })),
+              ),
+            )
+            .catch(() => {}); // stat 失败静默：size 留 0 与现行为一致
           setRejectMsg(null);
         }
       })
@@ -249,7 +263,7 @@ export function SendScreen() {
       alive = false;
       unlisten?.();
     };
-  }, [addFiles]);
+  }, [addFiles, applyFileSizes]);
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -320,6 +334,16 @@ export function SendScreen() {
             abs_path: p,
           })),
         );
+        // 批 0 T1 stat 回填：同拖拽线（file_stats 实测字节覆写 0 占位；null 过滤）
+        void fileStats(picked)
+          .then((stats) =>
+            applyFileSizes(
+              stats
+                .filter((s): s is FileStat & { size: number } => s.size !== null)
+                .map((s) => ({ abs_path: s.path, size: s.size })),
+            ),
+          )
+          .catch(() => {}); // stat 失败静默：size 留 0 与现行为一致
         setRejectMsg(null);
       })
       .catch((err) => {

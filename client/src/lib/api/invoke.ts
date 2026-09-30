@@ -657,3 +657,17 @@ export function resumeState(sessionId: string, files: ResumeStateFileIn[]): Prom
     })),
   });
 }
+
+/* ---- 批 0 T1（C-1/C-10）：发送页文件大小 stat 回填 ---- */
+
+/** 单文件 stat 结果（Rust FileStat 镜像；size=null 表 stat 失败——调用方过滤后回填）。 */
+export interface FileStat {
+  path: string;
+  size: number | null;
+}
+
+/** 逐路径 stat（Rust 侧 std::fs::metadata 纯同步，顺序与输入一致，恒成功面——单路径
+    失败折为 size=null）。SendScreen dialog/drop 双站点回填消费。 */
+export function fileStats(paths: string[]): Promise<FileStat[]> {
+  return invoke<FileStat[]>("file_stats", { paths });
+}

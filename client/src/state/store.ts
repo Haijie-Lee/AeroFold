@@ -188,6 +188,9 @@ interface SenderStore {
   keyInput: string;
   needConfirm: boolean;
   addFiles: (fs: Array<{ rel_path: string; size: number; abs_path?: string }>) => void;
+  // 批 0 T1（C-5）：file_stats stat 回填（SendScreen dialog/drop 双站点）——按
+  // abs_path 命中才覆写 size，无 abs_path 项天然跳过，已删项匹配不上原样保留
+  applyFileSizes: (entries: Array<{ abs_path: string; size: number }>) => void;
   removeFile: (id: string) => void;
   clearFiles: () => void;
   setKeyInput: (k: string) => void;
@@ -201,6 +204,14 @@ export const useSenderStore = create<SenderStore>((set) => ({
   addFiles: (fs) =>
     set((s) => ({
       files: [...s.files, ...fs.map((f) => ({ ...f, id: crypto.randomUUID() }))],
+    })),
+  applyFileSizes: (entries) =>
+    set((s) => ({
+      // map 内命中覆写（C-5 逐字）：浏览器线无 abs_path（undefined !== string）不误伤
+      files: s.files.map((f) => {
+        const hit = entries.find((e) => e.abs_path === f.abs_path);
+        return hit ? { ...f, size: hit.size } : f;
+      }),
     })),
   removeFile: (id) => set((s) => ({ files: s.files.filter((f) => f.id !== id) })),
   clearFiles: () => set({ files: [] }),

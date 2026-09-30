@@ -241,6 +241,8 @@ pub fn run() {
             commands::history_list,
             // UR-03：本机 device_id 只读快照（侧栏显示面，禁注册副作用）
             commands::device_id_get,
+            // 批 0 T1：发送页文件大小 stat 回填（SendScreen dialog/drop 双站点清 0 B）
+            commands::file_stats,
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）

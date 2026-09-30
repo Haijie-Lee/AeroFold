@@ -1703,6 +1703,37 @@ pub async fn resume_state(
     resume_state_core(&client, &dir, &server_base(), &session_id, &files).await
 }
 
+// ---- 批 0 T1：发送页文件清单大小 stat 回填（file_stats 命令面）----
+
+/// 单文件 stat 投影（批 0 T1/C-1 逐字：serde 字段名 = JSON 键 path/size）；
+/// size=None 表 stat 失败（文件已删/不可读）——前端按 null 过滤，留 0 B 与现行为
+/// 一致，禁伪造数值。
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FileStat {
+    pub path: String,
+    pub size: Option<u64>,
+}
+
+/// file_stats 内核（批 0 T1/C-2）：纯同步逐路径 std::fs::metadata（Option 组合子
+/// 收敛失败面，禁 unwrap——stat 失败即 None 原样透传）；顺序与输入一致（SendScreen
+/// 按 abs_path 对位回填，乱序即错位），零出站。
+pub(crate) fn file_stats_core(paths: &[String]) -> Vec<FileStat> {
+    paths
+        .iter()
+        .map(|p| FileStat {
+            path: p.clone(),
+            size: std::fs::metadata(p).ok().map(|m| m.len()),
+        })
+        .collect()
+}
+
+/// file_stats 壳：SendScreen dialog/drop 双站点回填消费。恒 Ok——单路径 stat 失败
+/// 已折为 size=None，无整体错误面（C-2 逐字）。
+#[tauri::command]
+pub async fn file_stats(paths: Vec<String>) -> Result<Vec<FileStat>, CmdError> {
+    Ok(file_stats_core(&paths))
+}
+
 #[cfg(test)]
 pub(crate) mod test_http {
     //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
@@ -3445,6 +3476,56 @@ mod tests {
             "错误原文随行：{msg}"
         );
         assert_eq!(log.lock().unwrap().len(), 2, "失败即止不续发");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- 批 0 T1：file_stats_core 三测试（发送页 stat 回填内核；temp 目录沿本 mod
+    // temp_dir 判例 = rest.rs:345 identity_dir 同源 std::env::temp_dir().join(唯一名)）----
+
+    /// ① 存在文件 → size=Some(实际字节数)（5 字节探针；顺序面单测③覆盖）
+    #[test]
+    fn file_stats_core_existing_file_reports_len() {
+        let dir = temp_dir("filestats");
+        let p = dir.join("five.bin");
+        fs::write(&p, vec![b'x'; 5]).unwrap();
+        let path_str = p.to_string_lossy().into_owned();
+        // from_ref 而非 &[clone]：clippy cloned_ref_to_slice_refs 单元素切片判例
+        let out = file_stats_core(std::slice::from_ref(&path_str));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, path_str);
+        assert_eq!(out[0].size, Some(5));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ② 不存在路径 → size=None（stat 失败折 None，禁 panic——前端留 0 B 与现行为一致）
+    #[test]
+    fn file_stats_core_missing_path_size_none() {
+        let dir = temp_dir("filestats");
+        let missing = dir.join("no-such-file.bin");
+        let out = file_stats_core(&[missing.to_string_lossy().into_owned()]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].size, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ③ 两项输入（一存在一不存在）→ 长度=2 且顺序与输入一致（SendScreen 回填按
+    /// abs_path 对位，乱序即错位回填）
+    #[test]
+    fn file_stats_core_two_inputs_order_preserved() {
+        let dir = temp_dir("filestats");
+        let hit = dir.join("hit.bin");
+        fs::write(&hit, b"abcde").unwrap();
+        let miss = dir.join("miss.bin");
+        let paths = vec![
+            hit.to_string_lossy().into_owned(),
+            miss.to_string_lossy().into_owned(),
+        ];
+        let out = file_stats_core(&paths);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].path, paths[0]);
+        assert_eq!(out[0].size, Some(5));
+        assert_eq!(out[1].path, paths[1]);
+        assert_eq!(out[1].size, None);
         fs::remove_dir_all(&dir).ok();
     }
 }
