@@ -31,4 +31,4 @@
 | 2026-09-28 | [2026-09-28-proof-batch-lessons.md](2026-09-28-proof-batch-lessons.md) | 给 TCP 可靠流中继/传输定确认超时参数前（语义=交付时延上界非丢包窗+控制帧 FIFO 堵塞面）；给 Tauri 项目配首个 Linux CI 前（GUI 系统库前置）；rustls 多 provider feature 并存加 TLS 消费点前（显式 provider 纪律）；并行派发写工作树的 agent 前（串行纪律）；写测试探针/CI 判绿逻辑前（零命中假绿陷阱+绿名单解析法） |
 | 2026-09-28 | [2026-09-28-ui-real-core-batch-lessons.md](2026-09-28-ui-real-core-batch-lessons.md) | 写本地 SKIP 的集成测试期望前（按谓词逐当事方推演非叙事直觉）；CI 红修复预推前（闸链逐层本地全跑——修一层露一层）；plan 含逐字代码块时（助手名/签名实读源文件核实，「以编译为准」兜底句掩盖无出口的编译死路）；编排收口命令串时（gate PASS 是 merge 前置禁并行）；写 Tauri 托盘/句柄常驻线程前（Drop 语义追到平台层）；面对多屏假数据债时（nav 级定性总表+Record 穷尽性机械闸） |
 | 2026-09-28 | bundle-first-real-acceptance-lessons.md | 打包交付后首次真人验收连环爆复盘：五轮热修共性根因四条（真人验收门缺失/点修不扫面/短命测试身份/注释当防线）与流程补丁清单——打包类交付前必读 |
-| 2026-10-01 | [2026-10-01-symptom-path-anchoring.md](2026-10-01-symptom-path-anchoring.md) | 写/审「用户看到 X 没有 Y」类症状修复 plan 的选材时（先追用户真实路径再锚机制面；机制双链如 TS fetch+Rust invoke 须逐链核对）；判「任务级 format:check 收窄」是否合法前 |
+| 2026-10-01 | [2026-10-01-symptom-path-anchoring.md](2026-10-01-symptom-path-anchoring.md) | 写/审「用户看到 X 没有 Y」类症状修复 plan 的选材时（症状文案逐字=路径指纹先定链；双形态代码沿 isTauri 生产分支追；契约消费点须含展示函数）；执行中复量纠偏下新归因前；判「任务级 format:check 收窄」是否合法前 |
