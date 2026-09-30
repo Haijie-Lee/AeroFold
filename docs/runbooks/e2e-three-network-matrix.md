@@ -119,6 +119,9 @@ mkdir -p F:/aero-e2e && head -c 33554432 /dev/urandom > F:/aero-e2e/32mib.bin   
 > 时序契约：receiver 先起 → stderr 一次性出示 temp key → **人工带外**传 key（口头/IM 均可）→ sender 起（`--key` 收 key，打印全值 session_id）→ 抄回 receiver（stdin 粘贴）→ 两侧各出一份终报。
 > key 时效：receiver 启动即建 key，默认 ttl 10 分钟（`--key-ttl-min` 最大 60）——带外交接与 sender 启动须在窗口内完成，超时后 pair 报 403 `KEY_EXPIRED`。
 > receiver 的 stdin 必须是交互终端（ssh 直连终端/本机终端均可；重定向 stdin 会在读 session_id 处 EOF → `VALIDATION_FAILED`）。
+> 脚本化交接形态（2026-10-01 LAN-01 实证）：mac/Linux 侧 = keeper+fifo（`mkfifo` + `( sleep 99999 > fifo ) &` + `receiver < fifo`，注入 `printf '%s\n' "$SID" > fifo`）；**Win（Git Bash/MSYS）侧 fifo open-for-read 不阻塞、无写端即 EOF——禁用 fifo，用 `tail -n +1 -f 持久文件 \| receiver`，注入 = 追加写文件**。
+> **mac 腿执行纪律（macOS 15 本地网络隐私）**：e2e（及任何需访问 LAN 的无签名进程）**禁 nohup/setsid 孤儿化**——孤儿进程重挂 launchd 后丢失登录会话的本地网络授予，`sendto(LAN)` 即 `EHOSTUNREACH (os error 65)`（公网/入向/loopback 不受影响，极具迷惑性）。必须保持进程树在存活会话内：经 ssh 跑就把该腿放 ssh 前台、连接保持到进程退出。症状签名与对拍实验见 learnings 2026-10-01-macos-local-network-orphan-gating。
+> **代理 TUN/假 IP 审计（strict 轮前置）**：mac 侧 mihomo TUN（utun + dns-hijack + 分段路由）会把 STUN 域名解析到 fake-ip（198.18.x）并使路由选路探针落 utun 接口 → 引擎上报的 lan 候选 = 隧道地址（对端不可路由，punch 必败）。strict 轮前查：`route get <stun 地址>` 应落物理网卡、DNS 解析应为真实 IP、`netstat -rn -f inet \| grep -c utun` 应为 0；不符则 hosts 钉真实 IP + `PATCH /configs {"tun":{"enable":false}}`（unix socket，测后按原值恢复）。Win 侧同查代理 TUN 适配器（实测 cfw-tap 在位不影响 UDP 选路，但须先验证）。
 
 ### 3.1 标准时序（stdin 粘贴形态——当前唯一走得通的交接面）
 
@@ -128,7 +131,7 @@ mkdir -p F:/aero-e2e && head -c 33554432 /dev/urandom > F:/aero-e2e/32mib.bin   
 "$E2E" receiver --out ~/aerofold-e2e-out
 ```
 
-预期 stderr 逐行（G4：key 以 `XXXX-XXXX` 示意，实形为 8 位 Crockford 串；sid 截 8 位）：
+预期 stderr 逐行（G4：key 以 `XXXX-XXXX` 示意，**实形为 8 位 Crockford 串、无横线**（如 `FNH05WYR`）；sid 截 8 位）：
 
 ```
 [e2e] server=https://203-0-113-10.sslip.io mode=relay
@@ -154,13 +157,13 @@ mkdir -p F:/aero-e2e && head -c 33554432 /dev/urandom > F:/aero-e2e/32mib.bin   
 [e2e] server=https://203-0-113-10.sslip.io files=1 mode=relay
 [e2e] sender online device_id=5e6f7a8b…
 [e2e] pair pending session_id=9f8e7d6c
-[e2e] SESSION_ID=<UUID 全值>（全值，粘贴给 receiver——人工配对交接面）
+[e2e] SESSION_ID=<全值>（全值，粘贴给 receiver——人工配对交接面；实形为 `sess_`+22 字符 NanoID，如 `sess_eHoY666qCoUtgIuaxXx9cQ`）
 [e2e] files=1 bytes_total=33554432
 ```
 
 判定：出现 `SESSION_ID=` 行即 pair 成立（该行是全值，人工交接唯一放行出口；其余日志 sid 只出现前 8 位）。
 
-**步 4｜session_id 抄回 receiver**：把 `SESSION_ID=` 后的 UUID 全值粘贴到步 1 的 receiver 终端，回车。receiver 继续输出：
+**步 4｜session_id 抄回 receiver**：把 `SESSION_ID=` 后的全值粘贴到步 1 的 receiver 终端，回车。receiver 继续输出：
 
 ```
 [e2e] session_id=9f8e7d6c
