@@ -23,6 +23,10 @@ const END_DEFAULT_VIEW: Record<EndId, ViewId> = {
 interface AppState {
   end: EndId;
   view: ViewId;
+  // 批 0 T3（C-6）：本机设备 ID——Onboarding 注册成功后回写，SideInfo 订阅消费；
+  // null = 未注册（浏览器 demo 线无人回写，恒 null 零回归）
+  deviceId: string | null;
+  setDeviceId: (id: string | null) => void;
   setEnd: (end: EndId) => void;
   setView: (view: ViewId) => void;
 }
@@ -30,8 +34,10 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   end: "sender",
   view: "send",
+  deviceId: null,
   setEnd: (end) => set({ end, view: END_DEFAULT_VIEW[end] }),
   setView: (view) => set({ view }),
+  setDeviceId: (deviceId) => set({ deviceId }),
 }));
 
 /* ---- sessionStore（U-UI-03 状态机消费面；schema 按 plan 契约矩阵） ---- */
