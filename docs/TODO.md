@@ -40,7 +40,7 @@
 | 2026-09-29 | GUI 发送引擎收尾误报：headless 实证文件完整落地（SHA 双端一致）而 sender 终报 error:["Io"]（7.4s，收尾时序疑 relay 关连竞速——数据完整性无虞，终报判定过严） | 下次触碰 send_engine 收尾/终报段时审查（e2e 复现：relay 模式跨机小文件） | open |
 | 2026-09-29 | github push 通道被 TLS 过滤器咬死（schannel/openssl 双后端均切；此前 7890 代理可通）——main 积压 2aceafb..HEAD 未推（含第十一~十二段热修+learnings） | 网络恢复/换代理节点后 `git push origin main`（本地领先远端无分叉风险） | open |
 | 2026-09-29 | 托盘闪烁提示需求（用户提出）：收到配对请求时若窗口失焦，托盘图标闪烁+点击跳转（NotificationBridge 系统通知已活，此为增强） | 【已闭环 2026-09-28 UR-04】TRAY_PENDING∧失焦→红点/默认 600ms 交替+左键回前台三连已落（编译级验证；运行时实测归 T4 双实例冒烟，编排者面） | closed |
-| 2026-09-29 | 局域网直连传输验证+开发顺延（用户裁定 2026-09-29）：条件已实证（Win 与 MacMini 同 192.168.5.x 网段，LAN 直连理论可达）；内容=strict/竞速模式全链验证（选路结果=lan+速率对比中继 4Mbps 基线）+直连面坑位清理；**触发=ui-real-core 全部规划功能完成之后**。同批裁定：跨 NAT 打洞类功能（已验证不可实现项）排除出当前规划 | ui-real-core R1-R4 完成后 | open |
+| 2026-09-29 | ~~局域网直连传输验证+开发顺延~~（LAN-01+LAN-02 关账 2026-10-01：LAN strict 双向通 246/215 Mbps vs relay 5.1 Mbps 比 48.4，D1-D6 全绿；11 轮 punch_timeout 根因=macOS 15 本地网络隐私孤儿进程门控（卡具伪影非引擎缺陷，learnings 2026-10-01）；坑位清理=punch send 首错 PunchError::Io 上抛+GUI 本地网络权限 hint（commit 730a69e）；N4 两态/cfw-tap 核销；GUI 提示行实机目测归物理合并场 UC-03 卡；跨 NAT 打洞类排除裁定不变） | — | closed |
 | 2026-09-28 | /history role 服务端过滤参数（UR-02 D4 客户端过滤的后续，P3 低优先） | 数据量变大（数百会话）或契约扩参批 | open |
 | 2026-09-29 | 服务器部署流程 runbook 化（0.2.0 回归实证：ECS /opt/aerofold 为文件拷贝式部署非 git，server merge 后不重部署则生产漂移——history 端点 404 一例）。修法=docs/runbooks/server-deploy.md（同步面清单+compose build/up+路由冒烟验证三步）+server merge 后的部署检查项 | 已落地 2026-09-29（runbook 四步+陷阱档案；触发纪律=server/** merge 后即跑） | closed |
 | 2026-09-29 | 会话完成上报缺口（0.2.0 回归实证 sess_nBwPdde）：服务端状态机无通往 completed 的迁移路径、transferred_bytes 列全库无更新代码、无完成上报端点——传输虽成功，历史页账面恒停 accepted/0B。修法=POST /sessions/{id}/completion（或复用 relay-usage 面扩语义）+收发双端终态钩子+契约 §3/§3.8 补载 | 用户裁定立项后走标准单元（服务端+客户端双面） | open |
