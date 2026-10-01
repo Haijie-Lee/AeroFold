@@ -357,7 +357,7 @@ func TestStartSTUNDegradedBinding(t *testing.T) {
 		t.Fatalf("mapped = %s:%d ok=%v, want %s:%d", ip, mappedPort, ok, laddr.IP, laddr.Port)
 	}
 	// 计数在 WriteTo 之后：respond 轮询等落地；respond_alt 结构上恒 0 无调度窗
-	if got := counterDelta(t, "respond", snapRespond, 1, 2*time.Second); got != 1 {
+	if got := counterDelta(t, "respond", snapRespond, 1, 5*time.Second); got != 1 {
 		t.Fatalf("respond 增量 = %v, want 1（退化路径普通桶归属漂移）", got)
 	}
 	if got := stunCounter(t, "respond_alt") - snapRespondAlt; got != 0 {
@@ -399,7 +399,7 @@ func TestStartSTUNDegradedChangePort(t *testing.T) {
 	if binary.BigEndian.Uint16(resp[0:2]) != 0x0101 {
 		t.Fatalf("响应类型 = %x, want 0101", resp[0:2])
 	}
-	if got := counterDelta(t, "respond", snapRespond, 1, 2*time.Second); got != 1 {
+	if got := counterDelta(t, "respond", snapRespond, 1, 5*time.Second); got != 1 {
 		t.Fatalf("respond 增量 = %v, want 1（fallback 闸计数归属漂移）", got)
 	}
 	if got := stunCounter(t, "respond_alt") - snapRespondAlt; got != 0 {
@@ -451,7 +451,7 @@ func TestStartSTUNAltPair(t *testing.T) {
 	if binary.BigEndian.Uint16(resp[0:2]) != 0x0101 {
 		t.Fatalf("响应类型 = %x, want 0101", resp[0:2])
 	}
-	if got := counterDelta(t, "respond_alt", snapRespondAlt, 1, 2*time.Second); got != 1 {
+	if got := counterDelta(t, "respond_alt", snapRespondAlt, 1, 5*time.Second); got != 1 {
 		t.Fatalf("respond_alt 增量 = %v, want 1（真装配应走备口桶）", got)
 	}
 	if got := stunCounter(t, "respond") - snapRespond; got != 0 {

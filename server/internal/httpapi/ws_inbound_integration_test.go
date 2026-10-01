@@ -68,6 +68,21 @@ func wsInboundMetric(t *testing.T, baseURL, typ, result string) float64 {
 	return 0
 }
 
+// wsInboundMetricDelta 轮询至指标增量达 want 或超时返终值（counterDelta 判例
+// 移植：presence 可见先于计数器落地，立读竞速 = G1 flake 根因）。
+func wsInboundMetricDelta(t *testing.T, baseURL, typ, result string, snap, want float64, wait time.Duration) float64 {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		if got := wsInboundMetric(t, baseURL, typ, result) - snap; got == want {
+			return got
+		} else if time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // wsSendCandidates 写一帧 connect.candidates 入站（C.12 信封 + wsCandidatesRequest
 // 外层；单批候选直传）。
 func wsSendCandidates(t *testing.T, conn *ws.Conn, sessionID string, batch []any) {
@@ -338,7 +353,7 @@ func TestWSInboundDeviceOnlineTouchG1(t *testing.T) {
 	sendFrame(t, conn, map[string]any{"type": "device.online"})
 	fx.sessWaitPresenceAt(dev.id, fx.base.Add(time.Second))
 
-	if got := wsInboundMetric(t, fx.ts.URL, deviceOnlineEvent, "ok") - okBefore; got != 1 {
+	if got := wsInboundMetricDelta(t, fx.ts.URL, deviceOnlineEvent, "ok", okBefore, 1, 2*time.Second); got != 1 {
 		t.Fatalf("ok/device.online delta = %v, want 1（同桶 + ok 计数）", got)
 	}
 }
