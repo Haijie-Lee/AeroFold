@@ -75,9 +75,27 @@ impl PartFile {
     /// 「先删再 rename」反而引入删后崩的最终文件丢失窗口，不取。转正序 = 先本
     /// rename 后 store.set_verified（C-5 主导，T4 对账）：rename 后 verified 前
     /// 崩溃 → 恢复路径按 verified=0 且 .part 已失（rename 消费了它）以最终名在
-    /// 事实续判，单向安全。final_name 来自 HELLO files[].name，wire decode 已挡
-    /// `/` `\` NUL（C-3），同目录拼接无路径穿越面。
+    /// 事实续判，单向安全。final_name 来自 HELLO files[].name：wire decode 为协议层
+    /// 第一闸（C-3 拒则集），本函数首行纯名闸为纵深第二闸（SEC-01）——旧注释「同
+    /// 目录拼接即安全」的断言在 Windows 盘符前缀名下不成立（join 整替基路径），
+    /// 故立硬闸不依赖上游。
     pub fn finalize(self, final_name: &str) -> io::Result<()> {
+        // SEC-01 纯名闸（纵深第二闸，先于一切副作用）：final_name 必须恰为单个
+        // Component::Normal——`..`/根/Windows 盘符前缀（join 整替基路径形态）一律
+        // InvalidInput。wire decode 是协议层第一闸，本闸不依赖上游兜底。
+        let pure = matches!(
+            std::path::Path::new(final_name)
+                .components()
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [std::path::Component::Normal(_)]
+        );
+        if !pure {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "final_name must be a single pure file name",
+            ));
+        }
         let Self { file, part_path } = self;
         // rename 前钉数据块（断电序：rename 元数据若先落而数据页未落，最终文件被
         // verified 判真却是撕裂内容）；write_chunk 已逐片 sync_data，此保 finalize
@@ -231,6 +249,40 @@ mod tests {
             "净化失败同源 StateCorrupt"
         );
         drop(pf);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// SEC-01 纯名闸（纵深第二闸）：非纯名（父目录段/根/前缀）= InvalidInput 且 .part 不被
+    /// 消费（闸在函数首行，先于 sync_data/drop(file)）。`..` 在现码下 rename 到目录报错
+    /// 但 ErrorKind 非 InvalidInput——RED 锚跨平台确定。
+    #[test]
+    fn finalize_rejects_non_pure_name_and_keeps_part() {
+        let root = temp_dir("fin-gate");
+        let mut pf = PartFile::open(&root, "sess-gate", 0).unwrap();
+        pf.write_chunk(0, 4, b"data").unwrap();
+        let part = pf.path().to_path_buf();
+        let err = pf.finalize("..").unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidInput,
+            "非纯名必须 InvalidInput"
+        );
+        assert!(part.exists(), ".part 不得被消费");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 盘符前缀名 = 非纯名（Windows join 整替穿越形态；GREEN 期断言——禁作物理 RED：
+    /// 现码在 Windows 会真把 .part rename 出会话目录制造游离文件）。
+    #[cfg(windows)]
+    #[test]
+    fn finalize_rejects_drive_prefixed_name() {
+        let root = temp_dir("fin-gate-drive");
+        let mut pf = PartFile::open(&root, "sess-gated", 0).unwrap();
+        pf.write_chunk(0, 4, b"data").unwrap();
+        let part = pf.path().to_path_buf();
+        let err = pf.finalize("C:evil.txt").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(part.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
