@@ -110,9 +110,20 @@ export function InboxScreen() {
         {loadingMore ? "加载中…" : "加载更多"}
       </Button>
       {moreError && (
-        <span style={{ marginLeft: "12px", color: "var(--color-text-secondary)", fontSize: "var(--fs-12)" }}>
+        <span
+          style={{
+            marginLeft: "12px",
+            color: "var(--color-text-secondary)",
+            fontSize: "var(--fs-12)",
+          }}
+        >
           {moreError.code}：{moreError.message}
-          <Button size="sm" variant="ghost" style={{ marginLeft: "8px" }} onClick={() => void loadMore()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ marginLeft: "8px" }}
+            onClick={() => void loadMore()}
+          >
             重试
           </Button>
         </span>
@@ -190,9 +201,11 @@ export function InboxScreen() {
     if (opening) return;
     setOpening(true);
     setDirErr(null);
-    void openRecvDir().catch((e) => {
-      setDirErr(toCmdError(e).code);
-    }).finally(() => setOpening(false));
+    void openRecvDir()
+      .catch((e) => {
+        setDirErr(toCmdError(e).code);
+      })
+      .finally(() => setOpening(false));
   };
 
   return (
@@ -208,9 +221,15 @@ export function InboxScreen() {
         <div className="af-card-b">
           {incomingRequest ? (
             <div style={{ fontSize: "var(--fs-14)" }}>
-              来自 <b>{incomingRequest.sender.name || incomingRequest.sender.device_id}</b>
-              ：{incomingRequest.files.length} 个文件 · 共 {formatBytes(incomingRequest.total_bytes)}
-              <div style={{ color: "var(--color-text-secondary)", marginTop: "6px", fontSize: "var(--fs-13)" }}>
+              来自 <b>{incomingRequest.sender.name || incomingRequest.sender.device_id}</b>：
+              {incomingRequest.files.length} 个文件 · 共 {formatBytes(incomingRequest.total_bytes)}
+              <div
+                style={{
+                  color: "var(--color-text-secondary)",
+                  marginTop: "6px",
+                  fontSize: "var(--fs-13)",
+                }}
+              >
                 请在弹出的确认窗口中操作（接受 / 拒绝）。
               </div>
             </div>
@@ -243,7 +262,12 @@ export function InboxScreen() {
             {hasMore ? "（还有更多）" : ""}
           </span>
           <div className="af-card-h-right">
-            <Button size="sm" variant="ghost" disabled={loading || !isTauri()} onClick={() => void load()}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={loading || !isTauri()}
+              onClick={() => void load()}
+            >
               刷新
             </Button>
           </div>
@@ -257,7 +281,13 @@ export function InboxScreen() {
               </Button>
             </div>
           ) : loading ? (
-            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
+            <div
+              style={{
+                padding: "24px 0",
+                textAlign: "center",
+                color: "var(--color-text-secondary)",
+              }}
+            >
               加载中…
             </div>
           ) : (
@@ -266,7 +296,9 @@ export function InboxScreen() {
                 <b>待续收</b>（对端重发时从缺失分片续传，.part 与位图保留）
               </div>
               {resumeRows.length === 0 ? (
-                <div style={{ padding: "12px 0", color: "var(--color-text-secondary)" }}>暂无待续收会话。</div>
+                <div style={{ padding: "12px 0", color: "var(--color-text-secondary)" }}>
+                  暂无待续收会话。
+                </div>
               ) : (
                 <div className="af-tbl-wrap">
                   <table className="af-tbl">
@@ -283,11 +315,21 @@ export function InboxScreen() {
                     <tbody>
                       {resumeRows.map((row) => (
                         <tr key={row.session_id}>
-                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>{shortId(row.session_id)}</td>
-                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>{shortId(row.peer_device_id)}</td>
-                          <td><span className="af-statechip">{row.state}</span></td>
-                          <td className="af-num">{formatBytes(row.transferred)} / {formatBytes(row.total)}</td>
-                          <td className="af-num">{row.created_at ? formatTime(row.created_at) : "—"}</td>
+                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>
+                            {shortId(row.session_id)}
+                          </td>
+                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>
+                            {shortId(row.peer_device_id)}
+                          </td>
+                          <td>
+                            <span className="af-statechip">{row.state}</span>
+                          </td>
+                          <td className="af-num">
+                            {formatBytes(row.transferred)} / {formatBytes(row.total)}
+                          </td>
+                          <td className="af-num">
+                            {row.created_at ? formatTime(row.created_at) : "—"}
+                          </td>
                           <td>
                             {/* 仅磁盘有残片的行挂「继续」（T3：纯服务端 paused 只读） */}
                             {row.resumable ? (
@@ -299,7 +341,14 @@ export function InboxScreen() {
                                 {resumingId === row.session_id ? "续传发起中…" : "继续"}
                               </Button>
                             ) : (
-                              <span style={{ color: "var(--color-text-secondary)", fontSize: "var(--fs-11)" }}>—</span>
+                              <span
+                                style={{
+                                  color: "var(--color-text-secondary)",
+                                  fontSize: "var(--fs-11)",
+                                }}
+                              >
+                                —
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -313,7 +362,10 @@ export function InboxScreen() {
                   className="af-annot"
                   style={{
                     marginTop: "8px",
-                    color: rowTip.text === "已挂起等待发送端" ? "var(--color-state-success)" : "var(--color-state-danger)",
+                    color:
+                      rowTip.text === "已挂起等待发送端"
+                        ? "var(--color-state-success)"
+                        : "var(--color-state-danger)",
                   }}
                   role="status"
                 >
@@ -322,17 +374,32 @@ export function InboxScreen() {
               )}
               <div className="af-annot" style={{ marginTop: "14px" }}>
                 <b>已完成</b>
-                <Button size="sm" variant="ghost" style={{ marginLeft: "12px" }} disabled={opening || !isTauri()} onClick={onOpenDir}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  style={{ marginLeft: "12px" }}
+                  disabled={opening || !isTauri()}
+                  onClick={onOpenDir}
+                >
                   {opening ? "打开中…" : "打开接收目录"}
                 </Button>
                 {dirErr && (
-                  <span className="af-mono" style={{ marginLeft: "10px", fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}>
+                  <span
+                    className="af-mono"
+                    style={{
+                      marginLeft: "10px",
+                      fontSize: "var(--fs-11)",
+                      color: "var(--color-state-danger)",
+                    }}
+                  >
                     {dirErr}
                   </span>
                 )}
               </div>
               {completedItems.length === 0 ? (
-                <div style={{ padding: "12px 0", color: "var(--color-text-secondary)" }}>暂无已完成会话。</div>
+                <div style={{ padding: "12px 0", color: "var(--color-text-secondary)" }}>
+                  暂无已完成会话。
+                </div>
               ) : (
                 <div className="af-tbl-wrap">
                   <table className="af-tbl">
@@ -348,10 +415,18 @@ export function InboxScreen() {
                     <tbody>
                       {completedItems.map((s) => (
                         <tr key={s.session_id}>
-                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>{shortId(s.session_id)}</td>
-                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>{shortId(s.peer_device_id)}</td>
-                          <td><span className="af-statechip">{s.state}</span></td>
-                          <td className="af-num">{formatBytes(s.transferred_bytes)} / {formatBytes(s.total_bytes)}</td>
+                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>
+                            {shortId(s.session_id)}
+                          </td>
+                          <td className="af-mono" style={{ fontSize: "var(--fs-11)" }}>
+                            {shortId(s.peer_device_id)}
+                          </td>
+                          <td>
+                            <span className="af-statechip">{s.state}</span>
+                          </td>
+                          <td className="af-num">
+                            {formatBytes(s.transferred_bytes)} / {formatBytes(s.total_bytes)}
+                          </td>
                           <td className="af-num">{formatTime(s.created_at)}</td>
                         </tr>
                       ))}
@@ -360,7 +435,13 @@ export function InboxScreen() {
                 </div>
               )}
               {items.length === 0 && !hasMore && (
-                <div style={{ padding: "18px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
+                <div
+                  style={{
+                    padding: "18px 0",
+                    textAlign: "center",
+                    color: "var(--color-text-secondary)",
+                  }}
+                >
                   暂无会话记录——收到投递后这里会出现待续收与已完成会话。
                 </div>
               )}

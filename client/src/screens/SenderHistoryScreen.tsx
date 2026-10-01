@@ -103,9 +103,20 @@ export function SenderHistoryScreen() {
         {loadingMore ? "加载中…" : "加载更多"}
       </Button>
       {moreError && (
-        <span style={{ marginLeft: "12px", color: "var(--color-text-secondary)", fontSize: "var(--fs-12)" }}>
+        <span
+          style={{
+            marginLeft: "12px",
+            color: "var(--color-text-secondary)",
+            fontSize: "var(--fs-12)",
+          }}
+        >
           {moreError.code}：{moreError.message}
-          <Button size="sm" variant="ghost" style={{ marginLeft: "8px" }} onClick={() => void loadMore()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ marginLeft: "8px" }}
+            onClick={() => void loadMore()}
+          >
             重试
           </Button>
         </span>
@@ -151,7 +162,9 @@ export function SenderHistoryScreen() {
   return (
     <section>
       <div className="af-page-title">传输历史</div>
-      <div className="af-page-desc">本机发起或接收过的全部投递会话（服务端最近记录，按时间倒序）。</div>
+      <div className="af-page-desc">
+        本机发起或接收过的全部投递会话（服务端最近记录，按时间倒序）。
+      </div>
 
       <div className="af-card">
         <div className="af-card-h">
@@ -160,7 +173,12 @@ export function SenderHistoryScreen() {
             共 {items.length} 个会话{hasMore ? "（还有更多）" : ""}
           </span>
           <div className="af-card-h-right">
-            <Button size="sm" variant="ghost" disabled={loading || !isTauri()} onClick={() => void load()}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={loading || !isTauri()}
+              onClick={() => void load()}
+            >
               刷新
             </Button>
           </div>
@@ -174,11 +192,23 @@ export function SenderHistoryScreen() {
               </Button>
             </div>
           ) : loading ? (
-            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
+            <div
+              style={{
+                padding: "24px 0",
+                textAlign: "center",
+                color: "var(--color-text-secondary)",
+              }}
+            >
               加载中…
             </div>
           ) : items.length === 0 ? (
-            <div style={{ padding: "32px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
+            <div
+              style={{
+                padding: "32px 0",
+                textAlign: "center",
+                color: "var(--color-text-secondary)",
+              }}
+            >
               暂无传输记录——从「发送」页发起第一次投递后，这里会显示会话历史。
               {moreButton}
             </div>
@@ -232,7 +262,10 @@ export function SenderHistoryScreen() {
                             </Button>
                           ) : (
                             <span
-                              style={{ color: "var(--color-text-secondary)", fontSize: "var(--fs-11)" }}
+                              style={{
+                                color: "var(--color-text-secondary)",
+                                fontSize: "var(--fs-11)",
+                              }}
                             >
                               —
                             </span>

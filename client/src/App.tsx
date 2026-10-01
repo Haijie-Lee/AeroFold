@@ -378,7 +378,12 @@ function onRecvEventPayload(p: RecvEventPayload): void {
       // 终态载荷（run_recv 返回面）：ok 终值校正对齐 session-done，error 落 failed
       //（G4：error_code 只给变体名，SessionCard 原样直显——send 线同判例）
       if (p.result === "ok") {
-        st.set({ state: "completed", lastReason: null, lastRetryAfter: null, lastLocalNetHint: false }); // 批 0 T2（C-12）+ LAN-02 P1 清除点同点
+        st.set({
+          state: "completed",
+          lastReason: null,
+          lastRetryAfter: null,
+          lastLocalNetHint: false,
+        }); // 批 0 T2（C-12）+ LAN-02 P1 清除点同点
       } else {
         st.set({ state: "failed", lastReason: p.error_code, lastLocalNetHint: false });
       }

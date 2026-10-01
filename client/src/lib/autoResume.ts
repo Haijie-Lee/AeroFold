@@ -94,9 +94,7 @@ export async function onPresenceOnline(): Promise<void> {
     const sessions = await pendingRecvList();
     if (sessions.length === 0) return;
     // 首会话起跑前写一次横幅（N 台 = 本次扫描待续收数；细节结果走 diagTrace）
-    useSessionStore
-      .getState()
-      .set({ resumeHint: `自动续传中（${sessions.length} 台）` });
+    useSessionStore.getState().set({ resumeHint: `自动续传中（${sessions.length} 台）` });
     for (const s of sessions) {
       if (resuming.has(s.sessionId)) continue;
       resuming.add(s.sessionId);
@@ -104,9 +102,7 @@ export async function onPresenceOnline(): Promise<void> {
         await resumeOneRecv({ sessionId: s.sessionId, files: s.files });
       } catch (err) {
         // 败一记一续下一台：单会话失败不堵后续（sid %.8s + code，G3/G4）
-        diagTrace(
-          `[auto-resume] recv ${s.sessionId.slice(0, 8)} err=${toCmdError(err).code}`,
-        );
+        diagTrace(`[auto-resume] recv ${s.sessionId.slice(0, 8)} err=${toCmdError(err).code}`);
       } finally {
         resuming.delete(s.sessionId);
       }

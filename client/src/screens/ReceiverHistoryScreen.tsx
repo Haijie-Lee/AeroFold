@@ -87,9 +87,20 @@ export function ReceiverHistoryScreen() {
         {loadingMore ? "加载中…" : "加载更多"}
       </Button>
       {moreError && (
-        <span style={{ marginLeft: "12px", color: "var(--color-text-secondary)", fontSize: "var(--fs-12)" }}>
+        <span
+          style={{
+            marginLeft: "12px",
+            color: "var(--color-text-secondary)",
+            fontSize: "var(--fs-12)",
+          }}
+        >
           {moreError.code}：{moreError.message}
-          <Button size="sm" variant="ghost" style={{ marginLeft: "8px" }} onClick={() => void loadMore()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ marginLeft: "8px" }}
+            onClick={() => void loadMore()}
+          >
             重试
           </Button>
         </span>
@@ -109,7 +120,12 @@ export function ReceiverHistoryScreen() {
             共 {items.length} 个会话{hasMore ? "（还有更多）" : ""}
           </span>
           <div className="af-card-h-right">
-            <Button size="sm" variant="ghost" disabled={loading || !isTauri()} onClick={() => void load()}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={loading || !isTauri()}
+              onClick={() => void load()}
+            >
               刷新
             </Button>
           </div>
@@ -123,11 +139,23 @@ export function ReceiverHistoryScreen() {
               </Button>
             </div>
           ) : loading ? (
-            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
+            <div
+              style={{
+                padding: "24px 0",
+                textAlign: "center",
+                color: "var(--color-text-secondary)",
+              }}
+            >
               加载中…
             </div>
           ) : items.length === 0 ? (
-            <div style={{ padding: "32px 0", textAlign: "center", color: "var(--color-text-secondary)" }}>
+            <div
+              style={{
+                padding: "32px 0",
+                textAlign: "center",
+                color: "var(--color-text-secondary)",
+              }}
+            >
               暂无接收记录——把接收密钥分享给发送端，收到投递后这里会显示会话历史。
               {moreButton}
             </div>
