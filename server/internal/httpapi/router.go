@@ -178,8 +178,9 @@ func NewRouter(cfg Config) (http.Handler, error) {
 				}),
 			}
 		}
-		// FR-4.6d 接线（Task 6 步骤③ brief 逐字）：接收端离线判定 → 其 transferring
-		// 会话迁移 paused（pause_reason='peer_offline'）→ 向发送端推 transfer.paused。
+		// FR-4.6d 接线（Task 6 步骤③ brief 逐字 + 2026-10-01 P0 宽化裁定）：接收端
+		// 离线判定 → 其 accepted/connecting/transferring 会话迁移 paused（pause_reason=
+		// 'peer_offline'）→ 向发送端推 transfer.paused。
 		// 错误只记日志不 panic——离线清理路径不得因 DB 抖动崩连接 goroutine；钩子在
 		// hub.Remove 之后调用（ws.go 清理序），此时接收端连接已移除、Send 给 sender
 		// 走的是另一条连接。Sessions 缺席（T3 独立装配）→ 保持 nil 跳过

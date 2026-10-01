@@ -754,6 +754,104 @@ func TestPeerOfflinePausesAndReconnectKeepsPaused(t *testing.T) {
 	}
 }
 
+// TestPeerOfflinePausesAcceptedAndConnectingVariants 离线钩子端到端宽化变体
+// （2026-10-01 P0：accepted/connecting 两腿新增——TestPeerOfflinePausesAndReconnectKeepsPaused
+// 仅盖 transferring 腿）：接收端心跳超时 → 真钩子 PauseByPeerOffline → paused +
+// 发送端收 transfer.paused 逐字载荷 + FR-4.6e 重连后保持 paused；accepted 变体追加
+// resume-state 200（P0 主线钉子：宽化前 accepted 会话被 pause 不可达、resume 门对
+// accepted 409 死路；宽化后「accepted 被 pause」可走 resume-state 迁回 transferring）。
+func TestPeerOfflinePausesAcceptedAndConnectingVariants(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start string // 离线判定时刻的会话起始态（accepted 直达；connecting 经一次直调迁移）
+	}{{"accepted", session.StateAccepted}, {"connecting", session.StateConnecting}} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newSessFixture(t)
+			sender := fx.register("sess-offline-" + tc.name + "-sender")
+			receiver := fx.register("sess-offline-" + tc.name + "-receiver")
+			plain, _ := fx.sessCreateKey(receiver)
+			rConn := fx.sessConnect(receiver)
+			rFrames, rErr := collectFrames(t, rConn)
+			sConn := fx.sessConnect(sender)
+			sFrames, _ := collectFrames(t, sConn)
+			sid := sessAcceptPair(t, fx, sender, receiver, plain)
+			if env := receiveFrame(t, rFrames); env.Type != "pair.request" {
+				t.Fatalf("type = %q, want pair.request", env.Type)
+			}
+			if env := receiveFrame(t, sFrames); env.Type != "pair.accepted" {
+				t.Fatalf("type = %q, want pair.accepted", env.Type)
+			}
+			if tc.start == session.StateConnecting {
+				sessTransition(t, fx, sid, session.StateAccepted, session.StateConnecting)
+			}
+
+			// 接收端心跳超时（零 sleep，TestPeerOfflinePausesAndReconnectKeepsPaused 同法）：
+			// 先把发送端判定点重挂至 base+1（入站帧刷新），再推进 PresenceTTL-1s——
+			// 到点时刻恰只接收端，发送端连接存活可收推送（消除两端同刻到点的平局依赖）
+			fx.fc.Advance(time.Second)
+			sendFrame(t, sConn, map[string]any{"type": "device.online"})
+			fx.sessWaitPresenceAt(sender.id, fx.base.Add(time.Second))
+			fx.fc.Advance(presence.PresenceTTL - time.Second)
+			var closeErr error
+			spinUntil(t, func() bool {
+				select {
+				case closeErr = <-rErr:
+					return true
+				default:
+					return false
+				}
+			})
+			if got := websocket.CloseStatus(closeErr); got != ws.CloseHeartbeatTimeout {
+				t.Fatalf("receiver close status = %d, want %d", got, ws.CloseHeartbeatTimeout)
+			}
+			// 清理序 NotifyPresence 先于钩子：先收 device.presence{online:false}
+			receivePresence(t, sFrames, receiver.id, false, fx.base)
+			// transfer.paused 逐字：{"session_id","reason":"peer_offline"}
+			env := receiveFrame(t, sFrames)
+			if env.Type != "transfer.paused" {
+				t.Fatalf("type = %q, want transfer.paused", env.Type)
+			}
+			var tp struct {
+				SessionID string `json:"session_id"`
+				Reason    string `json:"reason"`
+			}
+			if err := json.Unmarshal(env.Payload, &tp); err != nil {
+				t.Fatalf("payload: %v", err)
+			}
+			if tp.SessionID != sid || tp.Reason != "peer_offline" {
+				t.Fatalf("transfer.paused payload = %+v, want session_id=%s reason=peer_offline", tp, sid)
+			}
+			// DB：paused + pause_reason='peer_offline'
+			if state, pause := fx.sessState(t, sid); state != "paused" || pause == nil || *pause != "peer_offline" {
+				t.Fatalf("session = (%q, %v), want (paused, peer_offline)", state, pause)
+			}
+
+			// FR-4.6e：接收端重连 → 发送端收 online:true，会话保持 paused（不被自动改写）
+			rConn2 := fx.sessConnect(receiver)
+			_, _ = collectFrames(t, rConn2)
+			receivePresence(t, sFrames, receiver.id, true, fx.base.Add(presence.PresenceTTL))
+			if state, pause := fx.sessState(t, sid); state != "paused" || pause == nil || *pause != "peer_offline" {
+				t.Fatalf("DB after reconnect = (%q, %v), want untouched paused", state, pause)
+			}
+
+			// resume-state（receiver 专属）：宽化收益端到端——「accepted/connecting 被
+			// pause」的会话 200 迁回 transferring + pause_reason 清空
+			code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/resume-state", receiver.token,
+				map[string]any{"file_id": "f1", "contiguous_offset": 0,
+					"bitmap_ranges": [][2]uint64{{0, 1}}, "verified_ok": true})
+			if code != http.StatusOK {
+				t.Fatalf("resume-state(%s paused from %s) = %d (%s), want 200", tc.name, tc.start, code, raw)
+			}
+			if m := sessDecode(t, raw); len(m) != 0 {
+				t.Fatalf("resume-state body = %v, want {}", m)
+			}
+			if state, pause := fx.sessState(t, sid); state != "transferring" || pause != nil {
+				t.Fatalf("after resume-state = (%q, %v), want (transferring, pause cleared)", state, pause)
+			}
+		})
+	}
+}
+
 // TestAllowlistLastDeliveredAtFollowsSessions 挂起⑧（A7）：GET /allowlist 条目恒含
 // last_delivered_at 键；无会话 → null；该发送端建会话后 → 非 null。
 func TestAllowlistLastDeliveredAtFollowsSessions(t *testing.T) {

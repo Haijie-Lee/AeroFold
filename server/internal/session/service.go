@@ -43,12 +43,15 @@ const recCols = `session_id, sender_device_id, receiver_device_id, COALESCE(key_
 // eventStateType 为会话迁移事件的 transfer_events.type（A6 约定逐字）。
 const eventStateType = "session.state"
 
-// scanRecord 从单行扫描投影（pgx.Row 与定位中的 pgx.Rows 同构 Scan 面）。
-func scanRecord(row interface{ Scan(...any) error }) (Record, error) {
+// scanRecord 从单行扫描投影（pgx.Row 与定位中的 pgx.Rows 同构 Scan 面）。extra
+// 追加列目的地按 RETURNING 列序尾接（PauseByPeerOffline CTE 的 prev_state）——
+// 既有多数调用零改动，投影扫描面不双维护。
+func scanRecord(row interface{ Scan(...any) error }, extra ...any) (Record, error) {
 	var r Record
-	if err := row.Scan(&r.ID, &r.SenderDeviceID, &r.ReceiverDeviceID, &r.KeyID, &r.KeyType, &r.State,
+	dest := []any{&r.ID, &r.SenderDeviceID, &r.ReceiverDeviceID, &r.KeyID, &r.KeyType, &r.State,
 		&r.PauseReason, &r.RejectReason, &r.TotalBytes, &r.TransferredBytes,
-		&r.CreatedAt, &r.LastActivityAt, &r.AcceptedAt, &r.EndedAt); err != nil {
+		&r.CreatedAt, &r.LastActivityAt, &r.AcceptedAt, &r.EndedAt}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return Record{}, err
 	}
 	return r, nil
@@ -321,11 +324,17 @@ func (s *Service) ReportPath(ctx context.Context, sessionID, pathType string, mb
 	return updated, prevType, nil
 }
 
-// PauseByPeerOffline 仅把该接收端 state='transferring' 的会话迁到 paused（边 16 的
-// 「接收端离线」触发器，FR-4.6d；accepted/connecting 无此边故不动，F4）。
+// PauseByPeerOffline 把该接收端三活态（accepted/connecting/transferring）会话迁到
+// paused。谓词宽化 = 2026-10-01 P0 裁定（撤销 F4「accepted/connecting 无此边故不动」
+// ——RB-03 S-A 实测全树无 transferring 写点，原谓词即死代码：中继链 95s+ 滞留
+// accepted，FR-6.15 自动续传链结构性失效）；accepted→paused、connecting→paused 为
+// state.go 边表 +2 的宽化裁定边。CTE 先取各行迁前状态（RETURNING 只见新行，prev_state
+// 必须由 SELECT 侧带回）→ 事件 from 逐态取 prev_state，禁硬编码单态；UPDATE WHERE
+// 复述 state IN 是与并发 Transition/Complete 的乐观锁——快照后被并发迁走的行在
+// EvalPlanQual 复查被剔出（pause∧Complete 竞态恰一生效，409 既有语义不开特例）。
 // pause_reason='peer_offline'（契约 §4.2 transfer.paused reason 枚举逐字）；
-// last_activity_at 同写 now（paused 保留期 Sweep 桶的计时锚）。state 谓词同时是
-// 与并发 Transition 的乐观锁；返回被迁移会话供 HTTP 层推送 transfer.paused。
+// last_activity_at 同写 now（paused 保留期 Sweep 桶的计时锚）；返回被迁移会话供
+// HTTP 层推送 transfer.paused。
 func (s *Service) PauseByPeerOffline(ctx context.Context, receiverDeviceID string, now time.Time) ([]Record, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -333,30 +342,42 @@ func (s *Service) PauseByPeerOffline(ctx context.Context, receiverDeviceID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// CTE 列名带 prev_ 前缀防 RETURNING 无限定名歧义（session_id/state 两关系同名
+	// 会报 ambiguous）；CTE 侧谓词只喂 prev_state，state 谓词的锁职责在 UPDATE 侧
 	rows, err := tx.Query(ctx,
-		`UPDATE sessions SET state = $2, pause_reason = $3, last_activity_at = $4
-		  WHERE receiver_device_id = $1 AND state = $5 RETURNING `+recCols,
-		receiverDeviceID, StatePaused, "peer_offline", now, StateTransferring)
+		`WITH prev_rows AS (
+		    SELECT session_id AS prev_session_id, state AS prev_state FROM sessions
+		     WHERE receiver_device_id = $1 AND state IN ($2, $3, $4))
+		 UPDATE sessions s SET state = $5, pause_reason = $6, last_activity_at = $7
+		  FROM prev_rows
+		  WHERE s.session_id = prev_rows.prev_session_id AND s.state IN ($2, $3, $4)
+		  RETURNING `+recCols+`, prev_rows.prev_state`,
+		receiverDeviceID, StateAccepted, StateConnecting, StateTransferring,
+		StatePaused, "peer_offline", now)
 	if err != nil {
 		return nil, err
 	}
 	var out []Record
+	prevOf := map[string]string{} // session_id → 迁前状态（事件 from 逐态诚实）
 	for rows.Next() {
-		rec, scanErr := scanRecord(rows)
+		var prev string
+		rec, scanErr := scanRecord(rows, &prev)
 		if scanErr != nil {
 			rows.Close()
 			return nil, scanErr
 		}
 		out = append(out, rec)
+		prevOf[rec.ID] = prev
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return nil, err
 	}
 	rows.Close()
-	// 事件与迁移同事务成对；RETURNING 已收齐再 Exec（pgx 不允许行集开着写）
+	// 事件与迁移同事务成对；from 取各行 prev_state（宽化三态逐态诚实），已收齐再
+	// Exec（pgx 不允许行集开着写）
 	for _, rec := range out {
-		if err := insertStateEvent(ctx, tx, rec.ID, StateTransferring, StatePaused, "peer_offline", now); err != nil {
+		if err := insertStateEvent(ctx, tx, rec.ID, prevOf[rec.ID], StatePaused, "peer_offline", now); err != nil {
 			return nil, err
 		}
 	}

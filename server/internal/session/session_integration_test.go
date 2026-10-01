@@ -391,8 +391,12 @@ func TestTransitionConcurrentExactlyOneWins(t *testing.T) {
 	}
 }
 
-// TestPauseByPeerOffline 仅迁该接收端 transferring 会话（FR-4.6d；accepted/paused/
-// 他人会话不动），幂等（二次调用零迁移），事件成对。
+// TestPauseByPeerOffline 三活态宽化（FR-4.6d + 2026-10-01 P0 裁定）：该接收端
+// accepted/connecting/transferring 会话全部迁 paused（accepted 断言由 F4 的「误迁」
+// 反转为「被迁」——原谓词 state='transferring' 是死代码：全树无 transferring 写点，
+// FR-6.15 自动续传链结构性失效），pause_reason='peer_offline'、last_activity_at=now、
+// 事件 from 逐态诚实（prev_state 钉子：三会话末笔事件 from 各回各的迁前状态，禁
+// 硬编码 transferring）；已 paused 与他人会话不动；幂等（二次调用零迁移零事件）。
 func TestPauseByPeerOffline(t *testing.T) {
 	svc, pool := newService(t)
 	sender, receiver := itDevice(t, pool), itDevice(t, pool)
@@ -403,6 +407,7 @@ func TestPauseByPeerOffline(t *testing.T) {
 	transferring := mustCreate(t, svc, sender, receiver, keyID)
 	transferring = mustTo(t, svc, mustTo(t, svc, mustTo(t, svc, transferring, session.StateAccepted, 1), session.StateConnecting, 2), session.StateTransferring, 3)
 	accepted := mustTo(t, svc, mustCreate(t, svc, sender, receiver, keyID), session.StateAccepted, 1)
+	connecting := mustTo(t, svc, mustTo(t, svc, mustCreate(t, svc, sender, receiver, keyID), session.StateAccepted, 1), session.StateConnecting, 2)
 	// 已 paused 的会话保持原原因不动（先走一次完整 暂停→恢复→再暂停 回路）
 	paused := mustTo(t, svc, mustTo(t, svc, mustTo(t, svc, mustCreate(t, svc, sender, receiver, keyID), session.StateAccepted, 1), session.StateConnecting, 2), session.StateTransferring, 3)
 	paused = mustTo(t, svc, paused, session.StatePaused, 4)
@@ -415,37 +420,153 @@ func TestPauseByPeerOffline(t *testing.T) {
 	other := mustCreate(t, svc, sender, otherReceiver, otherKey)
 	other = mustTo(t, svc, mustTo(t, svc, mustTo(t, svc, other, session.StateAccepted, 1), session.StateConnecting, 2), session.StateTransferring, 3)
 
-	got, err := svc.PauseByPeerOffline(context.Background(), receiver, itNow.Add(10*time.Second))
+	// 事件基线：迁移会话各 +1（成对），paused/other 零新增
+	base := map[string]int{}
+	for _, id := range []string{transferring.ID, accepted.ID, connecting.ID, paused.ID, other.ID} {
+		base[id] = len(itEvents(t, pool, id))
+	}
+
+	at := itNow.Add(10 * time.Second)
+	got, err := svc.PauseByPeerOffline(context.Background(), receiver, at)
 	if err != nil {
 		t.Fatalf("PauseByPeerOffline: %v", err)
 	}
-	if len(got) != 1 || got[0].ID != transferring.ID {
-		t.Fatalf("返回 = %+v, want 仅 %s", got, transferring.ID)
+	// 返回面：恰三行（三活态各一）；返回序不契约 → 按 id 归位断言
+	wantPrev := map[string]string{
+		transferring.ID: session.StateTransferring,
+		accepted.ID:     session.StateAccepted,
+		connecting.ID:   session.StateConnecting,
 	}
-	if got[0].State != session.StatePaused || got[0].PauseReason == nil || *got[0].PauseReason != "peer_offline" {
-		t.Fatalf("迁移结果不符: %+v", got[0])
+	if len(got) != len(wantPrev) {
+		t.Fatalf("返回 %d 行 (%+v), want %d（三活态各一）", len(got), got, len(wantPrev))
 	}
-	if state, _, _, pause := itRow(t, pool, transferring.ID); state != session.StatePaused || pause == nil || *pause != "peer_offline" {
-		t.Fatalf("transferring 行不符: state=%s pause=%v", state, pause)
+	for _, rec := range got {
+		want, ok := wantPrev[rec.ID]
+		if !ok {
+			t.Fatalf("意外会话被迁移: %s", rec.ID)
+		}
+		if rec.State != session.StatePaused || rec.PauseReason == nil || *rec.PauseReason != "peer_offline" {
+			t.Fatalf("%s 迁移结果不符: %+v", rec.ID, rec)
+		}
+		if !rec.LastActivityAt.Equal(at) {
+			t.Fatalf("%s last_activity_at = %v, want %v（paused 保留期 Sweep 桶计时锚）", rec.ID, rec.LastActivityAt, at)
+		}
+		// prev_state 钉子：末笔事件 from = 各自迁前状态（accepted 会话的 from 不得是 transferring）
+		evs := itEvents(t, pool, rec.ID)
+		if len(evs) != base[rec.ID]+1 {
+			t.Fatalf("%s 事件 %d → %d, want 恰 +1（成对）", rec.ID, base[rec.ID], len(evs))
+		}
+		last := evs[len(evs)-1]
+		if last.from != want || last.to != session.StatePaused || last.reason != "peer_offline" {
+			t.Fatalf("%s 末笔事件 = %s->%s (%s), want %s->paused (peer_offline)", rec.ID, last.from, last.to, last.reason, want)
+		}
+		if state, _, _, pause := itRow(t, pool, rec.ID); state != session.StatePaused || pause == nil || *pause != "peer_offline" {
+			t.Fatalf("%s 行不符: state=%s pause=%v", rec.ID, state, pause)
+		}
 	}
-	if state, _, _, _ := itRow(t, pool, accepted.ID); state != session.StateAccepted {
-		t.Fatalf("accepted 被误迁: %s", state)
+	if state, _, _, _ := itRow(t, pool, paused.ID); state != session.StatePaused {
+		t.Fatalf("已 paused 会话被扰动: %s", state)
 	}
 	if state, _, _, _ := itRow(t, pool, other.ID); state != session.StateTransferring {
 		t.Fatalf("他人会话被误迁: %s", state)
 	}
-	// 事件恰 +1（transferring→paused, reason=peer_offline）；已被 paused 的会话无新事件
-	before := len(itEvents(t, pool, paused.ID))
-	if events := itEvents(t, pool, transferring.ID); len(events) != 4 || events[3].reason != "peer_offline" {
-		t.Fatalf("transferring 事件 = %+v", events)
+	if got := len(itEvents(t, pool, paused.ID)) + len(itEvents(t, pool, other.ID)); got != base[paused.ID]+base[other.ID] {
+		t.Fatalf("paused/other 事件有新增: %d → %d", base[paused.ID]+base[other.ID], got)
 	}
-	// 幂等：无 transferring 可迁 → 空结果零副作用
+	// 幂等：无可迁活态 → 空结果零副作用
 	got2, err := svc.PauseByPeerOffline(context.Background(), receiver, itNow.Add(11*time.Second))
 	if err != nil || len(got2) != 0 {
 		t.Fatalf("二次调用 = (%+v, %v), want 空 nil", got2, err)
 	}
-	if after := len(itEvents(t, pool, paused.ID)); after != before {
-		t.Fatalf("paused 会话事件 %d → %d, 不应有新增", before, after)
+	if after := len(itEvents(t, pool, paused.ID)); after != base[paused.ID] {
+		t.Fatalf("二次调用后 paused 事件 %d → %d, 不应有新增", base[paused.ID], after)
+	}
+}
+
+// TestPauseResumeChainAcceptedPaused FR-6.15 自动续传链主线（P0 裁定）：accepted 被
+// peer_offline 迁 paused（事件 from=accepted——宽化前 resume 门对 accepted 409 死路）
+// → paused→transferring 恢复（pause_reason 顺带清空）。事件序列逐位钉死全链诚实。
+func TestPauseResumeChainAcceptedPaused(t *testing.T) {
+	svc, pool := newService(t)
+	sender, receiver := itDevice(t, pool), itDevice(t, pool)
+	keyID := itKey(t, pool, receiver)
+	rec := mustCreate(t, svc, sender, receiver, keyID)
+	rec = mustTo(t, svc, rec, session.StateAccepted, 1)
+
+	got, err := svc.PauseByPeerOffline(context.Background(), receiver, itNow.Add(10*time.Second))
+	if err != nil || len(got) != 1 || got[0].ID != rec.ID {
+		t.Fatalf("PauseByPeerOffline = (%+v, %v), want 恰 accepted 会话", got, err)
+	}
+	resumed, err := svc.Transition(context.Background(), rec.ID, session.StatePaused, session.StateTransferring, "", "", itNow.Add(11*time.Second))
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if resumed.PauseReason != nil {
+		t.Fatalf("恢复后 pause_reason = %v, want NULL（恢复清因）", resumed.PauseReason)
+	}
+	want := []struct{ typ, from, to, reason string }{
+		{"session.state", session.StatePending, session.StateAccepted, ""},
+		{"session.state", session.StateAccepted, session.StatePaused, "peer_offline"},
+		{"session.state", session.StatePaused, session.StateTransferring, ""},
+	}
+	evs := itEvents(t, pool, rec.ID)
+	if len(evs) != len(want) {
+		t.Fatalf("事件 = %d 行, want %d", len(evs), len(want))
+	}
+	for i, w := range want {
+		if evs[i].typ != w.typ || evs[i].from != w.from || evs[i].to != w.to || evs[i].reason != w.reason {
+			t.Fatalf("event[%d] = %s %s->%s (%s), want %s %s->%s (%s)",
+				i, evs[i].typ, evs[i].from, evs[i].to, evs[i].reason, w.typ, w.from, w.to, w.reason)
+		}
+	}
+}
+
+// TestPauseCompleteRaceExactlyOneWins pause∧Complete 并发恰一生效（语义边界表裁定：
+// 「409 既有语义不开特例」，-race 下跑）：并发 PauseByPeerOffline 与 Complete，胜者
+// 独迁——pause 胜 → complete 重查定态得 paused → 既有 ErrConflict（镜像 Transition
+// :127-148 判例）；complete 胜 → 行已 completed 不再满足 pause 谓词（UPDATE 侧
+// state IN 复查把快照后死行剔出 EvalPlanQual），pause 空结果零事件。10 轮钉死无双成功。
+func TestPauseCompleteRaceExactlyOneWins(t *testing.T) {
+	svc, pool := newService(t)
+	sender, receiver := itDevice(t, pool), itDevice(t, pool)
+	keyID := itKey(t, pool, receiver)
+
+	for round := 0; round < 10; round++ {
+		rec := mustCreate(t, svc, sender, receiver, keyID)
+		rec = mustTo(t, svc, rec, session.StateAccepted, 1)
+		rec = mustTo(t, svc, rec, session.StateConnecting, 2)
+		rec = mustTo(t, svc, rec, session.StateTransferring, 3)
+
+		var pauseRecs []session.Record
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			pauseRecs, errs[0] = svc.PauseByPeerOffline(context.Background(), receiver, itNow)
+		}()
+		go func() {
+			defer wg.Done()
+			_, errs[1] = svc.Complete(context.Background(), rec.ID, 42, itNow)
+		}()
+		wg.Wait()
+
+		switch {
+		case len(pauseRecs) == 1 && errors.Is(errs[1], session.ErrConflict):
+			// pause 胜：恰该会话被迁
+			if pauseRecs[0].ID != rec.ID || errs[0] != nil {
+				t.Fatalf("round %d: pause 胜出行不符: recs=%+v err=%v", round, pauseRecs, errs[0])
+			}
+		case len(pauseRecs) == 0 && errs[1] == nil && errs[0] == nil:
+			// complete 胜：pause 谓词剔出行，返回面为空
+		default:
+			t.Fatalf("round %d: 非法调度 pause=%d 行 (err=%v), complete err=%v（恰一生效被破坏）",
+				round, len(pauseRecs), errs[0], errs[1])
+		}
+		// 成对口径：恰一胜者落恰一事件（3 步建态 + 1）
+		if evs := itEvents(t, pool, rec.ID); len(evs) != 4 {
+			t.Fatalf("round %d: 事件 = %d 行, want 4（恰一胜者成对落一事件）", round, len(evs))
+		}
 	}
 }
 
