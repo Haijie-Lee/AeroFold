@@ -619,7 +619,6 @@ export default function App() {
           >
             回看首次引导
           </button>
-          <span>可信蓝 · 状态清晰 · 无障碍</span>
         </div>
       </header>
 
