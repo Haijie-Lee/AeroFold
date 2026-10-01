@@ -69,6 +69,8 @@ where
         return Err(RecvError::Protocol("first frame must be HELLO"));
     }
     let hello = decode_hello(&payload).map_err(|e| RecvError::Protocol(protocol_str(&e)))?;
+    // 会话内部件冲突名拒则（SEC-01）：先于 hint 校验与一切落盘动作（不建库不碰状态面）
+    validate_hello_names(&hello.files)?;
     // 调用方会话期望校验先于一切落盘动作（hint 不符 = Protocol，不建库不碰状态面）
     if let Some(hint) = session_hint {
         if hint != hello.session_id {
@@ -569,6 +571,34 @@ impl From<FrameError> for RecvError {
             FrameError::Protocol(t) => RecvError::Protocol(protocol_str(&t)),
         }
     }
+}
+
+/// 会话内部件冲突名拒则（SEC-01）：HELLO name 不得命中 recv 会话目录内部件——
+/// store.rs 的 recv.db 及其 `-` 后缀家族（-wal/-shm/-journal）、partfile.rs 的
+/// f{file_id}.part——命中即转正覆盖内部件（毁恢复态/毁在写分片）。ASCII 大小写不
+/// 敏感（Windows 文件名语义：F0.PART 与 f0.part 同物）。
+fn is_session_internal_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == "recv.db" || lower.starts_with("recv.db-") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix('f') else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(".part") else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// HELLO 文件名校验（先于一切落盘动作，与 session_hint 校验同优先级类；SEC-01）。
+fn validate_hello_names(files: &[HelloFile]) -> Result<(), RecvError> {
+    if files.iter().any(|f| is_session_internal_name(&f.name)) {
+        return Err(RecvError::Protocol(
+            "hello name collides with recv session internals (recv.db / f*.part)",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1894,5 +1924,44 @@ mod tests {
             err,
             RecvError::Protocol("stream closed before session complete")
         ));
+    }
+
+    /// SEC-01 冲突名拒则：HELLO name 命中会话目录内部件（recv.db 家族 / f{数字}.part，
+    /// ASCII 大小写不敏感）= Protocol 会话错；近界合法名不误伤。
+    #[test]
+    fn validate_hello_names_rejects_session_internal_names() {
+        let mk = |name: &str| HelloFile {
+            file_id: 0,
+            name: name.to_owned(),
+            size: 1,
+            blake3: "0".repeat(64),
+        };
+        for bad in [
+            "recv.db",
+            "RECV.DB",
+            "recv.db-wal",
+            "recv.db-shm",
+            "f0.part",
+            "F9.PART",
+            "f123.part",
+        ] {
+            assert!(
+                matches!(
+                    validate_hello_names(&[mk(bad)]),
+                    Err(RecvError::Protocol(_))
+                ),
+                "{bad} 应拒"
+            );
+        }
+        for good in [
+            "a.bin",
+            "f.part",
+            "f0.part.bak",
+            "报告.txt",
+            "recvdb",
+            "recv.dbx",
+        ] {
+            assert!(validate_hello_names(&[mk(good)]).is_ok(), "{good} 应合法");
+        }
     }
 }
