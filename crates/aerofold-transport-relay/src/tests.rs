@@ -744,3 +744,41 @@ async fn slow_delivery_vs_ack_timeout_mismatch_retransmits_fit_passes() {
         "适配形态不得出现退避事件: {events:?}"
     );
 }
+
+/// 用例 15（收尾 Io 误报根因修复，2026-10-01）：shutdown 必须先排干写管道再发 close——
+/// poll_write 受理进写管道的数据在 shutdown 时仍可能未上线（writer 任务异步投递），
+/// close 超车丢弃该残余 = 收端 VERIFY 帧丢失 → 发端 VerifyWait 收 4002 → SendError::Io
+/// 误报（文件实际完整落地）。current_thread 单线程下序列全确定：poll_write 受理不 yeild、
+/// writer 未跑；shutdown 首拍同步关写侧入队口，writer 首跑必见满队列——现码 Ctrl::Close
+/// 臂直接 break 弃队列 = RED，排干修后数据先于 close 到达 fake relay = GREEN。
+#[tokio::test(flavor = "current_thread")]
+async fn shutdown_drains_queued_data_before_close() {
+    const GRANT: u64 = 100_000;
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![GRANT],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![],
+        record: Some(Arc::clone(&record)),
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+
+    // 受理入队（current_thread 下 writer 尚未调度——无 yield 点）
+    conn.write_all(&[0x5A; 1000]).await.expect("write accepted");
+    // graceful shutdown：残余 chunk 必须先于 close 帧上 wire
+    tokio::time::timeout(Duration::from_secs(5), conn.shutdown())
+        .await
+        .expect("shutdown guard")
+        .expect("shutdown ok");
+
+    // fake relay 收到的二进制消息 = 密文（握手密文不入 record，见 fake_relay record_msg
+    // 调用点）——排干修复后恰一条 chunk 密文消息；现码 close 超车丢弃 → record 为空
+    let rec = record.lock().unwrap();
+    assert!(
+        !rec.is_empty(),
+        "close 超车：写管道残余被丢弃（收端 VERIFY 丢失形态）"
+    );
+}

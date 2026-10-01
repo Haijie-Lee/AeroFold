@@ -55,7 +55,8 @@ pub(crate) enum PollSend<T> {
 impl<T> PipeTx<T> {
     pub(crate) fn poll_send(&self, item: T, cx: &mut Context<'_>) -> PollSend<T> {
         let mut g = self.shared.lock().unwrap();
-        if !g.rx_open {
+        if !g.rx_open || !g.tx_open {
+            // tx 侧显式关闭（shutdown 先关入队口触发 writer 排干）后入队 = Closed
             return PollSend::Closed(item);
         }
         if g.q.len() >= g.cap {
@@ -87,7 +88,9 @@ impl<T> PipeTx<T> {
         .await
     }
 
-    fn close(&self) {
+    /// 关写侧入队口（shutdown 排干语义的触发器）：既有队列可继续 recv 排空，
+    /// 排空后 recv()=None（EOF 语义）；此后 poll_send 一律 Closed。
+    pub(crate) fn close(&self) {
         let mut g = self.shared.lock().unwrap();
         g.tx_open = false;
         if let Some(w) = g.rx_waker.take() {

@@ -326,12 +326,15 @@ impl AsyncWrite for RelayConn {
         Poll::Ready(Ok(()))
     }
 
-    /// 主动干净关：close 1000 先行，自驱动等待读侧终结（A.2③ close 需用户驱动；
-    /// A③ 自加 5s 超时防对端不回执挂死）。
-    /// 注意：排入写管道未发出的数据可能被 close 超车丢弃——调用方应先确认对端收齐
-    /// （conformance 即 verify-before-close 次序）。
+    /// 主动干净关：**先关写侧入队口**（写管道残余由 writer 排干上线后）再发 close 1000，
+    /// 自驱动等待读侧终结（A.2③ close 需用户驱动；A③ 自加 5s 超时防对端不回执挂死）。
+    /// 排干保证（2026-10-01 收尾 Io 误报根因修复）：关入队口 → writer 排空队列后
+    /// recv()=None → close 帧由泵末位发出——数据→close 保序，调用方无需再自证
+    /// 「对端已收齐」（旧形态：close 超车丢弃写管道残余，收端 VERIFY 丢失）。
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        // 首拍同步关写侧（幂等；此后 poll_write 得 Closed=契约正确的终错形态）
+        this.write_tx.close();
         let fut = this.shutdown.get_or_insert_with(|| {
             let shared = std::sync::Arc::clone(&this.shared);
             let ctrl = this.ctrl_tx.clone();
@@ -573,6 +576,24 @@ async fn writer_task(
             _ = abort_rx.changed() => break 'outer,
             ctrl = ctrl_rx.recv() => match ctrl {
                 Some(Ctrl::Close(code)) => {
+                    // 排干写管道残余后再发 close（poll_shutdown 已关入队口 → 排空后
+                    // recv()=None）：数据→close 保序（收端 VERIFY 丢失形态的根治点）。
+                    // 发送失败=出口已断，残余无从投递，按既有失败纪律终错退场。
+                    while let Some(chunk) = write_rx.recv().await {
+                        let mut failed = None;
+                        for seg in chunk.chunks(MAX_NOISE_SEGMENT) {
+                            match send_segment(&mut sink, &noise, &shared, seg, &params).await {
+                                Ok(()) => {}
+                                Err(e) => { failed = Some(e); break; }
+                            }
+                        }
+                        if let Some(e) = failed {
+                            // 本地先拒（R5/R2 前置防线）：终错 + 自杀，绝不把超授予字节发上线
+                            shared.set_error(e);
+                            shared.abort();
+                            break 'outer;
+                        }
+                    }
                     // close 仅入队+flush（A.2③）；回执/终结由读侧 drain 驱动
                     shared.set_we_closed();
                     let frame = WsCloseFrame { code: WsCloseCode::from(code), reason: "".into() };

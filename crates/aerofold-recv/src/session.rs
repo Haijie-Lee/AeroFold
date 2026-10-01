@@ -25,7 +25,7 @@ use aerofold_wire::transfer::{
     Bitmap, FrameType, Hello, HelloFile, TransferError, Verify,
 };
 use crc::{Crc, CRC_32_ISCSI};
-use tokio::io::{split, AsyncRead, AsyncWrite};
+use tokio::io::{split, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
 use crate::config::RecvConfig;
@@ -160,6 +160,11 @@ where
             _ = tokio::time::sleep_until(core.next_flush) => core.on_flush_tick(&mut wr).await?,
         }
     }
+    // 收尾 graceful shutdown（2026-10-01 收尾 Io 误报根因修复）：末个 VERIFY 已入写管道
+    // 而未上线时直接 drop 会令 RelayConn 写泵被 abort、帧被 close 超车丢弃（conn.rs
+    // poll_shutdown 旧注记自证形态）→ 发端 VerifyWait 收 4002 → SendError::Io 误报。
+    // shutdown=排干写管道再 close；失败不改写 recv 终态（传输已完整，关闭尽力而为）。
+    let _ = wr.shutdown().await;
     Ok(core.finish())
 }
 
