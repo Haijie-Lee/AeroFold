@@ -10,6 +10,8 @@ use std::time::UNIX_EPOCH;
 
 use crate::error::SendError;
 
+use aerofold_wire::transfer::name_is_windows_device;
+
 /// blake3 流式哈希缓冲（plan T4 逐字 64KiB：GB 级文件禁整读进内存）。
 const HASH_BUF_BYTES: usize = 64 * 1024;
 
@@ -81,6 +83,28 @@ pub fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Vec<FileEntr
         if name.contains('/') || name.contains('\\') || name.contains('\0') {
             return Err(SendError::Protocol(
                 "BadManifest: file name contains path separator or NUL",
+            ));
+        }
+        // C-3 镜像判定（wire validate_name 同判同源，SEC-01 扩展集）：Windows 禁用字符
+        // 与 C0 控制符——POSIX 发送端文件系统可造出此类名字，Windows 接收端落盘必炸，
+        // 建清单期 fail-fast 优于对端会话期拒收
+        if name
+            .bytes()
+            .any(|b| matches!(b, b':' | b'<' | b'>' | b'"' | b'|' | b'?' | b'*') || b < 0x20)
+        {
+            return Err(SendError::Protocol(
+                "BadManifest: file name contains Windows-forbidden or control char (C-3)",
+            ));
+        }
+        if name.ends_with('.') || name.ends_with(' ') {
+            return Err(SendError::Protocol(
+                "BadManifest: file name ends with dot or space (C-3)",
+            ));
+        }
+        // 保留设备名共享谓词（wire 导出同源，防双副本漂移）
+        if name_is_windows_device(name) {
+            return Err(SendError::Protocol(
+                "BadManifest: file name is a Windows reserved device name (C-3)",
             ));
         }
 
@@ -310,5 +334,58 @@ mod tests {
             build_manifest(&[p], 8_388_608),
             Err(SendError::Protocol(_))
         ));
+    }
+
+    /// SEC-01 镜像同步（wire validate_name 同判同源扩展集）：禁用字符/控制符/尾随点空格/
+    /// 保留设备名建清单期 fail-fast；COM10/CJK/前导点边界不误伤（越过名字门 = Io NotFound）。
+    #[test]
+    fn build_manifest_name_windows_safety_mirror() {
+        let rej = |n: &str, msg: &'static str| {
+            assert!(
+                matches!(build_manifest(&[PathBuf::from(n)], 8_388_608), Err(SendError::Protocol(m)) if m == msg),
+                "{n:?} 应拒为 {msg}"
+            )
+        };
+        // 冒号用例必须用 "ab:cd.txt" 而非 "C:evil.dll"：Windows 上 file_name() 会剥掉单字母
+        // 盘符前缀（"C:evil.dll" → "evil.dll"），冒号根本到不了名字门 → 实现后仍 Io = 永久假 RED；
+        // 双字母主干不成盘符前缀，两平台 file_name 均保留完整串。盘符前缀拒则由 wire 层
+        // 字符串级用例钉死（T1 向量 hello-name-drive-colon + 单测 rej("C:evil.dll")，不径 Path 解析）。
+        rej(
+            "ab:cd.txt",
+            "BadManifest: file name contains Windows-forbidden or control char (C-3)",
+        );
+        rej(
+            "a*b.txt",
+            "BadManifest: file name contains Windows-forbidden or control char (C-3)",
+        );
+        rej(
+            "a\u{1}b",
+            "BadManifest: file name contains Windows-forbidden or control char (C-3)",
+        );
+        rej(
+            "evil.",
+            "BadManifest: file name ends with dot or space (C-3)",
+        );
+        rej(
+            "evil ",
+            "BadManifest: file name ends with dot or space (C-3)",
+        );
+        rej(
+            "CON",
+            "BadManifest: file name is a Windows reserved device name (C-3)",
+        );
+        rej(
+            "con.txt",
+            "BadManifest: file name is a Windows reserved device name (C-3)",
+        );
+        for good in ["COM10.txt", "报告.txt", ".env.local", "contact.txt"] {
+            assert!(
+                matches!(
+                    build_manifest(&[PathBuf::from(good)], 8_388_608),
+                    Err(SendError::Io(_))
+                ),
+                "{good:?} 应越过名字门（Err=Io NotFound）"
+            );
+        }
     }
 }
