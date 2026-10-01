@@ -10,24 +10,26 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
+use std::result::Result as StdResult;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
-use std::result::Result as StdResult;
-use tokio_tungstenite::tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WsCloseFrame, WebSocketConfig};
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_hdr_async_with_config;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{
+    Callback, ErrorResponse, Request, Response,
+};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WsCloseFrame, WebSocketConfig};
 
 use aerofold_wire::transfer::{
-    decode_chunk, decode_done, decode_frame_header, decode_hello, encode_ack, encode_bitmap,
-    encode_frame, encode_verify, AckBatch, Bitmap, FrameType, Verify,
+    AckBatch, Bitmap, FrameType, Verify, decode_chunk, decode_done, decode_frame_header,
+    decode_hello, encode_ack, encode_bitmap, encode_frame, encode_verify,
 };
-use aerofold_wire::{encode_credit, CREDIT_FRAME_LEN};
+use aerofold_wire::{CREDIT_FRAME_LEN, encode_credit};
 
-use crate::connect::{make_prologue, NOISE_PATTERN};
 use crate::conn::MAX_NOISE_SEGMENT;
+use crate::connect::{NOISE_PATTERN, make_prologue};
 use crate::jwt::{self, Role};
 
 pub(crate) const MIB: usize = 1024 * 1024;
@@ -99,7 +101,9 @@ pub(crate) struct FakeRelay {
 impl FakeRelay {
     /// 每条腿弹出一个脚本（耗尽后回 Default）；Drop 即停听并 abort 在途腿。
     pub async fn start(scripts: Vec<LegScript>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
         let port = listener.local_addr().expect("local addr").port();
         let scripts = Arc::new(Mutex::new(VecDeque::from(scripts)));
         let uris = Arc::new(Mutex::new(Vec::new()));
@@ -133,7 +137,10 @@ impl FakeRelay {
 
     /// ws:// URL（query 携带 ticket；JWT = base64url unpadded，URL-safe 无需转义——litmus#5）
     pub fn url_with_ticket(&self, ticket: &str) -> String {
-        format!("ws://127.0.0.1:{}/m2relay/pair?ticket={}", self.port, ticket)
+        format!(
+            "ws://127.0.0.1:{}/m2relay/pair?ticket={}",
+            self.port, ticket
+        )
     }
 }
 
@@ -219,11 +226,10 @@ async fn run_leg(tcp: TcpStream, script: LegScript, uris: Arc<Mutex<Vec<String>>
     let Some(client_role) = client_role else {
         panic!("fake relay: no parsable ticket in uri: {uri}");
     };
-    let mut noise =
-        match peer_noise_handshake(&mut ws, client_role.opposite(), &uri).await {
-            Ok(st) => st,
-            Err(e) => panic!("fake relay noise handshake: {e}"),
-        };
+    let mut noise = match peer_noise_handshake(&mut ws, client_role.opposite(), &uri).await {
+        Ok(st) => st,
+        Err(e) => panic!("fake relay noise handshake: {e}"),
+    };
 
     for action in script.actions {
         match action {
@@ -338,7 +344,9 @@ async fn send_encrypted(
 ) -> Result<(), String> {
     for chunk in data.chunks(60000) {
         let mut buf = vec![0u8; chunk.len() + 16];
-        let n = noise.write_message(chunk, &mut buf).map_err(|e| e.to_string())?;
+        let n = noise
+            .write_message(chunk, &mut buf)
+            .map_err(|e| e.to_string())?;
         ws.send(Message::binary(buf[..n].to_vec()))
             .await
             .map_err(|e| e.to_string())?;
@@ -384,10 +392,7 @@ async fn ramp_send(
     Ok(())
 }
 
-async fn drain_recording(
-    ws: &mut FakeWs,
-    record: &Option<Arc<Mutex<Vec<u8>>>>,
-) {
+async fn drain_recording(ws: &mut FakeWs, record: &Option<Arc<Mutex<Vec<u8>>>>) {
     while let Some(Ok(m)) = ws.next().await {
         record_msg(record, &m);
     }
@@ -465,7 +470,9 @@ async fn serve_transfer(
         // 再拉下一条密文（每条 WS 消息 = 一段 Noise 密文）
         match ws.next().await {
             Some(Ok(Message::Binary(b))) => {
-                let n = noise.read_message(&b, &mut decrypt).map_err(|e| e.to_string())?;
+                let n = noise
+                    .read_message(&b, &mut decrypt)
+                    .map_err(|e| e.to_string())?;
                 app.extend_from_slice(&decrypt[..n]);
             }
             // 客户端收场（会话完成/引擎终态弃连）：正常退出

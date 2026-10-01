@@ -146,11 +146,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "afrecv-t1-enum-{}-{}",
-            std::process::id(),
-            tag
-        ));
+        let d = std::env::temp_dir().join(format!("afrecv-t1-enum-{}-{}", std::process::id(), tag));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -173,21 +169,15 @@ mod tests {
         let root = temp_dir("two-sessions");
         // 会话甲：两分片已收，有续传价值
         let mut a = RecvStore::open(&root, "sess-aaaa").unwrap();
-        a.init_files(
-            &[hello_file(0, "a.bin", 4096, &"0".repeat(64))],
-            1_048_576,
-        )
-        .unwrap();
+        a.init_files(&[hello_file(0, "a.bin", 4096, &"0".repeat(64))], 1_048_576)
+            .unwrap();
         a.record_chunk(0, 0, 11).unwrap();
         a.record_chunk(0, 1, 22).unwrap();
         drop(a);
         // 会话乙：唯一文件已 verified，无续传价值 → 不返回
         let mut b = RecvStore::open(&root, "sess-bbbb").unwrap();
-        b.init_files(
-            &[hello_file(0, "b.bin", 4096, &"1".repeat(64))],
-            1_048_576,
-        )
-        .unwrap();
+        b.init_files(&[hello_file(0, "b.bin", 4096, &"1".repeat(64))], 1_048_576)
+            .unwrap();
         b.set_verified(0).unwrap();
         drop(b);
 
@@ -220,11 +210,8 @@ mod tests {
         fs::write(bad.join("recv.db"), b"not a sqlite database at all").unwrap();
         // 健全会话甲
         let mut a = RecvStore::open(&root, "sess-aaaa").unwrap();
-        a.init_files(
-            &[hello_file(0, "a.bin", 4096, &"0".repeat(64))],
-            1_048_576,
-        )
-        .unwrap();
+        a.init_files(&[hello_file(0, "a.bin", 4096, &"0".repeat(64))], 1_048_576)
+            .unwrap();
         a.record_chunk(0, 0, 11).unwrap();
         drop(a);
 

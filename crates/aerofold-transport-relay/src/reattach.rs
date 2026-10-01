@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use aerofold_transport::{ConnectOpts, TransportError};
 
-use crate::connect::{connect_relay, Params};
 use crate::conn::RelayConn;
+use crate::connect::{Params, connect_relay};
 
 /// 调用方对本次连接的裁决。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

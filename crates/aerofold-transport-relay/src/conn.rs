@@ -11,8 +11,8 @@
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -20,13 +20,13 @@ use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
-use tokio_tungstenite::tungstenite::error::Error as WsError;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame as WsCloseFrame;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::error::Error as WsError;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame as WsCloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
 
 use aerofold_transport::{ConnStats, TransportConn, TransportError};
-use aerofold_wire::{decode_credit, CREDIT_FRAME_LEN, CloseCode};
+use aerofold_wire::{CREDIT_FRAME_LEN, CloseCode, decode_credit};
 
 use crate::connect::Params;
 use crate::jwt::Role;
@@ -34,9 +34,14 @@ use crate::pipe::{self, PipeRx, PipeTx};
 use crate::report::UsageReporter;
 
 /// split 后的写半（futures 把两半都放 stream 模块——0.3 系命名惯例）
-type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Message>;
+type WsSink = SplitSink<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    Message,
+>;
 /// split 后的读半
-type WsStreamHalf = SplitStream<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>;
+type WsStreamHalf = SplitStream<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+>;
 
 /// snow 传输态单消息明文上限：MAXMSGLEN(65535) - TAGLEN(16)。
 /// 超长写入报 Encrypt(InputTooLong)——写侧按此分段（64KiB 应用块 → [65519, 17] 两段）。
@@ -100,7 +105,8 @@ impl Shared {
 
     /// 授信入账（8B CREDIT 帧到达；语义=本次新增可发送字节数，非累计——§3.4）。
     pub(crate) fn grant(&self, credit: u64) {
-        self.credit_tx.send_modify(|v| *v = v.saturating_add(credit));
+        self.credit_tx
+            .send_modify(|v| *v = v.saturating_add(credit));
     }
 
     pub(crate) fn credit_total(&self) -> u64 {
@@ -285,7 +291,7 @@ impl AsyncRead for RelayConn {
                     return match this.shared.take_error() {
                         Some(e) => Poll::Ready(Err(e.to_io())),
                         None => Poll::Ready(Ok(())),
-                    }
+                    };
                 }
                 Poll::Pending => return Poll::Pending,
             }
@@ -324,10 +330,7 @@ impl AsyncWrite for RelayConn {
     /// A③ 自加 5s 超时防对端不回执挂死）。
     /// 注意：排入写管道未发出的数据可能被 close 超车丢弃——调用方应先确认对端收齐
     /// （conformance 即 verify-before-close 次序）。
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let fut = this.shutdown.get_or_insert_with(|| {
             let shared = std::sync::Arc::clone(&this.shared);
@@ -537,11 +540,7 @@ async fn reader_task(
     }
 
     // 终态兜底：非干净关、非我方 close、无显式错误、非看门狗自杀 → 异常断（Io）
-    if !peer_close_seen
-        && !shared.we_closed()
-        && !shared.has_error()
-        && !shared.is_aborted()
-    {
+    if !peer_close_seen && !shared.we_closed() && !shared.has_error() && !shared.is_aborted() {
         shared.set_error(TransportError::Io(io::Error::new(
             ErrorKind::UnexpectedEof,
             "connection closed without close frame",

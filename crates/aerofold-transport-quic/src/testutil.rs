@@ -26,7 +26,9 @@ pub struct DuplexConn {
 
 /// 建一对内存 relay 连接（buf=duplex 缓冲上限字节；晋升用例建议 ≥128KiB——
 /// 防止「写阻塞误判为冻结 backpressure」的测试噪声）。
-pub fn memory_relay_pair(buf: usize) -> (Box<dyn TransportConn + Send>, Box<dyn TransportConn + Send>) {
+pub fn memory_relay_pair(
+    buf: usize,
+) -> (Box<dyn TransportConn + Send>, Box<dyn TransportConn + Send>) {
     let (a, b) = tokio::io::duplex(buf);
     (Box::new(DuplexConn::new(a)), Box::new(DuplexConn::new(b)))
 }

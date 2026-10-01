@@ -33,8 +33,12 @@ impl std::fmt::Display for WireError {
         match self {
             WireError::BadCreditLen => write!(f, "credit frame length != {CREDIT_FRAME_LEN}"),
             WireError::BadCreditVersion => write!(f, "credit frame version byte != 0x01"),
-            WireError::CreditOutOfRange => write!(f, "credit value exceeds u56 encoding domain (2^56-1)"),
-            WireError::UnknownCloseCode(code) => write!(f, "unknown close code {code} (registry = 4000-4008)"),
+            WireError::CreditOutOfRange => {
+                write!(f, "credit value exceeds u56 encoding domain (2^56-1)")
+            }
+            WireError::UnknownCloseCode(code) => {
+                write!(f, "unknown close code {code} (registry = 4000-4008)")
+            }
         }
     }
 }
@@ -173,7 +177,11 @@ mod tests {
     #[test]
     fn credit_vectors_accept_and_reject() {
         let vectors = load_vectors("credit.json");
-        assert_eq!(vectors.len(), 6, "credit.json 向量数漂移：契约 = 6，先改向量再同步两侧");
+        assert_eq!(
+            vectors.len(),
+            6,
+            "credit.json 向量数漂移：契约 = 6，先改向量再同步两侧"
+        );
 
         let names: Vec<&str> = vectors
             .iter()
@@ -197,10 +205,14 @@ mod tests {
             let bytes = decode_hex(v["hex"].as_str().unwrap());
             match v["expect"].as_str().unwrap() {
                 "accept" => {
-                    let credit =
-                        decode_credit(&bytes).unwrap_or_else(|e| panic!("{name}: expect accept, got {e}"));
+                    let credit = decode_credit(&bytes)
+                        .unwrap_or_else(|e| panic!("{name}: expect accept, got {e}"));
                     // round-trip：accept 域内的值必须可由 encode_credit 复原逐字同帧
-                    assert_eq!(encode_credit(credit).unwrap(), bytes[..], "{name}: encode round-trip");
+                    assert_eq!(
+                        encode_credit(credit).unwrap(),
+                        bytes[..],
+                        "{name}: encode round-trip"
+                    );
                 }
                 "reject" => {
                     assert!(decode_credit(&bytes).is_err(), "{name}: expect reject");
@@ -218,7 +230,11 @@ mod tests {
             let v = vectors.iter().find(|v| v["name"] == name).unwrap();
             decode_credit(&decode_hex(v["hex"].as_str().unwrap())).unwrap()
         };
-        assert_eq!(find("credit-v1-zero"), 0, "0 值授予合法（授予泵下限 0，R2-RB13）");
+        assert_eq!(
+            find("credit-v1-zero"),
+            0,
+            "0 值授予合法（授予泵下限 0，R2-RB13）"
+        );
         assert_eq!(find("credit-burst-4096kb"), 4_194_304);
         assert_eq!(find("credit-initial-2mib"), 2_097_152);
         assert_eq!(find("credit-u56-max"), 72_057_594_037_927_935); // 2^56-1
@@ -251,16 +267,26 @@ mod tests {
     #[test]
     fn closecode_registry_round_trip_three_way() {
         let vectors = load_vectors("closecodes.json");
-        assert_eq!(vectors.len(), 9, "closecodes.json 行数漂移：§3.5 全表 = 9（含 4008）");
+        assert_eq!(
+            vectors.len(),
+            9,
+            "closecodes.json 行数漂移：§3.5 全表 = 9（含 4008）"
+        );
 
         for v in &vectors {
-            let code = u16::try_from(v["code"].as_u64().expect("vector has code")).expect("u16 code");
+            let code =
+                u16::try_from(v["code"].as_u64().expect("vector has code")).expect("u16 code");
             let name = v["name"].as_str().expect("vector has name");
             let hex = v["hex"].as_str().expect("vector has hex");
-            let cc = CloseCode::try_from(code).unwrap_or_else(|e| panic!("code {code} not in registry: {e}"));
+            let cc = CloseCode::try_from(code)
+                .unwrap_or_else(|e| panic!("code {code} not in registry: {e}"));
             assert_eq!(cc.name(), name, "code {code}: name 三向失配");
             assert_eq!(cc.hex(), hex, "code {code}: hex 三向失配");
-            assert_eq!(u16::from(cc), code, "code {code}: variant→code round-trip 失配");
+            assert_eq!(
+                u16::from(cc),
+                code,
+                "code {code}: variant→code round-trip 失配"
+            );
         }
     }
 
@@ -281,16 +307,33 @@ mod tests {
         for (cc, code, name) in registry {
             assert_eq!(u16::from(cc), code);
             assert_eq!(cc.name(), name);
-            assert_eq!(cc.hex(), format!("{code:04x}"), "{name}: hex 必须是 4 位小写零填充");
-            assert_eq!(CloseCode::try_from(code), Ok(cc), "{name}: TryFrom round-trip");
+            assert_eq!(
+                cc.hex(),
+                format!("{code:04x}"),
+                "{name}: hex 必须是 4 位小写零填充"
+            );
+            assert_eq!(
+                CloseCode::try_from(code),
+                Ok(cc),
+                "{name}: TryFrom round-trip"
+            );
         }
     }
 
     /// 表外 u16 一律拒绝：3999/4009 邻界、1000（client→relay 合法值）不在 relay 注册表。
     #[test]
     fn closecode_unknown_rejected() {
-        assert_eq!(CloseCode::try_from(3999), Err(WireError::UnknownCloseCode(3999)));
-        assert_eq!(CloseCode::try_from(4009), Err(WireError::UnknownCloseCode(4009)));
-        assert_eq!(CloseCode::try_from(1000), Err(WireError::UnknownCloseCode(1000)));
+        assert_eq!(
+            CloseCode::try_from(3999),
+            Err(WireError::UnknownCloseCode(3999))
+        );
+        assert_eq!(
+            CloseCode::try_from(4009),
+            Err(WireError::UnknownCloseCode(4009))
+        );
+        assert_eq!(
+            CloseCode::try_from(1000),
+            Err(WireError::UnknownCloseCode(1000))
+        );
     }
 }

@@ -89,10 +89,21 @@ mod tests {
     /// rtt=半衰点 → 因子恰 0.5。
     #[test]
     fn score_factor_boundaries() {
-        assert_eq!(path_score(0.0, 50.0, false), 0.0, "zero throughput must score zero");
-        assert_eq!(path_score(0.0, 50.0, true), 0.0, "zero throughput must score zero (relay)");
+        assert_eq!(
+            path_score(0.0, 50.0, false),
+            0.0,
+            "zero throughput must score zero"
+        );
+        assert_eq!(
+            path_score(0.0, 50.0, true),
+            0.0,
+            "zero throughput must score zero (relay)"
+        );
         let t = U01_ECHO_THROUGHPUT;
-        assert!((path_score(t, 0.0, false) - t).abs() < 1e-9, "rtt=0 must leave throughput unscaled");
+        assert!(
+            (path_score(t, 0.0, false) - t).abs() < 1e-9,
+            "rtt=0 must leave throughput unscaled"
+        );
         assert!(
             (path_score(t, RTT_HALF_MS, false) - t * 0.5).abs() < 1e-9,
             "rtt at half-life must halve the score"

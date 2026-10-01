@@ -42,5 +42,10 @@ impl std::fmt::Display for ReportError {
 /// `"host"/"guest"`（`crate::jwt::Role::as_str` 单源，禁硬编码——契约 :143 角色一致性执法）；
 /// `bytes` = 会话发送字节（密文域 = 服务端记账口径，§3.4）。
 pub trait UsageReporter: Send + Sync {
-    fn report(&self, session_id: &str, reporter: &str, bytes: u64) -> Result<ReportAck, ReportError>;
+    fn report(
+        &self,
+        session_id: &str,
+        reporter: &str,
+        bytes: u64,
+    ) -> Result<ReportAck, ReportError>;
 }

@@ -222,9 +222,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let incoming = server_ep.accept().await.expect("incoming");
             let conn = incoming.await.expect("connection");
-            let mut qconn = accept_or_open(conn, false)
-                .await
-                .expect("server accept_bi");
+            let mut qconn = accept_or_open(conn, false).await.expect("server accept_bi");
             let mut buf = [0u8; 1024];
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             qconn.read_exact(&mut buf).await.expect("server read");
@@ -262,9 +260,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let incoming = server_ep.accept().await.expect("incoming");
             let conn = incoming.await.expect("connection");
-            let mut qconn = accept_or_open(conn, false)
-                .await
-                .expect("server accept_bi");
+            let mut qconn = accept_or_open(conn, false).await.expect("server accept_bi");
             let mut buf = [0u8; 1024];
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             qconn.read_exact(&mut buf).await.expect("server read");
@@ -314,8 +310,7 @@ mod tests {
         );
         let id = Identity::generate().expect("generate");
         let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
-        let ep = endpoint_from_socket(sock, false, [0u8; 32], &id)
-            .expect("client endpoint builds");
+        let ep = endpoint_from_socket(sock, false, [0u8; 32], &id).expect("client endpoint builds");
         assert!(ep.local_addr().is_ok(), "endpoint must be bound");
     }
 
@@ -340,9 +335,8 @@ mod tests {
         });
         // 客户端拿 decoy 指纹当期望 → 服务端证书指纹必不匹配
         let client_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind client");
-        let client_ep =
-            endpoint_from_socket(client_sock, false, decoy.fingerprint(), &client_id)
-                .expect("client endpoint");
+        let client_ep = endpoint_from_socket(client_sock, false, decoy.fingerprint(), &client_id)
+            .expect("client endpoint");
         let verdict = client_ep
             .connect(server_addr, crate::identity::SERVER_NAME)
             .expect("connect")

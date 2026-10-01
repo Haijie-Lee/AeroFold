@@ -30,7 +30,7 @@ pub mod session;
 pub mod store;
 
 pub use config::RecvConfig;
-pub use enum_sessions::{PartFileState, PartSessionSummary, list_part_sessions};
+pub use enum_sessions::{list_part_sessions, PartFileState, PartSessionSummary};
 pub use error::RecvError;
 pub use event::{RecvEvent, RecvEventSink, VecSink};
 pub use partfile::PartFile;

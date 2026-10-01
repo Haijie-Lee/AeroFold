@@ -49,7 +49,8 @@ impl Identity {
             .self_signed(&key_pair)
             .map_err(|e| TransportError::Handshake(format!("self-sign failed: {e}")))?;
         // rcgen serialize_der 产出 PKCS#8 DER，恰为 rustls/quinn 消费形态
-        let key_der: PrivateKeyDer<'static> = PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into();
+        let key_der: PrivateKeyDer<'static> =
+            PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into();
         let cert_der = cert.der().clone();
         // 指纹在生成时预算一次（证书不可变）
         let fp = sha256(cert_der.as_ref());
@@ -187,8 +188,7 @@ mod tests {
         let id = Identity::generate().expect("generate");
         let verifier = pin_verifier(id.fingerprint());
         let name = ServerName::try_from(SERVER_NAME.to_string()).expect("server name");
-        let verdict =
-            verifier.verify_server_cert(id.cert_der(), &[], &name, &[], UnixTime::now());
+        let verdict = verifier.verify_server_cert(id.cert_der(), &[], &name, &[], UnixTime::now());
         assert!(verdict.is_ok(), "matching fingerprint must be accepted");
         assert!(
             verifier

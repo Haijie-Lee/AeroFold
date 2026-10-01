@@ -113,7 +113,9 @@ impl ReportClient {
         let arr = v
             .get("candidates")
             .and_then(|x| x.as_array())
-            .ok_or_else(|| ReportError::Protocol("candidates response missing candidates".into()))?;
+            .ok_or_else(|| {
+                ReportError::Protocol("candidates response missing candidates".into())
+            })?;
         arr.iter()
             .map(|c| {
                 // 键名经 server/internal/httpapi/candidates.go candidatesResponse +
@@ -134,10 +136,9 @@ impl ReportClient {
                         .and_then(|x| x.as_u64())
                         .and_then(|x| u16::try_from(x).ok())
                         .ok_or_else(|| ReportError::Protocol("candidate bad port".into()))?,
-                    priority: c
-                        .get("priority")
-                        .and_then(|x| x.as_i64())
-                        .ok_or_else(|| ReportError::Protocol("candidate missing priority".into()))?,
+                    priority: c.get("priority").and_then(|x| x.as_i64()).ok_or_else(|| {
+                        ReportError::Protocol("candidate missing priority".into())
+                    })?,
                 })
             })
             .collect()
@@ -183,7 +184,7 @@ impl ReportClient {
                 return Err(ReportError::Io(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "connect budget exceeded",
-                )))
+                )));
             }
         };
 
@@ -197,9 +198,15 @@ impl ReportClient {
             req.push_str(&format!("Content-Length: {}\r\n", b.len()));
         }
         req.push_str("Connection: close\r\n\r\n");
-        stream.write_all(req.as_bytes()).await.map_err(ReportError::Io)?;
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(ReportError::Io)?;
         if let Some(b) = body {
-            stream.write_all(b.as_bytes()).await.map_err(ReportError::Io)?;
+            stream
+                .write_all(b.as_bytes())
+                .await
+                .map_err(ReportError::Io)?;
         }
 
         // 收头：读到 \r\n\r\n 终止符（短连接单响应，无管线歧义）
@@ -237,10 +244,14 @@ impl ReportClient {
             .map_err(|_| ReportError::Protocol(format!("bad status code: {status_line}")))?;
         // 1xx informational（无定长体语义）与 3xx（重定向）显式不支持——单请求短连接不追跳
         if (100..200).contains(&code) {
-            return Err(ReportError::Protocol(format!("{code} informational unsupported")));
+            return Err(ReportError::Protocol(format!(
+                "{code} informational unsupported"
+            )));
         }
         if (300..400).contains(&code) {
-            return Err(ReportError::Protocol(format!("redirect unsupported ({code})")));
+            return Err(ReportError::Protocol(format!(
+                "redirect unsupported ({code})"
+            )));
         }
         if !(200..300).contains(&code) {
             return Err(ReportError::Http(code));
@@ -268,8 +279,8 @@ impl ReportClient {
         if chunked {
             return Err(ReportError::Protocol("chunked unsupported".into()));
         }
-        let len = content_length
-            .ok_or_else(|| ReportError::Protocol("missing content-length".into()))?;
+        let len =
+            content_length.ok_or_else(|| ReportError::Protocol("missing content-length".into()))?;
 
         // 定长体：头部终止时可能已带入部分体字节，补读至满即止（不等 EOF）
         let mut resp_body = buf[head_end..].to_vec();

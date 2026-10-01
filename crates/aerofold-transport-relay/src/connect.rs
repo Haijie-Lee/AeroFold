@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{client_async_tls_with_config, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, client_async_tls_with_config};
 
 use aerofold_transport::{ConnectOpts, TransportError};
-use aerofold_wire::{decode_credit, CREDIT_FRAME_LEN, CloseCode};
+use aerofold_wire::{CREDIT_FRAME_LEN, CloseCode, decode_credit};
 
 use crate::conn::{self, Shared};
 use crate::jwt::{self, Role};
@@ -106,16 +106,14 @@ pub(crate) async fn connect_relay(
         other => {
             return Err(TransportError::Upgrade(format!(
                 "unsupported scheme {other:?} (ws|wss only)"
-            )))
+            )));
         }
     };
     let host = uri
         .host()
         .ok_or_else(|| TransportError::Upgrade("url missing host".into()))?
         .to_string();
-    let port = uri
-        .port_u16()
-        .unwrap_or(if secure { 443 } else { 80 });
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
 
     // TCP 拨号：resolve=Some(ip) 直拨钉 IP；否则按域名解析首址
     let dial = async {
@@ -167,9 +165,8 @@ async fn e2e_handshake(
     params: &Params,
     shared: &Arc<Shared>,
 ) -> Result<snow::TransportState, TransportError> {
-    let pattern: snow::params::NoiseParams = NOISE_PATTERN
-        .parse()
-        .expect("static pattern string parses");
+    let pattern: snow::params::NoiseParams =
+        NOISE_PATTERN.parse().expect("static pattern string parses");
     let builder = snow::Builder::new(pattern)
         .prologue(prologue)
         .map_err(|e| TransportError::Handshake(format!("prologue: {e}")))?;
@@ -186,9 +183,7 @@ async fn e2e_handshake(
         Role::Host => builder.build_initiator(),
         Role::Guest => builder.build_responder(),
     }
-    .map_err(|e| {
-        TransportError::Handshake(format!("build {} state: {e}", role.as_str()))
-    })?;
+    .map_err(|e| TransportError::Handshake(format!("build {} state: {e}", role.as_str())))?;
 
     let started = Instant::now();
     // RELAYED 时刻（首 CREDIT 到达）：既是握手窗口基准，也是 initiator 首消息的放行闸
@@ -205,9 +200,7 @@ async fn e2e_handshake(
                 .map_err(|e| TransportError::Handshake(format!("noise write: {e}")))?;
             ws.send(Message::binary(msg[..n].to_vec()))
                 .await
-                .map_err(|e| {
-                    TransportError::Handshake(format!("ws send during handshake: {e}"))
-                })?;
+                .map_err(|e| TransportError::Handshake(format!("ws send during handshake: {e}")))?;
             // initiator 发完 M3 即完成——必须先于读检查（否则 M3 后再读会永久阻塞）
             if hs.is_handshake_finished() {
                 break;
@@ -226,17 +219,13 @@ async fn e2e_handshake(
                     params.handshake_timeout
                 ))
             })?
-            .ok_or_else(|| {
-                TransportError::Handshake("connection closed during handshake".into())
-            })?
+            .ok_or_else(|| TransportError::Handshake("connection closed during handshake".into()))?
             .map_err(|e| TransportError::Io(std::io::Error::other(format!("ws read: {e}"))))?;
         match frame {
             Message::Binary(b) if b.len() == CREDIT_FRAME_LEN => {
                 // G5：恰 8 字节 ⇔ CREDIT。首帧即 RELAYED 标记（litmus#1 时序锚）
                 let credit = decode_credit(&b).map_err(|e| {
-                    TransportError::Io(std::io::Error::other(format!(
-                        "bad credit frame: {e}"
-                    )))
+                    TransportError::Io(std::io::Error::other(format!("bad credit frame: {e}")))
                 })?;
                 if relayed_at.is_none() {
                     relayed_at = Some(Instant::now());
@@ -250,12 +239,12 @@ async fn e2e_handshake(
             }
             // 协议关直通（4003 未知 sid / 4005 slot 冲突等生产形态发生在握手期）
             Message::Close(cf) => {
-                return Err(close_frame_error(cf.as_ref().map(|f| u16::from(f.code))))
+                return Err(close_frame_error(cf.as_ref().map(|f| u16::from(f.code))));
             }
             Message::Text(_) => {
                 return Err(TransportError::Handshake(
                     "text message during handshake".into(),
-                ))
+                ));
             }
             Message::Ping(_) | Message::Pong(_) => {}
             Message::Frame(_) => unreachable!("raw frames not surfaced by Stream"),
