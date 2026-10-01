@@ -11,7 +11,7 @@ tools/m2probe/m2probe.exe
 server/m2relay.exe
 server/stunprobe.exe
 # go 构建缓存重定向目录（C 盘满载后 GOCACHE/GOTMPDIR 改指仓库根，勿入 git）
-/.gotmp/
+**/.gotmp/
 /.gocache/
 # tools 下独立 crate 的 Rust 构建产物（U-M2-05 T0：quicprobe 等，不挂根 workspace）
 tools/*/target/

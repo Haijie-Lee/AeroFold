@@ -42,3 +42,29 @@ docs/
 - 维护节奏：见 docs/README.md §9（会话收尾四层路由，caliber Stop hook 机械提醒）。
 - 历史名注：本层曾名「组件 CLAUDE.md」（≤1.2.0 模板），2026-09-14 起改名「组件 AGENTS.md」；已播种项目不回改。
 <!-- /caliber:docs-map -->
+
+## 工作区清理纪律（磁盘）
+
+> 起因实证：2026-10-01 F: 盘 99%（150G 仅剩 1.8G），RB-02 构建中 os error 112 链接失败。排查见「编译缓存三树并存」一节。
+
+### 编译缓存地图（三树并存是设计事实，禁再增树）
+
+| 路径 | 角色 | 处置 |
+|---|---|---|
+| `client/src-tauri/target/` | tauri 构建 + RB 批 cargo test 默认树 | debug **可弃**；`release/`=出包热缓存（F7 判例：bundle 构建不设 CARGO_TARGET_DIR）**保留** |
+| `target/`（仓根） | crates workspace（engine 库）默认树 | debug **可弃** |
+| `.gotmp/rust-target/` | acceptance/e2e harness 共享热缓存（runbook final-verify 钦定 CARGO_TARGET_DIR） | `debug/` **可弃**；`release/` 保留 |
+| `.gotmp/gocache`、各 `.gotmp/` 内 go-build/gomodcache | Go 构建/模块缓存 | **可弃**（`.gotmp/rb01-smoke/` 脚本、server-linux 等 <25M 件保留） |
+
+规则：**新 harness/脚本必须复用上表既有树，禁止新建第四棵 target**；env 指树时写明复用哪棵。
+
+### 清理触发与动作
+
+- **构建前**：`df -h /f`；余量 <10G 先清增量缓存再构建（resume-note 环境备忘同源）。
+- **会话收尾 / 余量 <10G**：删三树 `debug/incremental/`（增量缓存是大头、纯可再生）。
+- **批关账（campaign gate）**：整删三树 `debug/`；清 `.gotmp` Go 缓存；核 `git worktree list` 无残留 worktree（UC-04 实证：worktree release 11G 撑盘）。
+- **e2e 跑完即清**：`/f/aero-e2e/` 下载载荷等大文件用后即删，小 fixture 保留。
+
+### 红线
+
+删除仅限上表「可弃」项；任何 `release/`、`node_modules`、`.git`、源码、`docs` 一律不动；删除前先 `tasklist` 核无 cargo/rustc/tauri 在跑；删后 `df` + `git status` 双验证留痕。
