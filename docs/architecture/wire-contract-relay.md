@@ -234,7 +234,7 @@ client→relay 仅允许 1000/1001。**stall(15s) 恒先于保活判死(30s) 触
 
 | type | payload 形态 | 处理语义 | 限流 | 错误面 |
 |---|---|---|---|---|
-| `connect.candidates` | `{"session_id":"<uuid>","candidates":[...],"ipv6_enabled"?}`——**WS 专用外层结构 `wsCandidatesRequest`**（`SessionID string json:"session_id"` + 内嵌既有 `candidatesReportRequest` 的 Candidates/IPv6Enabled 字段）；注意既有 REST body `candidatesReportRequest` 不含 session_id（REST 会话 id 来自 URL param），两形态并存 | 与 REST `POST /api/v1/sessions/{id}/candidates` **完全一致**（同一核心函数单源：24 上限、type+ip+port 去重、AC-26 幽灵过滤、状态机门槛、对端推送） | 每连接手写令牌桶，默认 **20 msg/s，桶容量 = 速率**（`AEROFOLD_WS_INBOUND_RATE`；连发第 21 条触发 slow） | 坏帧（解析失败/校验失败/状态门槛拒绝）**静默 warn + 计数不断链**，不回错误帧 |
+| `connect.candidates` | `{"session_id":"<uuid>","candidates":[...],"ipv6_enabled"?}`——**WS 专用外层结构 `wsCandidatesRequest`**（`SessionID string json:"session_id"` + 内嵌既有 `candidatesReportRequest` 的 Candidates/IPv6Enabled 字段）；注意既有 REST body `candidatesReportRequest` 不含 session_id（REST 会话 id 来自 URL param），两形态并存 | 与 REST `POST /api/v1/sessions/{id}/candidates` **完全一致**（同一核心函数单源：24 上限、type+ip+port 去重、AC-26 幽灵过滤、状态机门槛（门槛四态 accepted/connecting/transferring/paused，S1 2026-10-01 扩，原 accepted/connecting）、对端推送） | 每连接手写令牌桶，默认 **20 msg/s，桶容量 = 速率**（`AEROFOLD_WS_INBOUND_RATE`；连发第 21 条触发 slow） | 坏帧（解析失败/校验失败/状态门槛拒绝）**静默 warn + 计数不断链**，不回错误帧 [MODIFIED 2026-10-01] |
 | `device.online` | 既有内联语义 | 保留原样（G1 零回归） | 同桶 | 同上 |
 | （未注册 type） | 任意 | **忽略不断链**（ws.go §0 既有契约，零回归） | 不入桶（注册闸先于限流） | 静默计数，type label 记字面 `unknown`（不取原始字符串，防 label 基数爆炸） |
 

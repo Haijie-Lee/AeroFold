@@ -223,6 +223,98 @@ func TestCandidatesFullChainConnectingToTransferring(t *testing.T) {
 	}
 }
 
+// TestCandidatesGateTransferringPaused S1 门扩钉子（RB-01，2026-10-01）：transferring
+// 与 paused 态 POST candidates → 200 {} + 零迁移（幂等面同 connecting，Q5+S1 裁定）
+// + 对端照收 connect.candidates 转发（换端口保证 added>0——去重键=type+ip+port，
+// priority 不参与）。其余态仍 409 由负矩阵既有 pending 腿钉死。帧 drain 两点：
+// pair.request 与 accepted 腿的转发帧显式消费，步 4/5 的 type 断言以通道空为基线
+// （receiveFrame 不过滤 type，负矩阵同款纪律）。
+func TestCandidatesGateTransferringPaused(t *testing.T) {
+	fx := newSessFixture(t)
+	sender := fx.register("gate-sender")
+	receiver := fx.register("gate-receiver")
+	plain, _ := fx.sessCreateKey(receiver)
+	rConn := fx.sessConnect(receiver)
+	rFrames, _ := collectFrames(t, rConn)
+	sConn := fx.sessConnect(sender)
+	_, _ = collectFrames(t, sConn)
+
+	sid := sessAcceptPair(t, fx, sender, receiver, plain)
+	// receiver 帧序：pair.request（/pair 时）先于一切 candidates 转发——消费积压帧
+	receiveFrame(t, rFrames)
+
+	// accepted 态既有行为顺带固锚：200 {} + accepted→connecting 触发点
+	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
+		map[string]any{"candidates": []any{candEntry("lan", "192.168.2.1", 50001, 1)}})
+	if code != http.StatusOK {
+		t.Fatalf("post candidates(accepted) = %d (%s)", code, raw)
+	}
+	if m := sessDecode(t, raw); len(m) != 0 {
+		t.Fatalf("body = %v, want {}", m)
+	}
+	if state, _ := fx.sessState(t, sid); state != "connecting" {
+		t.Fatalf("state = %q, want connecting（POST candidates 触发点）", state)
+	}
+	// drain：added>0 触发 Hub.Send 转发（accepted 腿），消费归零基线
+	receiveFrame(t, rFrames)
+
+	// transferring 态门扩三断言：200 {}；零迁移；对端收 connect.candidates 载荷
+	// session_id=sid（端口 50002——换端口才保证 added>0 走转发）
+	sessTransition(t, fx, sid, session.StateConnecting, session.StateTransferring)
+	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
+		map[string]any{"candidates": []any{candEntry("lan", "192.168.2.1", 50002, 1)}})
+	if code != http.StatusOK {
+		t.Fatalf("post candidates(transferring) = %d (%s)", code, raw)
+	}
+	if m := sessDecode(t, raw); len(m) != 0 {
+		t.Fatalf("body = %v, want {}", m)
+	}
+	if state, _ := fx.sessState(t, sid); state != "transferring" {
+		t.Fatalf("state = %q, want transferring（零迁移）", state)
+	}
+	env := receiveFrame(t, rFrames)
+	if env.Type != "connect.candidates" {
+		t.Fatalf("type = %q, want connect.candidates", env.Type)
+	}
+	var cc struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(env.Payload, &cc); err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	if cc.SessionID != sid {
+		t.Fatalf("payload session_id = %q, want %q", cc.SessionID, sid)
+	}
+
+	// paused 态门扩三断言（:246-250 判例原样直迁；端口 50003 同款）
+	svc := &session.Service{DB: fx.pool}
+	if _, err := svc.Transition(context.Background(), sid, session.StateTransferring, session.StatePaused,
+		"peer_offline", "", fx.fc.Now()); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
+		map[string]any{"candidates": []any{candEntry("lan", "192.168.2.1", 50003, 1)}})
+	if code != http.StatusOK {
+		t.Fatalf("post candidates(paused) = %d (%s)", code, raw)
+	}
+	if m := sessDecode(t, raw); len(m) != 0 {
+		t.Fatalf("body = %v, want {}", m)
+	}
+	if state, _ := fx.sessState(t, sid); state != "paused" {
+		t.Fatalf("state = %q, want paused（零迁移）", state)
+	}
+	env = receiveFrame(t, rFrames)
+	if env.Type != "connect.candidates" {
+		t.Fatalf("type = %q, want connect.candidates（paused 照投递）", env.Type)
+	}
+	if err := json.Unmarshal(env.Payload, &cc); err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	if cc.SessionID != sid {
+		t.Fatalf("payload session_id = %q, want %q", cc.SessionID, sid)
+	}
+}
+
 // TestResumeStatePausedToTransferring FR-4.6e（brief ⑤-2）：paused 会话 → receiver
 // POST resume-state → 200 {} + state=transferring + pause_reason 清空 + 发送端收
 // resume.state 帧载荷逐字（:2136 四键 + session_id，REVISION A1）；transferring 再报

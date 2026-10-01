@@ -201,10 +201,11 @@ func reportCandidates(ctx context.Context, d sessionDeps, deviceID, sessionID st
 	if err != nil {
 		return reportResult{}, &reportError{kind: reportInternal, err: err}
 	}
-	// 状态门槛读取（Q5：accepted/connecting 可报，其余 409；幂等面——
-	// connecting 不迁移，迁移动作在各校验全过之后）
+	// 状态门槛读取（Q5+S1 裁定 2026-10-01：accepted/connecting/transferring/paused
+	// 可报，其余 409；transferring/paused 收=续传重打洞面——幂等面同 connecting，
+	// 不迁移，迁移动作在各校验全过之后）
 	switch rec.State {
-	case session.StateAccepted, session.StateConnecting:
+	case session.StateAccepted, session.StateConnecting, session.StateTransferring, session.StatePaused:
 	default:
 		return reportResult{}, &reportError{kind: reportStateGate,
 			err: fmt.Errorf("%w: state %q does not accept candidates", session.ErrConflict, rec.State)}
@@ -236,7 +237,7 @@ func reportCandidates(ctx context.Context, d sessionDeps, deviceID, sessionID st
 		obs.CountGhostFiltered(ghost)
 		slog.Warn("candidates filtered", "session_id", rec.ID, "ghost", ghost)
 	}
-	// 迁移（仅 accepted；connecting 幂等不动）。此后失败只剩 409/500——
+	// 迁移（仅 accepted；connecting/transferring/paused 幂等不动）。此后失败只剩 409/500——
 	// 已生效副作用不回滚（U-M1-03 accept Consume 判例同构）
 	if rec.State == session.StateAccepted {
 		_, err = d.Sessions.Transition(ctx, rec.ID, session.StateAccepted, session.StateConnecting, "", "", time.Now().UTC())
