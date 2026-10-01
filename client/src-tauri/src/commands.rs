@@ -694,7 +694,11 @@ pub fn toggle_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdE
         // P3 修（TODO row 39）：HKCU Run 值被外部清理时 delete_value 报 INTERNAL_ERROR
         // 且开关回弹——disable 前以 is_enabled 短路（值不在=已关，幂等 off）；
         // 镜像仍经尾部 settings::update 落 false（状态归一）
-        if app.autolaunch().is_enabled().map_err(|e| CmdError::internal(e.to_string()))? {
+        if app
+            .autolaunch()
+            .is_enabled()
+            .map_err(|e| CmdError::internal(e.to_string()))?
+        {
             app.autolaunch().disable()
         } else {
             Ok(())

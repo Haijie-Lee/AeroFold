@@ -47,8 +47,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aerofold_recv::{run_recv, RecvConfig, RecvError, RecvReport, VecSink as RecvVecSink};
 use aerofold_send::{
-    build_manifest, run_send, FileEntry, MirrorCache, SendConfig, SendError, SessionState,
-    EventSink as SendEventSink, SendEvent, VecSink as SendVecSink,
+    build_manifest, run_send, EventSink as SendEventSink, FileEntry, MirrorCache, SendConfig,
+    SendError, SendEvent, SessionState, VecSink as SendVecSink,
 };
 use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::QuicConn;
@@ -807,9 +807,11 @@ fn open_cache(
     identity_dir: Option<&Path>,
     session_id: &str,
 ) -> Result<(MirrorCache, Option<SessionState>), StageErr> {
-    let root = identity_dir.map(|d| d.join("mirror-cache")).unwrap_or_else(cache_root);
-    let cache = MirrorCache::new(&root, session_id)
-        .map_err(|e| (false, send_err_code(&e).to_string()))?;
+    let root = identity_dir
+        .map(|d| d.join("mirror-cache"))
+        .unwrap_or_else(cache_root);
+    let cache =
+        MirrorCache::new(&root, session_id).map_err(|e| (false, send_err_code(&e).to_string()))?;
     // state.json 在则恢复（一致性校验在引擎 check_prior；壳层不预判——send_engine 同判）
     let prior = SessionState::load(&cache.state_path())
         .map_err(|e| (false, send_err_code(&e).to_string()))?;
@@ -973,7 +975,10 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     eprintln!("[e2e] server={server} mode={mode}");
 
     // ①② 双设备引导（register/presence 阶段：网络层失败形状 → blocked-env）
-    let host = step!(run, boot_device("host", &client, &server, cli.identity_dir.clone()).await);
+    let host = step!(
+        run,
+        boot_device("host", &client, &server, cli.identity_dir.clone()).await
+    );
     let guest = step!(run, boot_device("guest", &client, &server, None).await);
 
     // ③④⑤ 测试文件 → 清单 → key/pair/accept（与跨机 receiver/sender 三步同构，
@@ -1196,7 +1201,10 @@ async fn cmd_sender(cli: Cli) -> Report {
         cli.mode
     );
 
-    let host = step!(run, boot_device("sender", &client, &server, cli.identity_dir.clone()).await);
+    let host = step!(
+        run,
+        boot_device("sender", &client, &server, cli.identity_dir.clone()).await
+    );
 
     // 清单先行（pair 文件行 + 总字节同源；C-1 配方 build_manifest 直调）
     let paths: Vec<PathBuf> = cli.files.clone();
@@ -1329,7 +1337,10 @@ impl SendEventSink for ResumeSink {
 /// 同构 → 镜像 cache 取 prior → 引擎 BITMAP 对账跳片。终报同 cross 形另透 skipped/resumed。
 async fn cmd_sender_resume(cli: Cli) -> Report {
     let run = Run::new("cross");
-    let strict = match require_mode(&cli, "cross") { Ok(s) => s, Err(rep) => return rep };
+    let strict = match require_mode(&cli, "cross") {
+        Ok(s) => s,
+        Err(rep) => return rep,
+    };
     // 续传二腿不建新会话不留一次性身份：--session-id/--identity-dir 必带，清单沿首腿（≤9）
     let (session_id, id_dir) = match (cli.session_id.clone(), cli.identity_dir.clone()) {
         (Some(s), Some(d)) if !s.trim().is_empty() && !d.as_os_str().is_empty() => (s, d),
@@ -1339,8 +1350,14 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
         return run.fail(false, "VALIDATION_FAILED".to_string());
     }
     let server = resolve_server(&cli);
-    let client = step!(run, http_client().map_err(|_| (false, "HttpClient".to_string())));
-    let host = step!(run, boot_device("resume", &client, &server, Some(id_dir.clone())).await);
+    let client = step!(
+        run,
+        http_client().map_err(|_| (false, "HttpClient".to_string()))
+    );
+    let host = step!(
+        run,
+        boot_device("resume", &client, &server, Some(id_dir.clone())).await
+    );
     let manifest = step!(run, manifest_of(&cli.files));
     let rest = RestClient::new(client.clone(), &server);
     let sess_path = format!("/api/v1/sessions/{session_id}");
@@ -1350,9 +1367,14 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
             Ok(i) => i.state,
             Err(e) => return run.fail(rest_net_blocked(&e), rest_err_code(&e)),
         };
-        if state == "transferring" { break; }
+        if state == "transferring" {
+            break;
+        }
         if state == "paused" {
-            eprintln!("[e2e] sid={} paused，等待收端 resume-state…", trunc8(&session_id));
+            eprintln!(
+                "[e2e] sid={} paused，等待收端 resume-state…",
+                trunc8(&session_id)
+            );
         }
         if Instant::now() >= deadline {
             return run.fail(false, "CROSS_HANDSHAKE_TIMEOUT".to_string());
@@ -1360,7 +1382,9 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     let offer = step!(run, fetch_offer(&rest, &host.token, &session_id).await);
-    if offer.relay_urls.is_empty() { return run.fail(false, "VALIDATION_FAILED".to_string()); }
+    if offer.relay_urls.is_empty() {
+        return run.fail(false, "VALIDATION_FAILED".to_string());
+    }
     let (cache, prior) = step!(run, open_cache(Some(&id_dir), &session_id));
     let slot = Arc::new(Mutex::new((0u64, false)));
     let sink = ResumeSink(slot.clone());
@@ -1385,11 +1409,29 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
         };
         let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         t0 = Instant::now();
-        run_send(q, &session_id, manifest, cache, prior, relay_send_config(), sink).await
+        run_send(
+            q,
+            &session_id,
+            manifest,
+            cache,
+            prior,
+            relay_send_config(),
+            sink,
+        )
+        .await
     } else {
         let conn = step!(run, connect_relay(url, ticket, 3).await);
         t0 = Instant::now();
-        run_send(conn, &session_id, manifest, cache, prior, relay_send_config(), sink).await
+        run_send(
+            conn,
+            &session_id,
+            manifest,
+            cache,
+            prior,
+            relay_send_config(),
+            sink,
+        )
+        .await
     };
     let dur = t0.elapsed().as_millis() as u64;
     let (skipped, resumed) = *slot.lock().expect("sink poisoned");
@@ -1431,7 +1473,10 @@ async fn cmd_receiver(cli: Cli) -> Report {
     );
     eprintln!("[e2e] server={server} mode={}", cli.mode);
 
-    let guest = step!(run, boot_device("receiver", &client, &server, cli.identity_dir.clone()).await);
+    let guest = step!(
+        run,
+        boot_device("receiver", &client, &server, cli.identity_dir.clone()).await
+    );
 
     // temp key + plaintext 一次性 stderr（带外交给 sender；之后任何日志仅 4 字符 prefix）
     let rest = RestClient::new(client.clone(), &server);

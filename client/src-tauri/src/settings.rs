@@ -401,10 +401,7 @@ mod tests {
         fs::write(dir.join(SETTINGS_FILE), r#"{"strict_direct":true}"#).unwrap();
         let s = load_from(&dir);
         assert!(s.strict_direct);
-        assert!(
-            s.auto_resume,
-            "缺 auto_resume 字段必须补 true（零迁移）"
-        );
+        assert!(s.auto_resume, "缺 auto_resume 字段必须补 true（零迁移）");
         fs::remove_dir_all(&dir).ok();
     }
 }
