@@ -16,6 +16,7 @@
    心跳即起；浏览器 = mock 专形 device.auth 信封（TS localStorage 身份 + crypto.subtle
    签名现状，demo 线零改动）。 */
 import { isTauri, getServerBase, wsAuthFrame, punchPeerCandidates, diagTrace } from "./invoke";
+import * as autoResume from "../autoResume";
 import { ensureDevice, forgetDevice } from "./rest";
 import {
   useSessionStore,
@@ -385,6 +386,10 @@ function dispatchToStore(ev: WSEvent): void {
       st.set({
         resumeHint: `续传点已确认：file ${payloadStr(p, "file_id")} @ ${payloadNum(p, "contiguous_offset")} 字节`,
       });
+      // FR-6.15 发端自动腿（RB-02 C5）：auto_resume off 时腿内首闸即退，上方手动
+      // 提示不受影响；payload 确含 session_id（server sessions.go:465-471 结构体 +
+      // :642-648 Hub.Send 转发）。防重入三闸（resuming/抑制窗/idle）在腿内。
+      void autoResume.onResumeState(payloadStr(p, "session_id"));
       break;
     case "transfer.completed":
       // 终态清 UC-04 lastSendPaths 快照（T4：completed/failed 清 null——paused 保留）；

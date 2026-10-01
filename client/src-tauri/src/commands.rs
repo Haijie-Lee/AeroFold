@@ -820,9 +820,15 @@ pub async fn send_start(
 }
 
 /// send_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
+/// RB-02 C3：显式取消=真终态——成功臂清 send-sessions 档（false=无在册不清）；
+/// app 为框架注入参（F2：TS 调用面零改动）。
 #[tauri::command]
-pub fn send_cancel(session_id: String) -> bool {
-    crate::send_engine::cancel_send(&session_id)
+pub fn send_cancel(app: tauri::AppHandle, session_id: String) -> bool {
+    let cancelled = crate::send_engine::cancel_send(&session_id);
+    if cancelled {
+        crate::send_sessions::clear(&app, &session_id);
+    }
+    cancelled
 }
 
 /// send_status 薄壳（C-4）：idle|running|done——C-4 触发闸幂等判据，T3 消费。
@@ -969,15 +975,24 @@ pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
     crate::settings::load(&app)
 }
 
-/// set_settings 壳（C-1 + T4/F5）：签名保持只收 strict_direct（最小面），落盘改
-/// load-modify-save——翻开关不再抹 recv_dir/key_ttl_minutes；写失败 internal 上抛。
+/// set_settings 壳（C-1 + T4/F5；RB-02 F7 改对象形 Option 双字段）：每个 Some 字段
+/// 各走 update_with 单源覆写，**None 不覆写**（调用方只传自己管的字段——翻
+/// auto_resume 不碰 strict_direct，不写「传当前值防覆写」冗余逻辑）；写失败 internal 上抛。
 #[tauri::command]
 pub fn set_settings(
     app: tauri::AppHandle,
-    strict_direct: bool,
+    strict_direct: Option<bool>,
+    auto_resume: Option<bool>,
 ) -> Result<crate::settings::Settings, CmdError> {
-    crate::settings::update(&app, |s| s.strict_direct = strict_direct)
-        .map_err(|e| CmdError::internal(e.to_string()))
+    crate::settings::update(&app, |s| {
+        if let Some(v) = strict_direct {
+            s.strict_direct = v;
+        }
+        if let Some(v) = auto_resume {
+            s.auto_resume = v;
+        }
+    })
+    .map_err(|e| CmdError::internal(e.to_string()))
 }
 
 /// get_recv_dir 壳（T4/C-5）：生效接收目录 = 优先级链解析（recv_answer
@@ -1652,6 +1667,25 @@ pub async fn pending_recv_list(app: tauri::AppHandle) -> Result<Vec<PendingRecvS
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
     let recv_root = crate::recv_answer::default_recv_root(&app);
     pending_recv_list_core(&client, &dir, &server_base(), &recv_root).await
+}
+
+/// send_session_paths 壳（RB-02 C3 读面，pending_recv_list 薄壳同形态）：跨重启取
+/// 持久化 file_paths（缺档/空=None——TS 面 null，同 lastSendPaths null 判例）；
+/// 恒 Ok——容错内卷 settings 域（读失败不得阻断续传入口渲染）。
+#[tauri::command]
+pub fn send_session_paths(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Option<Vec<String>>, CmdError> {
+    Ok(crate::send_sessions::paths(&app, &session_id))
+}
+
+/// send_session_list 壳（RB-02 C3 读面）：持久化条目清单（[session_id,
+/// updated_at_unix][] 二元组数组，时间倒序；SenderHistoryScreen 渲染门控消费）；
+/// 恒 Ok——容错内卷同上。
+#[tauri::command]
+pub fn send_session_list(app: tauri::AppHandle) -> Result<Vec<(String, i64)>, CmdError> {
+    Ok(crate::send_sessions::list(&app))
 }
 
 /// resume-state 入参（aerofold-recv T1 `PartFileState` 同构入站面；serde camelCase

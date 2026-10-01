@@ -4,7 +4,7 @@
 //! =false=中继兜底可用）零身份/数据损失，且禁因读配置失败阻断发送链（SendBridge
 //! 每次触发都读）；identity 静默重建会换 device_id（对端视角换机、白名单失联），
 //! 那边必须显式报错——两侧语义不可互串。
-//! 落盘：`{strict_direct, recv_dir, key_ttl_minutes, autostart}`；tmp+rename 原子写（防半写态）。
+//! 落盘：`{strict_direct, recv_dir, key_ttl_minutes, autostart, auto_resume}`；tmp+rename 原子写（防半写态）。
 //! 写路径（U-R-03 T4/F5）恒走 load-modify-save（[`update_with`] 单源）：先读现文件再
 //! 覆写传入字段——全量覆写会抹掉未传入字段（实害形态：翻 strict_direct 开关把 recv_dir
 //! 写回 None）。
@@ -22,11 +22,13 @@ pub const SETTINGS_FILE: &str = "settings.json";
 const SETTINGS_TMP: &str = "settings.json.tmp";
 
 /// 用户设置（C-1 逐字形态）。serde 键名默认 snake_case = JSON `strict_direct`。
-/// Default 派生即安全默认：bool 默认 false = 非严格（GC-A：默认路径必须走既有
+/// Default 改手写 impl（RB-02 F7）：auto_resume 默认 true 而 bool 派生默认 false
+/// ——derive(Default) 与手写 impl 冲突，故摘 derive 逐字段手写；其余字段值 =
+/// 原 derive 语义原值（strict_direct=false=非严格，GC-A：默认路径必须走既有
 /// relay 链，安全侧兜底可用）。
 /// 去 Copy derive（U-R-03 T4/F10：String 字段面——Copy 语义会让 `s2 = s1` 后仍用
 /// `s1` 的旧代码静默通过，双 Option 落地后全量克隆必须显式可见）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// 严格直连（FR-8.8/FR-10.9）：true=发送端禁中继兜底，直连失败明确报错；
     /// 文件缺该字段时按 Default 补 false（部分损坏也算「读不出」）。
@@ -47,6 +49,32 @@ pub struct Settings {
     /// toggle_autostart 命令（OS 注册项成功后才落镜像；注册失败整令上抛不落档）。
     #[serde(default)]
     pub autostart: Option<bool>,
+    /// 自动续传（RB-02 C/FR-6.15）：true=断链重连后收发双侧自动扫未完成会话续传；
+    /// **默认 true=SRS :293 逐字「默认开启」**（GC-A 安全默认判例此处让位 spec
+    /// 明文凭据，plan §5 裁定登记）；关闭路径=SettingsScreen 一键。旧档缺字段
+    /// 经 serde default fn 补 true（零迁移）。
+    #[serde(default = "default_auto_resume")]
+    pub auto_resume: bool,
+}
+
+/// auto_resume 的 serde 缺字段默认（FR-6.15「默认开启」逐字单源；Default impl
+/// 同消费此值——两处禁各写一份字面量）。
+fn default_auto_resume() -> bool {
+    true
+}
+
+impl Default for Settings {
+    /// 手写 Default（RB-02 F7）：唯一非 derive 语义差异 = auto_resume: true
+    /// （FR-6.15），其余字段 = 原 derive 值。
+    fn default() -> Self {
+        Self {
+            strict_direct: false,
+            recv_dir: None,
+            key_ttl_minutes: None,
+            autostart: None,
+            auto_resume: default_auto_resume(),
+        }
+    }
 }
 
 /// serde_json 错误折进 io 域（写路径唯一错误面；全 bool 字段实际不可达，防御面）。
@@ -139,6 +167,7 @@ mod tests {
                 recv_dir: Some("C:\\recv".to_string()),
                 key_ttl_minutes: Some(15),
                 autostart: None,
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -162,6 +191,7 @@ mod tests {
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: None,
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -200,6 +230,7 @@ mod tests {
                 recv_dir: Some("D:\\aerofold-in".to_string()),
                 key_ttl_minutes: Some(30),
                 autostart: None,
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -230,6 +261,7 @@ mod tests {
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: Some(true),
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -246,6 +278,7 @@ mod tests {
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: Some(false),
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -266,6 +299,7 @@ mod tests {
                 recv_dir: Some("E:\\aerofold-in".to_string()),
                 key_ttl_minutes: Some(45),
                 autostart: None,
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -299,6 +333,7 @@ mod tests {
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: None,
+                auto_resume: true,
             },
         )
         .unwrap();
@@ -338,6 +373,37 @@ mod tests {
         assert!(
             !dir.join(SETTINGS_FILE).exists(),
             "读禁产生文件（惰性落盘）"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑤ auto_resume 默认 true（RB-02 C/FR-6.15：SRS :293 逐字「默认开启」——
+    /// GC-A 安全默认判例让位 spec 明文凭据，plan §5 裁定登记）。
+    #[test]
+    fn auto_resume_defaults_true() {
+        assert!(
+            Settings::default().auto_resume,
+            "Default 必须 true=自动续传开启"
+        );
+        let dir = temp_dir("auto-resume-default");
+        assert!(
+            load_from(&dir).auto_resume,
+            "缺失文件回退 Default 同面（读禁产生文件）"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑤b 旧档缺字段零迁移（RB-02 C）：存量 settings.json 无 auto_resume 键 →
+    /// serde(default = "default_auto_resume") 补 true（升级零迁移，①b 同判例）。
+    #[test]
+    fn legacy_json_missing_auto_resume_defaults_true() {
+        let dir = temp_dir("auto-resume-legacy");
+        fs::write(dir.join(SETTINGS_FILE), r#"{"strict_direct":true}"#).unwrap();
+        let s = load_from(&dir);
+        assert!(s.strict_direct);
+        assert!(
+            s.auto_resume,
+            "缺 auto_resume 字段必须补 true（零迁移）"
         );
         fs::remove_dir_all(&dir).ok();
     }

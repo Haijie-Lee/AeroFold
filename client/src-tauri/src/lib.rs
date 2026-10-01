@@ -12,6 +12,8 @@ pub mod rest;
 pub mod recv_answer;
 // U-C-03 T1（plan §5-T1）：发送引擎壳层组装模块；命令注册在 T2（plan §5-T2）
 pub mod send_engine;
+// RB-02 C3：发送会话 file_paths 持久化（跨重启续传数据源）；读面命令注册见 generate_handler
+pub mod send_sessions;
 // U-C-04 T1（C-1）：设置持久化（严格直连开关单一源）；命令注册见 generate_handler
 pub mod settings;
 // U-C-04 T2（C-4）：严格直连策略层（候选缓冲双结构 + T3 decide_connect 策略流）
@@ -252,7 +254,10 @@ pub fn run() {
             commands::resume_state,
             // 批 0 T4：待命页暂停接收卡接真（GET/PATCH /me——漏注册=command not found）
             commands::get_me,
-            commands::me_set_receiving_paused
+            commands::me_set_receiving_paused,
+            // RB-02 C3：发送会话 file_paths 持久化读面（跨重启续传——漏注册=command not found）
+            commands::send_session_paths,
+            commands::send_session_list
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

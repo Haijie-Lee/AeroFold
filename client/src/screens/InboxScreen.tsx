@@ -2,20 +2,17 @@ import Button from "../components/ui/Button";
 import SessionCard from "../components/session/SessionCard";
 import { useCallback, useEffect, useState } from "react";
 import {
-  answerStart,
-  fetchRelayOffer,
   getHistory,
   getServerBase,
-  getSettings,
   isTauri,
   openRecvDir,
   pendingRecvList,
-  resumeState,
   toCmdError,
   type HistoryItem,
   type PendingRecvFile,
   type PendingRecvSession,
 } from "../lib/api/invoke";
+import { resumeOneRecv } from "../lib/autoResume";
 import { useSessionStore } from "../state/store";
 import { formatBytes, formatTime, maskSids, shortId } from "../lib/format";
 
@@ -161,11 +158,11 @@ export function InboxScreen() {
     });
   }
 
-  /* 「继续」（UC-04 T3/U1+C4）接收端主动续跑编排（plan §3 时序，唯一权威序）：
-     ① resume_state 逐文件上报（服务端 paused→transferring + WS resume.state→发送端）
-     → ② 不等发送端，立即 fetchRelayOffer（GET 门 transferring 放行）+ answerStart
-     挂起等待（AwaitingConsentDialog:160-169 同形；再入卫 recv_answer.rs:360 兜底）。
-     成功后行内提示「已挂起等待发送端」；任何一步失败行内错误原文。 */
+  /* 「继续」（UC-04 T3/U1+C4）接收端主动续跑编排（RB-02 F6 起核心抽取为
+     autoResume.resumeOneRecv——resumeState→fetchRelayOffer→answerStart 链单源，
+     自动腿与手动档共用）：组件态保留 resumingId/setRowTip 判重与提示（F6：store
+     判重不进核心）；成功后行内提示「已挂起等待发送端」；失败行内错误原文
+     （resumeOneRecv reject 带原 CmdError，此处 catch 落面——原文过 maskSids 截断，G3）。 */
   const onResume = (row: ResumeRow) => {
     if (resumingId !== null || !row.resumable) return;
     // 判重（plan §3 防御 2）：本端已在传输同一会话 → 拒绝并提示（Rust 再入卫为最后防线）
@@ -178,32 +175,7 @@ export function InboxScreen() {
     setRowTip(null);
     void (async () => {
       try {
-        const base = await getServerBase();
-        await resumeState(
-          row.session_id,
-          row.files.map((f) => ({
-            file_id: f.fileId,
-            name: f.name,
-            size: f.size,
-            contiguous_offset: f.contiguousOffset,
-            bitmap_ranges: f.bitmapRanges,
-            verified_ok: f.verifiedOk,
-          })),
-        );
-        const offer = await fetchRelayOffer(base, row.session_id);
-        const strict = (await getSettings()).strict_direct;
-        // sessionId 先落：SessionCard 挂载判据（AwaitingConsentDialog 同款时序）
-        useSessionStore.getState().set({ sessionId: row.session_id });
-        await answerStart({
-          session_id: row.session_id,
-          ticket: offer.ticket,
-          relay_urls: offer.relay_urls,
-          sid: offer.sid,
-          // offer 载荷缺 rate_hint 时宽容解析落 0：0 视为未设 → null（引擎默认）
-          rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
-          strict,
-          stun_servers: offer.stun_servers,
-        });
+        await resumeOneRecv({ sessionId: row.session_id, files: row.files });
         setRowTip({ id: row.session_id, text: "已挂起等待发送端" });
       } catch (err) {
         const e = toCmdError(err);

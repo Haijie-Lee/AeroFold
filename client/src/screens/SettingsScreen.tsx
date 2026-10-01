@@ -16,6 +16,7 @@ import {
 export function SettingsScreen() {
   const [strictDirect, setStrictDirect] = useState(false);
   const [autostart, setAutostart] = useState(false);
+  const [autoResume, setAutoResume] = useState(true);
   const [serverHost, setServerHost] = useState<string | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
 
@@ -24,6 +25,7 @@ export function SettingsScreen() {
     void getSettings().then((s) => {
       setStrictDirect(s.strict_direct);
       setAutostart(s.autostart ?? false);
+      setAutoResume(s.auto_resume);
     });
     void getServerBase()
       .then((b) => {
@@ -41,11 +43,18 @@ export function SettingsScreen() {
     };
   }, []);
 
-  const toggleSwitch = (key: "strictDirect" | "autostart") => {
+  // F4（RB-02）：键联合扩三键——row→key 改显式传参（禁 label 字符串比对：
+  // 新行漏配映射会落 else 臂误触 toggleAutostart=OS 自启注册，编译门抓不住）
+  const toggleSwitch = (key: "strictDirect" | "autostart" | "autoResume") => {
     if (key === "strictDirect") {
       const next = !strictDirect;
       setStrictDirect(next);
-      if (isTauri()) void setSettings(next).catch(() => {});
+      // 对象形（RB-02 F7）：只传本键，Rust 侧 None 不覆写其余字段
+      if (isTauri()) void setSettings({ strict_direct: next }).catch(() => {});
+    } else if (key === "autoResume") {
+      const next = !autoResume;
+      setAutoResume(next);
+      if (isTauri()) void setSettings({ auto_resume: next }).catch(() => {});
     } else {
       const next = !autostart;
       setAutostart(next);
@@ -53,7 +62,9 @@ export function SettingsScreen() {
     }
   };
 
-  const row = (label: string, on: boolean, desc: string) => (
+  type SwitchKey = "strictDirect" | "autostart" | "autoResume";
+
+  const row = (label: string, on: boolean, desc: string, key: SwitchKey) => (
     <tr>
       <td>{label}</td>
       <td style={{ fontSize: "var(--fs-13)" }}>{desc}</td>
@@ -66,10 +77,10 @@ export function SettingsScreen() {
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              toggleSwitch(label === "严格直连模式" ? "strictDirect" : "autostart");
+              toggleSwitch(key);
             }
           }}
-          onClick={() => toggleSwitch(label === "严格直连模式" ? "strictDirect" : "autostart")}
+          onClick={() => toggleSwitch(key)}
         >
           <i></i>
         </span>
@@ -124,8 +135,15 @@ export function SettingsScreen() {
                     "严格直连模式",
                     strictDirect,
                     "禁止中继兜底，直连失败明确报错",
+                    "strictDirect",
                   )}
-                  {row("开机自启", autostart, "系统登录后自动启动 AeroFold 常驻接收")}
+                  {row(
+                    "自动续传",
+                    autoResume,
+                    "断链重连后自动继续未完成的传输（收发双侧）",
+                    "autoResume",
+                  )}
+                  {row("开机自启", autostart, "系统登录后自动启动 AeroFold 常驻接收", "autostart")}
                 </tbody>
               </table>
             </div>

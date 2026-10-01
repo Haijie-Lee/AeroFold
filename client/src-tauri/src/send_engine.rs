@@ -484,6 +484,9 @@ pub async fn start_send(
     let sink = BridgeSink::new(app.clone(), &manifest);
     // C-5 共享句柄：sink 将被 run_send 按值收走并终局 drop，Err 终态臂只能经此读累计表
     let progress = sink.progress.clone();
+    // RB-02 C3 挂点 1/2（upsert）：在册 insert 之后、spawn 之前——F3：spawn 之后
+    // app/session_id 已 move 进闭包，尾部 Ok 点挂不得；内部容错，调用点不判错
+    crate::send_sessions::upsert(&app, &session_id, &file_paths);
     tokio::spawn(async move {
         tokio::select! {
             // 取消臂：胜出即 drop run_send future = abandoned（镜像/state 保留——与 C-9
@@ -497,6 +500,10 @@ pub async fn start_send(
                 // Err → 壳层累计表当前值。先 emit 终态再上报：退避最长 21s，禁拖延 UI 终态
                 let (payload, bytes) = match r {
                     Ok(rep) => {
+                        // RB-02 C3 挂点 2/2（clear-on-ok）：真终态 completed 清档；
+                        // **Err 臂不调 clear**——send-report err 保留续传候选，重启后
+                        // 仍可续传（brief 锁定裁定，本设计核心）
+                        crate::send_sessions::clear(&app, &session_id);
                         let bytes = rep.bytes_confirmed;
                         (report_payload(Ok(rep)), bytes)
                     }

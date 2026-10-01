@@ -1,9 +1,15 @@
 import Button from "../components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import {
+  fetchRelayOffer,
   getHistory,
   getServerBase,
+  getSettings,
   isTauri,
+  sendSessionList,
+  sendSessionPaths,
+  sendStart,
+  sendStatus,
   toCmdError,
   type HistoryItem,
 } from "../lib/api/invoke";
@@ -41,6 +47,11 @@ export function SenderHistoryScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [moreError, setMoreError] = useState<{ code: string; message: string } | null>(null);
+  // 「继续发送」（RB-02 C3 跨重启入口）：持久化档条目集 = 唯一渲染门（**无档不渲染**
+  // ——brief 逐字，sendSessionList 预取驱动）；行内 loading 与错误位（本屏无 toast，行内短行形态）
+  const [resumeableIds, setResumeableIds] = useState<Set<string>>(new Set());
+  const [resumingId, setResumingId] = useState<string | null>(null);
+  const [rowErr, setRowErr] = useState<{ id: string; code: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -48,8 +59,13 @@ export function SenderHistoryScreen() {
     setMoreError(null);
     try {
       const base = await getServerBase();
-      const page = await getHistory(base, null, PAGE_LIMIT);
+      // 持久化清单与 history 并行拉取；清单失败降级空集（按钮整体退化隐藏，禁拖死整屏）
+      const [page, sessions] = await Promise.all([
+        getHistory(base, null, PAGE_LIMIT),
+        sendSessionList().catch(() => [] as [string, number][]),
+      ]);
       setItems(page.items);
+      setResumeableIds(new Set(sessions.map(([id]) => id)));
       setCursor(page.next_cursor);
       setHasMore(page.next_cursor != null);
     } catch (e) {
@@ -96,6 +112,41 @@ export function SenderHistoryScreen() {
       )}
     </div>
   );
+
+  /* 「继续发送」（RB-02 C3）：编排复用 SessionCard.onResumeSend 同构链
+     （fetchRelayOffer → sendStart 八键，A17 禁写 store.relayOffer），file_paths 改自
+     send_session_paths 取——渲染门已证有档，点击重取防过期。idle 闸（引擎在跑禁双跑）
+     前置；失败行内只显 code（F10：CmdError.message 可内嵌绝对路径，G4 不落 UI）。 */
+  const onResumeSend = (s: HistoryItem) => {
+    if (resumingId !== null || !resumeableIds.has(s.session_id)) return;
+    setResumingId(s.session_id);
+    setRowErr(null);
+    void (async () => {
+      try {
+        const paths = await sendSessionPaths(s.session_id);
+        if (paths === null || paths.length === 0) return;
+        if ((await sendStatus(s.session_id)) !== "idle") return;
+        const base = await getServerBase();
+        const offer = await fetchRelayOffer(base, s.session_id);
+        const strict = (await getSettings()).strict_direct;
+        await sendStart({
+          session_id: s.session_id,
+          ticket: offer.ticket,
+          relay_urls: offer.relay_urls,
+          sid: offer.sid,
+          // offer 载荷缺 rate_hint 时宽容解析落 0：0 视为未设 → null（引擎默认）
+          rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
+          file_paths: paths,
+          strict,
+          stun_servers: offer.stun_servers,
+        });
+      } catch (err) {
+        setRowErr({ id: s.session_id, code: toCmdError(err).code });
+      } finally {
+        setResumingId(null);
+      }
+    })();
+  };
 
   return (
     <section>
@@ -145,6 +196,7 @@ export function SenderHistoryScreen() {
                       <th>密钥</th>
                       <th>已传 / 总量</th>
                       <th>发起时间</th>
+                      <th style={{ width: "88px" }}>操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -166,11 +218,40 @@ export function SenderHistoryScreen() {
                           {formatBytes(s.transferred_bytes)} / {formatBytes(s.total_bytes)}
                         </td>
                         <td className="af-num">{formatTime(s.created_at)}</td>
+                        {/* 无档不渲染（brief 逐字）：paused ∧ 发送方 ∧ 持久化档在册三条件齐才挂按钮 */}
+                        <td>
+                          {s.state === "paused" &&
+                          s.role === "sender" &&
+                          resumeableIds.has(s.session_id) ? (
+                            <Button
+                              size="sm"
+                              disabled={resumingId !== null}
+                              onClick={() => onResumeSend(s)}
+                            >
+                              {resumingId === s.session_id ? "发起中…" : "继续发送"}
+                            </Button>
+                          ) : (
+                            <span
+                              style={{ color: "var(--color-text-secondary)", fontSize: "var(--fs-11)" }}
+                            >
+                              —
+                            </span>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              {rowErr && (
+                <div
+                  className="af-annot"
+                  style={{ marginTop: "8px", color: "var(--color-state-danger)" }}
+                  role="status"
+                >
+                  {shortId(rowErr.id)}：继续发送失败（{rowErr.code}）
+                </div>
+              )}
               {moreButton}
             </>
           )}

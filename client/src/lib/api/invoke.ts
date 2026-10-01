@@ -220,6 +220,20 @@ export function sendStatus(sessionId: string): Promise<"idle" | "running" | "don
   return invoke<"idle" | "running" | "done">("send_status", { sessionId });
 }
 
+/* ---- RB-02 C3：发送会话 file_paths 持久化读面（跨重启续传数据源）---- */
+
+/** 跨重启取某会话持久化 file_paths（缺档/空 = null——同 lastSendPaths null 判例）；
+    恒成功（容错内卷 settings 域，Rust 侧禁阻断）。 */
+export function sendSessionPaths(sessionId: string): Promise<string[] | null> {
+  return invoke<string[] | null>("send_session_paths", { sessionId });
+}
+
+/** 持久化条目清单（[session_id, updated_at_unix][] 二元组数组，时间倒序）；
+    SenderHistoryScreen「继续发送」渲染门控消费。恒成功。 */
+export function sendSessionList(): Promise<[string, number][]> {
+  return invoke<[string, number][]>("send_session_list");
+}
+
 /** send-event 载荷（C-3 SafePayload 镜像 + C-5 上报失败收口；G4：永不含完整
     session_id/ticket/绝对路径/token）。 */
 export type SendEventPayload =
@@ -267,14 +281,17 @@ export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<Unl
 /** Settings（C-1 逐字：Rust serde snake_case 镜像，禁本地改名）。U-R-03 T4 增两
     Option 字段（Rust Option → TS null；#[serde(default)] 存档缺字段亦读出 null）。
     U-P-03 T1 增 autostart（同 Option 镜像；真源=OS 自启注册项，本字段=设置屏回读
-    镜像）。写面裁定（F5）：set_settings 只管 strict_direct，Rust 侧 load-modify-save
-    保档；recv_dir/key_ttl_minutes 走独立命令（getRecvDir/setRecvDir/setKeyTtl）；
-    autostart 走 toggleAutostart（OS 注册项+镜像同一命令内同步）。 */
+    镜像）。RB-02 C 增 auto_resume（FR-6.15 默认 true，serde default fn 单源）。
+    写面裁定（F5+RB-02 F7）：set_settings 改对象形 patch——只传要改的字段，Rust 侧
+    load-modify-save 且 None 不覆写；recv_dir/key_ttl_minutes 走独立命令
+    （getRecvDir/setRecvDir/setKeyTtl）；autostart 走 toggleAutostart（OS 注册项+镜像
+    同一命令内同步）。 */
 export interface Settings {
   strict_direct: boolean;
   recv_dir: string | null;
   key_ttl_minutes: number | null;
   autostart: boolean | null;
+  auto_resume: boolean;
 }
 
 /** 读设置（恒成功：壳内缺失/损坏静默回退 Default，容错语义见 Rust settings.rs）。 */
@@ -282,10 +299,16 @@ export function getSettings(): Promise<Settings> {
   return invoke<Settings>("get_settings");
 }
 
-/** 写严格直连开关（Rust 侧 load-modify-save——只覆写 strict_direct，其余字段保档）；
-    写失败 reject（禁假成功）。 */
-export function setSettings(strictDirect: boolean): Promise<Settings> {
-  return invoke<Settings>("set_settings", { strictDirect });
+/** 写设置 patch（RB-02 F7 对象形）：只传要覆写的键（Rust 侧 None 不覆写——翻
+    auto_resume 不碰 strict_direct）；写失败 reject（禁假成功）。 */
+export function setSettings(patch: {
+  strict_direct?: boolean;
+  auto_resume?: boolean;
+}): Promise<Settings> {
+  return invoke<Settings>("set_settings", {
+    strictDirect: patch.strict_direct,
+    autoResume: patch.auto_resume,
+  });
 }
 
 /** 生效接收目录（T4/C-5）：优先级链 env AEROFOLD_RECV_DIR > settings.recv_dir >

@@ -20,12 +20,15 @@ import {
   sendStatus,
   onSendEvent,
   onRecvEvent,
+  onPresenceStatus,
+  presenceStatus,
   diagTrace,
   pendingFlashSet,
   sessionComplete,
   type SendEventPayload,
   type RecvEventPayload,
 } from "./lib/api/invoke";
+import * as autoResume from "./lib/autoResume";
 import { connectWS } from "./lib/api/ws";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
@@ -403,6 +406,37 @@ function RecvBridge(): null {
   return null;
 }
 
+/* ---- FR-6.15 自动续传桥（RB-02 C5）：presence://status online → 收端自动腿 ----
+   复用 invoke.ts onPresenceStatus 包装（SettingsScreen:37 判例——禁裸 listen）；
+   mount 时 presenceStatus() 主动补扫一发——封 webview reload 盲区（Rust presence
+   已在线时 presenceStart 幂等短路不再 emit，commands.rs:917-919；Onboarding 首跑
+   路径 presence.rs:149 online emit 免费覆盖，两通道并集=全启动形态）。
+   浏览器/demo 零进（isTauri 闸，RecvBridge 同形态）。 */
+function PresenceResumeBridge(): null {
+  useEffect(() => {
+    if (!isTauri()) return;
+    // mount 补扫：reload 场景事件不再来，读内存态一发（恒成功，失败静默）
+    void presenceStatus()
+      .then((p) => {
+        if (p.online) void autoResume.onPresenceOnline();
+      })
+      .catch(() => {});
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void onPresenceStatus((p) => {
+      if (p.online) void autoResume.onPresenceOnline();
+    }).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+  return null;
+}
+
 /* ---- U-R-03 T1（C-2/F2）：密钥轮换暂停桥 ----
    KeyringPauseBridge：Rust 后台循环读不到 TS store（跨语言态），此桥把「会话忙」
    投影到壳内 AtomicBool——incomingRequest≠null（待确认弹窗在案）或 state=="transferring"
@@ -538,10 +572,11 @@ export default function App() {
 
   return (
     <div>
-      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 密钥轮换暂停桥 + 系统通知桥 +
-          托盘闪烁桥 + WS 常驻桥（顶层常驻，无渲染输出） */}
+      {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 自动续传桥 + 密钥轮换暂停桥 +
+          系统通知桥 + 托盘闪烁桥 + WS 常驻桥（顶层常驻，无渲染输出） */}
       <SendBridge />
       <RecvBridge />
+      <PresenceResumeBridge />
       <KeyringPauseBridge />
       <PendingFlashBridge />
       <NotificationBridge />
