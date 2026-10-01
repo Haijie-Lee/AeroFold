@@ -824,7 +824,7 @@ fn load_vectors(file: &str) -> Vec<serde_json::Value> {
     serde_json::from_str(&raw).expect("vector file is valid JSON array")
 }
 
-/// 场景⑦（C-9 ⑦）向量双吃回归锚：五件 29 向量在本文件独立再钉一道——向量与 send 引擎
+/// 场景⑦（C-9 ⑦）向量双吃回归锚：五件 40 向量在本文件独立再钉一道——向量与 send 引擎
 /// 同源（wire/vectors/transfer-*.json 双吃真源），tests/vectors.rs 若与向量文件或 send 侧
 /// 漂移即本锚红；值级断言归 vectors.rs，本文件只守 inventory 不重复。
 #[test]
@@ -842,7 +842,7 @@ fn scenario7_vector_inventory_anchor_same_as_send_source() {
     assert_eq!(
         counts,
         vec![
-            ("transfer-hello.json", 6),
+            ("transfer-hello.json", 17),
             ("transfer-bitmap.json", 6),
             ("transfer-chunk.json", 6),
             ("transfer-ack.json", 5),
@@ -852,8 +852,8 @@ fn scenario7_vector_inventory_anchor_same_as_send_source() {
     );
     assert_eq!(
         counts.iter().map(|(_, n)| n).sum::<usize>(),
-        29,
-        "C-14 = 29（与 send 同源向量账目）"
+        40,
+        "C-14 = 40（与 send 同源向量账目）"
     );
 }
 

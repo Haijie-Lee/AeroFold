@@ -35,7 +35,7 @@
 - `session_id`：服务端会话 id 的不透明转发（引擎不解释其格式；仅用于镜像缓存目录名与对账日志面，脱敏口径 = 前 8 字符）。
 - `chunk_size`：整数，闭区间 [1_048_576, 33_554_432]（1–32 MiB，FR-6.1）；默认 8_388_608。
 - `files`：长度 1–9（SRS §4.2 清单上限）；`file_id` = 数组下标（0 起，u8 域）。
-- `name`：纯文件名，禁含 `/`、`\`、`NUL`；长度 ≤ 255 UTF-8 字节（接收方写入侧校验，格式违例 = BadManifest 协议错）。
+- `name`：纯文件名，非空、长度 ≤ 255 UTF-8 字节；禁含 `/`、`\`、`NUL`；禁 Windows 禁用字符 `: < > " | ? *` 与 C0 控制符（0x01-0x1F）；禁尾随 `.` 或空格（Win32 规范化吞除致同名碰撞）；禁 Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，取首个 `.` 前主干去尾随点空格后大小写不敏感比对，含带扩展名形态）（接收方写入侧校验，格式违例 = BadManifest 协议错）。接收端引擎追加拒则（SEC-01，非 codec 面）：name 命中会话目录内部件——`recv.db` 及其 `-` 后缀家族（-wal/-shm/-journal）、`f{数字}.part`，ASCII 大小写不敏感——= Protocol 会话错（防转正覆盖位图库与在写分片）。
 - `size`：文件字节数，**≥ 1**（size=0 = BadManifest——零字节文件为退化形态本协议不承运）；u64 域，JSON 数 ≤ 2^53-1 接收方须拒超出（JSON 数精度界）。
 - `blake3`：整文件 BLAKE3 哈希，64 字符小写 hex（FR-6.7 默认算法）。
 
@@ -122,11 +122,11 @@ payload 二进制布局：`[file_id:u8][chunk_index:u32 BE][crc32c:u32 BE][分�
 
 引擎不建路（ticket/打洞/candidates = 既有 transport crate 与壳层职责）；不做 REST/WS 信令（U-C-01/U-C-03 面）；不实现接收端（aerofold-recv 程序）；不做 QUIC 多流并行（挂起项 R-7）；不做服务端变更（协议对服务端透明——relay 视之为不透明字节流，计量口径不变）。异步帧读写助手（frame_io）本版驻 aerofold-send；recv 程序收编时提取共用（挂起项登记，禁现在过度设计）。**cache_root 生命周期治理（容量上限/LRU/过期清扫）非本协议面**——abandoned 与例外路径的镜像残留由壳层治理（挂起项 = U-C-03，TODO 已登记）。
 
-### C-14 向量名单（wire/vectors/transfer-*.json，5 件 29 向量）
+### C-14 向量名单（wire/vectors/transfer-*.json，5 件 40 向量）
 
 | 文件 | 向量数 | 覆盖 |
 |---|---|---|
-| transfer-hello.json | 6 | accept×3（1 文件最小/9 文件上限/32MiB chunk_size）+ reject×3（v=2 / 10 文件 / name 含 `/`） |
+| transfer-hello.json | 17 | accept×6（1 文件最小/9 文件上限/32MiB chunk_size/CJK 名/前导点/COM10 边界）+ reject×11（v=2 / 10 文件 / name 含 `/` / 空名 / 盘符冒号 / 禁用字符 * / 控制符 / 保留名裸 / 保留名带扩展 / 尾随点 / 尾随空格） |
 | transfer-bitmap.json | 6 | accept×3（空 chunks/稀疏+contiguous/单条目零值 crc）+ reject×3（v=2 / chunk_index 重复 / 越界） |
 | transfer-chunk.json | 6 | accept×3（1 字节 payload/8MiB 声明长头字段 round-trip/末分片短包）+ reject×3（头截断 8B/len=0/len 超上界+1） |
 | transfer-ack.json | 5 | accept×3（空批量/16 条批量/单条）+ reject×2（v=2 / 条目越界） |

@@ -1,9 +1,9 @@
 //! GC-B 向量双吃（plan §2 GC-B/GC-B2）：aerofold-recv 测试直吃 `wire/vectors/transfer-*.json`
-//! 五件 29 向量（CARGO_MANIFEST_DIR 锚定，镜像 aerofold-wire transfer.rs 测试形态——
+//! 五件 40 向量（CARGO_MANIFEST_DIR 锚定，镜像 aerofold-wire transfer.rs 测试形态——
 //! recv 侧断言与 wire/send 同源，向量变更未同步实现即本面测试红）。**GC-B2 零自有编解码**：
 //! 本文件全部断言经 `aerofold_wire::transfer` 公共面执行，本 crate 禁自写 transfer 编解码。
 //!
-//! 向量清单（C-14 冻结）：hello 6 / bitmap 6 / chunk 6 / ack 5 / verify-done 6 = 29；
+//! 向量清单（C-14 冻结）：hello 17 / bitmap 6 / chunk 6 / ack 5 / verify-done 6 = 40；
 //! payload_json 类按 `frame_type` 字段路由（1→decode_hello / 2→decode_bitmap /
 //! 4→decode_ack / 5→decode_done / 6→decode_verify），hex 类走帧信封 + decode_chunk。
 
@@ -75,11 +75,11 @@ impl TestFrame {
     }
 }
 
-/// transfer-hello.json 六向量（C-14：accept×3 + reject×3；reject 变体逐字钉死防假绿）。
+/// transfer-hello.json 十七向量（C-14：accept×6 + reject×11；reject 变体逐字钉死防假绿）。
 #[test]
 fn hello_vectors() {
     let vectors = load_vectors("transfer-hello.json");
-    assert_eq!(vectors.len(), 6, "向量数漂移：C-14 = 6");
+    assert_eq!(vectors.len(), 17, "向量数漂移：C-14 = 17");
     for v in &vectors {
         let name = v["name"].as_str().unwrap();
         let payload = v["payload_json"].as_str().unwrap().as_bytes();
@@ -101,7 +101,16 @@ fn hello_vectors() {
                             "{name}: {err:?}"
                         )
                     }
-                    "hello-ten-files" | "hello-name-with-slash" => assert!(
+                    "hello-ten-files"
+                    | "hello-name-with-slash"
+                    | "hello-name-drive-colon"
+                    | "hello-name-forbidden-star"
+                    | "hello-name-control-char"
+                    | "hello-name-reserved-con"
+                    | "hello-name-reserved-con-ext"
+                    | "hello-name-trailing-dot"
+                    | "hello-name-trailing-space"
+                    | "hello-name-empty" => assert!(
                         matches!(err, TransferError::BadManifest(_)),
                         "{name}: {err:?}"
                     ),
@@ -336,9 +345,9 @@ fn verify_done_vectors() {
     }
 }
 
-/// 向量账目总锚（GC-B 计数证据）：五件恰 29 向量——上游向量增删未同步本面即红。
+/// 向量账目总锚（GC-B 计数证据）：五件恰 40 向量——上游向量增删未同步本面即红。
 #[test]
-fn vector_inventory_counts_29() {
+fn vector_inventory_counts_40() {
     let counts: Vec<(&str, usize)> = [
         "transfer-hello.json",
         "transfer-bitmap.json",
@@ -352,7 +361,7 @@ fn vector_inventory_counts_29() {
     assert_eq!(
         counts,
         vec![
-            ("transfer-hello.json", 6),
+            ("transfer-hello.json", 17),
             ("transfer-bitmap.json", 6),
             ("transfer-chunk.json", 6),
             ("transfer-ack.json", 5),
@@ -361,7 +370,7 @@ fn vector_inventory_counts_29() {
     );
     assert_eq!(
         counts.iter().map(|(_, n)| n).sum::<usize>(),
-        29,
-        "C-14 = 29"
+        40,
+        "C-14 = 40"
     );
 }

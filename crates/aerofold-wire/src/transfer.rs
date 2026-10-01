@@ -1,7 +1,7 @@
 //! AeroFold 客户端↔客户端文件传输协议编解码（U-C-02 T3）。
 //!
 //! 契约唯一真源 = docs/architecture/wire-contract-transfer.md（C-0..C-14）；本模块符号名/常量值/
-//! 校验集与 C-1..C-7 逐字对应。向量 = wire/vectors/transfer-*.json（五件 29 向量，双实现同吃）。
+//! 校验集与 C-1..C-7 逐字对应。向量 = wire/vectors/transfer-*.json（五件 40 向量，双实现同吃）。
 //! 分层纪律：本模块只做编解码与帧层校验——CRC 复算、位图权威判定、会话时序全在引擎层
 //! （C-4：crc32c 随帧透传不验，校验责任 = 接收端写入前）。
 
@@ -220,8 +220,15 @@ fn req_u32(obj: &JsonObject, key: &'static str) -> Result<u32, TransferError> {
     u32::try_from(raw).map_err(|_| TransferError::IndexOutOfRange)
 }
 
-/// 文件名规则（C-3）：纯文件名，禁 `/` `\` NUL，≤ 255 UTF-8 字节（按字节非字符计）。
+/// 文件名规则（C-3）：纯文件名——非空；≤ 255 UTF-8 字节（按字节非字符计）；禁 `/` `\` NUL；
+/// 禁 Windows 禁用字符 `: < > " | ? *` 与 C0 控制符（0x01-0x1F，协议跨平台落盘保证）；
+/// 禁尾随 `.`/空格（Win32 规范化吞除致同名碰撞）；禁 Windows 保留设备名（SEC-01）。
 fn validate_name(name: &str) -> Result<(), TransferError> {
+    if name.is_empty() {
+        return Err(TransferError::BadManifest(
+            "hello name must not be empty (C-3)",
+        ));
+    }
     if name.len() > 255 {
         return Err(TransferError::BadManifest(
             "hello name exceeds 255 UTF-8 bytes",
@@ -232,7 +239,59 @@ fn validate_name(name: &str) -> Result<(), TransferError> {
             "hello name contains forbidden char ('/' '\\' NUL)",
         ));
     }
+    if name
+        .bytes()
+        .any(|b| matches!(b, b':' | b'<' | b'>' | b'"' | b'|' | b'?' | b'*') || b < 0x20)
+    {
+        return Err(TransferError::BadManifest(
+            "hello name contains Windows-forbidden or control char (C-3)",
+        ));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err(TransferError::BadManifest(
+            "hello name ends with dot or space (Win32 normalization hazard, C-3)",
+        ));
+    }
+    if name_is_windows_device(name) {
+        return Err(TransferError::BadManifest(
+            "hello name is a Windows reserved device name (C-3)",
+        ));
+    }
     Ok(())
+}
+
+/// Windows 保留设备名判定（SEC-01 共享谓词：send manifest 镜像消费同源，防双副本漂移）。
+/// 取首个 `.` 前主干 → 去尾随 `.`/空格（`"nul .txt"` 归一为 NUL）→ ASCII 大写 → 比对
+/// 保留集 {CON,PRN,AUX,NUL,COM1-9,LPT1-9}（COM10/LPT10 不在集——Microsoft 命名约定
+/// 保留集仅单位数序号）。
+pub fn name_is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let stem = stem.trim_end_matches(|c| c == '.' || c == ' ');
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// 64 字符小写 hex（C-3 blake3 域）。
@@ -561,14 +620,14 @@ mod tests {
         }
     }
 
-    /// transfer-hello.json 六向量（C-14：accept×3 + reject×3）。
+    /// transfer-hello.json 十七向量（C-14：accept×6 + reject×11）。
     #[test]
     fn hello_vectors() {
         let vectors = load_vectors("transfer-hello.json");
         assert_eq!(
             vectors.len(),
-            6,
-            "向量数漂移：C-14 = 6，先改向量再同步两侧实现"
+            17,
+            "向量数漂移：C-14 = 17，先改向量再同步两侧实现"
         );
         for v in &vectors {
             let name = v["name"].as_str().unwrap();
@@ -590,7 +649,16 @@ mod tests {
                             matches!(err, TransferError::BadVersion(2)),
                             "{name}: {err:?}"
                         ),
-                        "hello-ten-files" | "hello-name-with-slash" => {
+                        "hello-ten-files"
+                        | "hello-name-with-slash"
+                        | "hello-name-drive-colon"
+                        | "hello-name-forbidden-star"
+                        | "hello-name-control-char"
+                        | "hello-name-reserved-con"
+                        | "hello-name-reserved-con-ext"
+                        | "hello-name-trailing-dot"
+                        | "hello-name-trailing-space"
+                        | "hello-name-empty" => {
                             assert!(
                                 matches!(err, TransferError::BadManifest(_)),
                                 "{name}: {err:?}"
@@ -602,6 +670,44 @@ mod tests {
                 other => panic!("{name}: unknown expect = {other}"),
             }
         }
+    }
+
+    /// SEC-01 拒则边界族（向量外的细化面）：合法近界名 accept、归一保留名/空名 reject。
+    #[test]
+    fn validate_name_sec01_boundaries() {
+        let ok = |n: &str| {
+            if let Err(e) = validate_name(n) {
+                panic!("{n:?} 应合法，got {e:?}");
+            }
+        };
+        // 合法面（误杀即红）
+        ok("报告 最终版 (2).txt");
+        ok(".env.local");
+        ok("COM10.txt");
+        ok("LPT10.txt");
+        ok("contact.txt");
+        ok("console.txt");
+        ok("a".repeat(255).as_str());
+        // 拒则面
+        let rej = |n: &str| {
+            assert!(
+                matches!(validate_name(n), Err(TransferError::BadManifest(_))),
+                "{n:?} 应拒"
+            )
+        };
+        rej("");
+        rej("C:evil.dll");
+        rej("a<b");
+        rej("a|b");
+        rej("a\u{1f}b");
+        rej("evil.");
+        rej("evil ");
+        rej(".");
+        rej("..");
+        rej("CON");
+        rej("con.txt");
+        rej("nul .txt"); // 主干尾随空格归一后命中 NUL
+        rej("LPT9");
     }
 
     /// transfer-bitmap.json 六向量（C-14：accept×3 + reject×3），accept 附字段抽验。
