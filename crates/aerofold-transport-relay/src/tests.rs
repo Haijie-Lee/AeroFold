@@ -98,8 +98,7 @@ async fn credit_sequence_grants_from_shared_vectors() {
         record: Some(Arc::clone(&record)),
     }])
     .await;
-    let mut params = Params::default();
-    params.credit_wait = Duration::from_secs(2);
+    let params = Params { credit_wait: Duration::from_secs(2), ..Params::default() };
 
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
         .await
@@ -325,8 +324,7 @@ async fn credit_overflow_local_reject_before_send() {
         record: Some(Arc::clone(&record)),
     }])
     .await;
-    let mut params = Params::default();
-    params.credit_wait = Duration::from_millis(400);
+    let params = Params { credit_wait: Duration::from_millis(400), ..Params::default() };
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
         .await
         .expect("connect");
@@ -434,9 +432,11 @@ async fn ws_message_cap_4mib_enforced() {
 /// 且无入站数据 ≥ 阈值 → Timeout 终错主动断；对照腿 credit>0 同窗不得触发。
 #[tokio::test]
 async fn idle_watchdog_kills_starved_connection() {
-    let mut params = Params::default();
-    params.watchdog_idle = Duration::from_millis(1200);
-    params.watchdog_tick = Duration::from_millis(200);
+    let params = Params {
+        watchdog_idle: Duration::from_millis(1200),
+        watchdog_tick: Duration::from_millis(200),
+        ..Params::default()
+    };
 
     // 腿 1：饿死面
     let relay = FakeRelay::start(vec![LegScript {

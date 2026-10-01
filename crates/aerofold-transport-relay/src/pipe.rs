@@ -151,6 +151,14 @@ impl<T> Clone for PipeTx<T> {
 }
 
 #[cfg(test)]
+impl<T> PipeRx<T> {
+    // 测试专用：显式关 rx（正常路径 rx 由 Drop 关闭）
+    pub(crate) fn close_for_test(&self) {
+        self.close();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -180,13 +188,5 @@ mod tests {
         // rx 关闭 → send 得 Err
         rx.close_for_test();
         assert!(tx.send(9).await.is_err());
-    }
-}
-
-#[cfg(test)]
-impl<T> PipeRx<T> {
-    // 测试专用：显式关 rx（正常路径 rx 由 Drop 关闭）
-    pub(crate) fn close_for_test(&self) {
-        self.close();
     }
 }

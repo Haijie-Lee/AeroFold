@@ -349,14 +349,13 @@ impl AsyncWrite for RelayConn {
                 // 约束 bytes>0（服务端 400 `bytes must be positive`，relayusage.go 实文）。
                 if let Some(reporter) = usage_reporter {
                     let sent = shared.sent_total();
-                    if sent > 0 {
-                        if let Err(e) = reporter.report(&session_id, reporter_role, sent) {
+                    if sent > 0
+                        && let Err(e) = reporter.report(&session_id, reporter_role, sent) {
                             eprintln!(
                                 "aerofold relay-usage report failed (sid {:.8} role {reporter_role} sent {sent}): {e}",
                                 session_id
                             );
                         }
-                    }
                 }
                 Ok(())
             })
