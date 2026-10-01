@@ -1,14 +1,15 @@
 //! U-R-04 真链 e2e 件（plan docs/plans/2026-09-27-u-r-04-e2e-matrix-plan.md §4 C-1）。
 //!
-//! 四子命令，全链直调产品核心（register/pair/accept/relay-offer/建连/Noise/
+//! 五子命令，全链直调产品核心（register/pair/accept/relay-offer/建连/Noise/
 //! run_send↔run_recv），零 mock、零 AppHandle（组装面 = live_smoke 判例 + C-1 配方，
 //! 引擎协议帧全在 aerofold-send/recv 内核，本件只做编排 glue——禁复制产品逻辑）：
 //!
 //! - `selfloop --mode relay|strict --size-mib N --out DIR`：同机双设备经真服务器
 //!   自环（boot 双身份 → temp key → pair → accept → 双 relay-offer → 建连 → 全环）。
 //!   strict 档两侧均走生产面 `decide_connect_with_sock`（candidates 互推经 REST）。
-//! - `sender PATH... --key KEY [--mode relay|strict]`：跨机 host 腿
-//!   （key 带外所得；打印全值 session_id 供人工配对）。
+//! - `sender PATH... --key KEY [--mode relay|strict] [--identity-dir DIR]`：跨机 host 腿
+//!   （key 带外所得；--identity-dir=持久身份+镜像缓存随目录，与 resume 二腿同源前置）。
+//! - `sender-resume PATH... --session-id ID --identity-dir DIR`：host 续传二腿（§4）。
 //! - `receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID]`：
 //!   跨机 guest 腿（temp key plaintext 一次性 stderr 出示；session_id 无 REST 发现
 //!   通道——服务端无 sessions 列表端点，从 --session-id 或 stdin 读入）。
@@ -47,7 +48,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aerofold_recv::{run_recv, RecvConfig, RecvError, RecvReport, VecSink as RecvVecSink};
 use aerofold_send::{
     build_manifest, run_send, FileEntry, MirrorCache, SendConfig, SendError, SessionState,
-    VecSink as SendVecSink,
+    EventSink as SendEventSink, SendEvent, VecSink as SendVecSink,
 };
 use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::QuicConn;
@@ -81,12 +82,13 @@ const LOOP_BUF: usize = 1024 * 1024;
 const USAGE: &str = "用法:
   e2e loop --out DIR [--size-mib N]
   e2e selfloop --out DIR [--mode relay|strict] [--size-mib N] [--server URL]
-  e2e sender PATH... --key KEY [--mode relay|strict] [--server URL]
+  e2e sender PATH... --key KEY [--mode relay|strict] [--identity-dir DIR] [--server URL]
+  e2e sender-resume PATH... --session-id ID --identity-dir DIR [--mode relay|strict] [--server URL]
   e2e receiver --out DIR [--key-ttl-min N] [--mode relay|strict] [--session-id ID] [--server URL]";
 
 // ---- 终报（C-1 schema 逐字段；字段序 = JSON 序） ----
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct Report {
     result: &'static str,
     mode: &'static str,
@@ -98,6 +100,10 @@ struct Report {
     duration_millis: u64,
     mbps: f64,
     errors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resumed: Option<bool>,
 }
 
 /// 吞吐口径：bytes×8 bit / 1024² = Mbit，除以秒（窗为 0 时按 1ms 计防除零）。
@@ -116,6 +122,7 @@ fn ok_report(mode: &'static str, files: u32, bytes: u64, retransmit: u64, dur_ms
         duration_millis: dur_ms,
         mbps: mbps_of(bytes, dur_ms),
         errors: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -137,6 +144,7 @@ fn fail_report(
         duration_millis: dur_ms,
         mbps: mbps_of(bytes, dur_ms),
         errors: vec![code],
+        ..Default::default()
     }
 }
 
@@ -324,6 +332,7 @@ struct Cli {
     files: Vec<PathBuf>,
     key: Option<String>,
     session_id: Option<String>,
+    identity_dir: Option<PathBuf>,
 }
 
 fn arg_of(raw: &[String], i: usize, name: &str) -> Result<String, String> {
@@ -346,6 +355,7 @@ fn parse_args(raw: &[String]) -> Result<Cli, String> {
         files: Vec::new(),
         key: None,
         session_id: None,
+        identity_dir: None,
     };
     let mut i = 1;
     while i < raw.len() {
@@ -381,6 +391,10 @@ fn parse_args(raw: &[String]) -> Result<Cli, String> {
             "--session-id" => {
                 i += 1;
                 cli.session_id = Some(arg_of(raw, i, "--session-id")?);
+            }
+            "--identity-dir" => {
+                i += 1;
+                cli.identity_dir = Some(PathBuf::from(arg_of(raw, i, "--identity-dir")?));
             }
             other => cli.files.push(PathBuf::from(other)),
         }
@@ -525,14 +539,19 @@ impl StateSink {
 }
 
 /// 单设备引导（live_smoke boot_device 判例：独立 temp dir 注册链 + presence 在线）。
+/// identity_dir 在则复用持久目录（identity.json 在则注册幂等短路 → device_id/token 稳定）。
 /// Err = (blocked, code)：register 网络层失败形状 / presence 30s 不在线（WS 面被滤）
 /// 均归 blocked-env（KI-018b 采样口径）。
 async fn boot_device(
     tag: &str,
     client: &reqwest::Client,
     server: &str,
+    identity_dir: Option<PathBuf>,
 ) -> Result<Device, StageErr> {
-    let dir = temp_id_dir(tag)?;
+    let dir = match identity_dir {
+        Some(d) => d,
+        None => temp_id_dir(tag)?,
+    };
     let info = register_device_core(client, &dir, server)
         .await
         .map_err(|e| (net_shape(&format!("{} {}", e.code, e.message)), e.code))?;
@@ -783,8 +802,13 @@ fn manifest_of(paths: &[PathBuf]) -> Result<Vec<FileEntry>, StageErr> {
 
 /// 发送面组装后半（C-1 配方：MirrorCache::new → SessionState::load 镜像恢复）。
 /// session_id 由 pair 产出——cache 开门必然晚于清单，故两段拆分是会话生命周期使然。
-fn open_cache(session_id: &str) -> Result<(MirrorCache, Option<SessionState>), StageErr> {
-    let cache = MirrorCache::new(&cache_root(), session_id)
+/// identity_dir 在则镜像缓存随身份目录（resume 两腿 cache/prior 同源）；否则现状 env 面。
+fn open_cache(
+    identity_dir: Option<&Path>,
+    session_id: &str,
+) -> Result<(MirrorCache, Option<SessionState>), StageErr> {
+    let root = identity_dir.map(|d| d.join("mirror-cache")).unwrap_or_else(cache_root);
+    let cache = MirrorCache::new(&root, session_id)
         .map_err(|e| (false, send_err_code(&e).to_string()))?;
     // state.json 在则恢复（一致性校验在引擎 check_prior；壳层不预判——send_engine 同判）
     let prior = SessionState::load(&cache.state_path())
@@ -854,7 +878,7 @@ async fn cmd_loop(cli: Cli) -> Report {
     let manifest = step!(run, manifest_of(std::slice::from_ref(&src)));
     let want_files = manifest.len();
     let want_bytes: u64 = manifest.iter().map(|f| f.size).sum();
-    let (cache, prior) = step!(run, open_cache(&session_id));
+    let (cache, prior) = step!(run, open_cache(None, &session_id));
     eprintln!(
         "[e2e] loop session_id={} size={want_bytes}B",
         trunc8(&session_id)
@@ -916,6 +940,7 @@ async fn cmd_loop(cli: Cli) -> Report {
             duration_millis: dur,
             mbps: mbps_of(run.bytes, dur),
             errors,
+            ..Default::default()
         }
     }
 }
@@ -948,8 +973,8 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     eprintln!("[e2e] server={server} mode={mode}");
 
     // ①② 双设备引导（register/presence 阶段：网络层失败形状 → blocked-env）
-    let host = step!(run, boot_device("host", &client, &server).await);
-    let guest = step!(run, boot_device("guest", &client, &server).await);
+    let host = step!(run, boot_device("host", &client, &server, cli.identity_dir.clone()).await);
+    let guest = step!(run, boot_device("guest", &client, &server, None).await);
 
     // ③④⑤ 测试文件 → 清单 → key/pair/accept（与跨机 receiver/sender 三步同构，
     // pair 阶段失败形状同口径）
@@ -968,7 +993,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
         pair_with_key(&client, &server, &host.token, &key.plaintext, &manifest).await
     );
     step!(run, accept_session(&rest, &guest.token, &session_id).await);
-    let (cache, prior) = step!(run, open_cache(&session_id));
+    let (cache, prior) = step!(run, open_cache(None, &session_id));
     std::fs::create_dir_all(&out).ok();
 
     // ⑥ 建连 + 全环
@@ -1121,7 +1146,10 @@ async fn cmd_selfloop(cli: Cli) -> Report {
         Err(e) => errors.push(recv_err_code(&e).to_string()),
     }
     let _ = std::fs::remove_file(&src);
-    let _ = std::fs::remove_dir_all(&host.dir);
+    // temp 身份自清；--identity-dir 持久目录禁删
+    if cli.identity_dir.is_none() {
+        let _ = std::fs::remove_dir_all(&host.dir);
+    }
     let _ = std::fs::remove_dir_all(&guest.dir);
     if errors.is_empty() {
         ok_report(mode, run.files, run.bytes, retransmit, dur)
@@ -1135,6 +1163,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
             duration_millis: dur,
             mbps: mbps_of(run.bytes, dur),
             errors,
+            ..Default::default()
         }
     }
 }
@@ -1167,7 +1196,7 @@ async fn cmd_sender(cli: Cli) -> Report {
         cli.mode
     );
 
-    let host = step!(run, boot_device("sender", &client, &server).await);
+    let host = step!(run, boot_device("sender", &client, &server, cli.identity_dir.clone()).await);
 
     // 清单先行（pair 文件行 + 总字节同源；C-1 配方 build_manifest 直调）
     let paths: Vec<PathBuf> = cli.files.clone();
@@ -1210,7 +1239,7 @@ async fn cmd_sender(cli: Cli) -> Report {
     if host_offer.relay_urls.is_empty() {
         return run.fail(false, "VALIDATION_FAILED".to_string());
     }
-    let (cache, prior) = step!(run, open_cache(&session_id));
+    let (cache, prior) = step!(run, open_cache(cli.identity_dir.as_deref(), &session_id));
     // 计时窗 = run_send 起 → 终报止（与 loop/selfloop 同口径）：connect_relay 重试窗
     // 与 strict 确立窗不计入，t0 落在 connect_relay/strict_leg 返回 QuicConn 之后
     let t0;
@@ -1284,6 +1313,101 @@ async fn cmd_sender(cli: Cli) -> Report {
     }
 }
 
+/// resume 对账 sink：只捕 ResumedFromState（C-12 事件面）入共享槽供终报透出，余丢弃。
+struct ResumeSink(Arc<Mutex<(u64, bool)>>);
+
+impl SendEventSink for ResumeSink {
+    fn on_event(&mut self, ev: SendEvent) {
+        if let SendEvent::ResumedFromState { skipped_chunks } = ev {
+            *self.0.lock().expect("sink poisoned") = (skipped_chunks, true);
+        }
+    }
+}
+
+/// `sender-resume`：跨机 host 腿续传二腿（RB-03 §4）。持久身份引导（device_id/token 与
+/// 首腿同源）→ 轮询至 transferring（paused 打印等待行）→ 建连/strict 腿与 cmd_sender
+/// 同构 → 镜像 cache 取 prior → 引擎 BITMAP 对账跳片。终报同 cross 形另透 skipped/resumed。
+async fn cmd_sender_resume(cli: Cli) -> Report {
+    let run = Run::new("cross");
+    let strict = match require_mode(&cli, "cross") { Ok(s) => s, Err(rep) => return rep };
+    // 续传二腿不建新会话不留一次性身份：--session-id/--identity-dir 必带，清单沿首腿（≤9）
+    let (session_id, id_dir) = match (cli.session_id.clone(), cli.identity_dir.clone()) {
+        (Some(s), Some(d)) if !s.trim().is_empty() && !d.as_os_str().is_empty() => (s, d),
+        _ => return run.fail(false, "VALIDATION_FAILED".to_string()),
+    };
+    if cli.files.is_empty() || cli.files.len() > 9 {
+        return run.fail(false, "VALIDATION_FAILED".to_string());
+    }
+    let server = resolve_server(&cli);
+    let client = step!(run, http_client().map_err(|_| (false, "HttpClient".to_string())));
+    let host = step!(run, boot_device("resume", &client, &server, Some(id_dir.clone())).await);
+    let manifest = step!(run, manifest_of(&cli.files));
+    let rest = RestClient::new(client.clone(), &server);
+    let sess_path = format!("/api/v1/sessions/{session_id}");
+    let deadline = Instant::now() + GUARD;
+    loop {
+        let state = match rest.get_json::<SessionInfo>(&sess_path, &host.token).await {
+            Ok(i) => i.state,
+            Err(e) => return run.fail(rest_net_blocked(&e), rest_err_code(&e)),
+        };
+        if state == "transferring" { break; }
+        if state == "paused" {
+            eprintln!("[e2e] sid={} paused，等待收端 resume-state…", trunc8(&session_id));
+        }
+        if Instant::now() >= deadline {
+            return run.fail(false, "CROSS_HANDSHAKE_TIMEOUT".to_string());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let offer = step!(run, fetch_offer(&rest, &host.token, &session_id).await);
+    if offer.relay_urls.is_empty() { return run.fail(false, "VALIDATION_FAILED".to_string()); }
+    let (cache, prior) = step!(run, open_cache(Some(&id_dir), &session_id));
+    let slot = Arc::new(Mutex::new((0u64, false)));
+    let sink = ResumeSink(slot.clone());
+    let (url, ticket) = (offer.relay_urls[0].clone(), offer.ticket.clone());
+    let t0;
+    let send_res = if strict {
+        // handle 落出作用域即 detach（JoinHandle drop 不 abort），任务自终
+        let _feed = tokio::spawn(feed_peer_candidates(
+            RestClient::new(client.clone(), &server),
+            host.token.clone(),
+            session_id.clone(),
+            "sender-resume",
+        ));
+        let ctrl = step!(run, connect_relay(url, ticket, 3).await);
+        let opts = StrictOpts {
+            session_id: session_id.clone(),
+            sid: offer.sid.clone(),
+            role: Role::Host,
+            base_url: server.clone(),
+            device_token: host.token.clone(),
+            stun_servers: offer.stun_servers.clone(),
+        };
+        let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
+        t0 = Instant::now();
+        run_send(q, &session_id, manifest, cache, prior, relay_send_config(), sink).await
+    } else {
+        let conn = step!(run, connect_relay(url, ticket, 3).await);
+        t0 = Instant::now();
+        run_send(conn, &session_id, manifest, cache, prior, relay_send_config(), sink).await
+    };
+    let dur = t0.elapsed().as_millis() as u64;
+    let (skipped, resumed) = *slot.lock().expect("sink poisoned");
+    let mut report = match send_res {
+        Ok(rep) => ok_report("cross", rep.files as u32, rep.bytes_confirmed, 0, dur),
+        // 败情也带跳片证据（ResumedFromState 早于中途失败）——S-B 排障取数面
+        Err(e) => {
+            let mut fail_rep = run.fail(false, send_err_code(&e).to_string());
+            fail_rep.skipped = Some(skipped);
+            fail_rep.resumed = Some(resumed);
+            return fail_rep;
+        }
+    };
+    report.skipped = Some(skipped);
+    report.resumed = Some(resumed);
+    report
+}
+
 /// `receiver`：跨机 guest 腿。temp key plaintext 一次性 stderr 出示（G4 明令放行的
 /// 唯一 full-value 出口）→ session_id 无 REST 发现通道（服务端无 sessions 列表端点），
 /// 从 --session-id 或 stdin 读入 → 等 pair（GET 会话可见）→ accept（key 随之 consumed）
@@ -1307,7 +1431,7 @@ async fn cmd_receiver(cli: Cli) -> Report {
     );
     eprintln!("[e2e] server={server} mode={}", cli.mode);
 
-    let guest = step!(run, boot_device("receiver", &client, &server).await);
+    let guest = step!(run, boot_device("receiver", &client, &server, cli.identity_dir.clone()).await);
 
     // temp key + plaintext 一次性 stderr（带外交给 sender；之后任何日志仅 4 字符 prefix）
     let rest = RestClient::new(client.clone(), &server);
@@ -1513,6 +1637,7 @@ async fn main() {
         "loop" => cmd_loop(cli).await,
         "selfloop" => cmd_selfloop(cli).await,
         "sender" => cmd_sender(cli).await,
+        "sender-resume" => cmd_sender_resume(cli).await,
         "receiver" => cmd_receiver(cli).await,
         other => {
             eprintln!("unknown subcommand: {other}\n{USAGE}");
