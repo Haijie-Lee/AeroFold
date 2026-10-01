@@ -213,7 +213,11 @@ async fn main() -> ExitCode {
     let mut pat_h2g = Item::Fail;
     let mut pat_g2h = Item::Fail;
     let mut clean_close = Item::Fail;
-    let mut ramp = if args.mib >= 8 { Item::Pass } else { Item::Skipped };
+    let mut ramp = if args.mib >= 8 {
+        Item::Pass
+    } else {
+        Item::Skipped
+    };
     let mut ramp_h2g: u64 = 0;
     let mut ramp_g2h: u64 = 0;
     let mut stats = None;
@@ -223,10 +227,18 @@ async fn main() -> ExitCode {
         // 两方向各自独立计量接收爬坡，时序语义不受影响）
         let r_h2g = run_pattern(h, g, args.mib).await;
         ramp_h2g = r_h2g.as_ref().copied().unwrap_or(0);
-        pat_h2g = if r_h2g.is_ok() { Item::Pass } else { Item::Fail };
+        pat_h2g = if r_h2g.is_ok() {
+            Item::Pass
+        } else {
+            Item::Fail
+        };
         let r_g2h = run_pattern(g, h, args.mib).await;
         ramp_g2h = r_g2h.as_ref().copied().unwrap_or(0);
-        pat_g2h = if r_g2h.is_ok() { Item::Pass } else { Item::Fail };
+        pat_g2h = if r_g2h.is_ok() {
+            Item::Pass
+        } else {
+            Item::Fail
+        };
 
         if args.mib >= 8 {
             ramp = match (&r_h2g, &r_g2h) {
@@ -260,15 +272,15 @@ async fn main() -> ExitCode {
                 Err(std::io::Error::other("close 后未观测到干净 EOF"))
             }
         };
-        clean_close = if close.await.is_ok() { Item::Pass } else { Item::Fail };
+        clean_close = if close.await.is_ok() {
+            Item::Pass
+        } else {
+            Item::Fail
+        };
     }
 
-    let all_ok = upgrade.ok()
-        && e2e.ok()
-        && pat_h2g.ok()
-        && pat_g2h.ok()
-        && clean_close.ok()
-        && ramp.ok();
+    let all_ok =
+        upgrade.ok() && e2e.ok() && pat_h2g.ok() && pat_g2h.ok() && clean_close.ok() && ramp.ok();
     let all_ok = all_ok && stats.is_some();
 
     if args.json {

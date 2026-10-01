@@ -21,7 +21,11 @@ export function TransferScreen() {
         <div className="af-card">
           <div
             className="af-card-b"
-            style={{ padding: "32px 20px", textAlign: "center", color: "var(--color-text-secondary)" }}
+            style={{
+              padding: "32px 20px",
+              textAlign: "center",
+              color: "var(--color-text-secondary)",
+            }}
           >
             当前无进行中的传输任务——从「发送」页发起投递后，这里显示会话状态机与实时进度。
           </div>

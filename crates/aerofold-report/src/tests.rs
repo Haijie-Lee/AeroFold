@@ -6,7 +6,7 @@
 //! - ① POST relay-usage 请求行/头/体逐字 == C-A，`recorded:true` 解析
 //! - ② chunked 响应 → `ReportError::Protocol`
 //! - ③ `UsageReporter for ReportClient` 同步桥接（block_in_place+block_on）在多线程 RT 跑通
-//!     （block_in_place 仅多线程 RT 合法——current_thread 会 panic，非契约支持面）
+//!   （block_in_place 仅多线程 RT 合法——current_thread 会 panic，非契约支持面）
 //! - ③b 无 tokio RT 上下文 → `ReportError::Io`（C-B 桥接契约）
 //! - ⑤ GET candidates 包络解析（包络经 server handler 实文核正）
 
@@ -34,11 +34,7 @@ fn spawn_mini_server(response: Vec<u8>) -> (String, u16, std::thread::JoinHandle
         let mut buf = Vec::new();
         let mut tmp = [0u8; 2048];
         loop {
-            if let Some(head_end) = buf
-                .windows(4)
-                .position(|w| w == b"\r\n\r\n")
-                .map(|p| p + 4)
-            {
+            if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4) {
                 // 测试面只吃自家客户端的请求：Content-Length 头形态固定（首字母大写 + 单空格）
                 let cl = buf[..head_end]
                     .split(|&b| b == b'\n')
@@ -91,13 +87,10 @@ async fn post_relay_usage_wire_shape_matches_contract_ca_verbatim() {
     let (base, port, handle) = spawn_mini_server(ok_response(resp_body));
     let client = ReportClient::new(&base, "test-token-ca");
 
-    let ack = tokio::time::timeout(
-        TIMEOUT,
-        client.post_relay_usage(SID, "host", 4096),
-    )
-    .await
-    .expect("post resolves in time")
-    .expect("ack parsed");
+    let ack = tokio::time::timeout(TIMEOUT, client.post_relay_usage(SID, "host", 4096))
+        .await
+        .expect("post resolves in time")
+        .expect("ack parsed");
     assert_eq!(
         ack,
         ReportAck {
@@ -125,15 +118,16 @@ async fn post_relay_usage_wire_shape_matches_contract_ca_verbatim() {
 /// ②：`Transfer-Encoding: chunked` 响应 → `ReportError::Protocol`（C-C 显式失败面）。
 #[tokio::test]
 async fn chunked_response_is_protocol_error() {
-    let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"a\":1}\r\n0\r\n\r\n";
+    let response =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"a\":1}\r\n0\r\n\r\n";
     let (base, _port, handle) = spawn_mini_server(response.to_vec());
     let client = ReportClient::new(base, "tok");
 
+    // clippy err_expect：.err().expect() 与 expect_err 等价改写（panic 文案逐字保留）
     let err = tokio::time::timeout(TIMEOUT, client.post_relay_usage(SID, "host", 8))
         .await
         .expect("resolves in time")
-        .err()
-        .expect("chunked must fail");
+        .expect_err("chunked must fail");
     match err {
         // 契约 C-C 逐字错误文案
         ReportError::Protocol(m) => assert!(m.contains("chunked"), "unexpected message: {m}"),
@@ -151,12 +145,10 @@ async fn usage_reporter_sync_bridge_roundtrip_on_multi_thread_rt() {
     let reporter: Arc<dyn UsageReporter> = Arc::new(ReportClient::new(base, "tok"));
 
     // 同步签名直调（async 测试体内）——桥接内部 block_in_place + block_on
-    let ack = tokio::time::timeout(TIMEOUT, async {
-        reporter.report(SID, "guest", 512)
-    })
-    .await
-    .expect("resolves in time")
-    .expect("bridge roundtrip");
+    let ack = tokio::time::timeout(TIMEOUT, async { reporter.report(SID, "guest", 512) })
+        .await
+        .expect("resolves in time")
+        .expect("bridge roundtrip");
     assert_eq!(
         ack,
         ReportAck {
@@ -173,8 +165,7 @@ fn usage_reporter_without_runtime_returns_io() {
     let reporter = ReportClient::new("http://127.0.0.1:1", "tok");
     let err = reporter
         .report(SID, "host", 1)
-        .err()
-        .expect("must fail without runtime");
+        .expect_err("must fail without runtime");
     assert!(matches!(err, ReportError::Io(_)), "unexpected: {err:?}");
 }
 
@@ -212,7 +203,9 @@ async fn get_candidates_parses_server_envelope() {
     // GET 线形抽查：请求行 + Authorization 在、无 Content-Length/体
     let sent = String::from_utf8(handle.join().expect("server thread")).expect("utf8");
     assert!(
-        sent.starts_with(&format!("GET /api/v1/sessions/{SID}/candidates HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n")),
+        sent.starts_with(&format!(
+            "GET /api/v1/sessions/{SID}/candidates HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        )),
         "unexpected request head: {sent}"
     );
     assert!(sent.contains("Authorization: Bearer tok\r\n"));
@@ -254,11 +247,14 @@ async fn exchange_hang_within_budget_returns_io_quickly() {
     })
     .await;
     let elapsed = started.elapsed();
-    let resp = result
-        .unwrap_or_else(|_| panic!("exchange 不受预算约束（elapsed {elapsed:?}）——I-1 回归"));
+    let resp =
+        result.unwrap_or_else(|_| panic!("exchange 不受预算约束（elapsed {elapsed:?}）——I-1 回归"));
     assert!(
         matches!(resp, Err(ReportError::Io(_))),
         "expected Io, got {resp:?}"
     );
-    assert!(elapsed < Duration::from_secs(2), "须快速返回，实际 {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "须快速返回，实际 {elapsed:?}"
+    );
 }

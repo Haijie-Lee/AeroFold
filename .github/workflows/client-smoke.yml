@@ -9,6 +9,7 @@
 #   需 CI 实绿）；段二（client/src-tauri）保留 fmt/clippy/test 三闸（该面历单元全绿
 #   无债）。存量债全景与清债触发=docs/TODO.md 2026-09-28 行（与 2026-09-26 rustfmt
 #   漂移行+punch.rs 债行合并处置；完成前段一禁恢复 fmt/clippy 闸）。
+# 【2026-10-01 DEBT-01】存量债已清，段一恢复三闸。
 name: client-smoke
 
 on:
@@ -48,9 +49,13 @@ jobs:
       # 必须先产 dist 再进任何 cargo 步骤
       - name: build dist（generate_context! 编译期要求）
         run: cd client && npm ci && npm run build
-      # 段一 workspace：单闸=方案 B+（fmt/clippy 收窄依据与恢复条件见文件头注+docs/TODO.md 2026-09-28 行）
-      - name: workspace test
-        run: cargo test --workspace
+      # 段一 workspace：三闸恢复（DEBT-01 清债完成动作——存量 fmt 165/clippy 6 已清；
+      # 收窄史见上方头注与 docs/TODO.md 2026-09-28 行关账记录）
+      - name: workspace fmt/clippy/test
+        run: |
+          cargo fmt --check --all
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
       # Tauri v2 ubuntu 构建标配系统库（失败上下文=glib-sys 0.18.1 build script 无 pkg-config 可寻库）
       - name: Install Linux GUI deps (Tauri build requires)
         run: |

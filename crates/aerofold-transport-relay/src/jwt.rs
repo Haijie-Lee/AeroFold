@@ -8,7 +8,7 @@
 //! 紧凑序化、键序固定），sid=32hex、role∈{host,guest} 恒无转义字符——引号感知的
 //! 定点提取即完备；serde_json 仅入 dev-dependencies（向量双吃），与 aerofold-wire 同宽。
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use aerofold_transport::TransportError;
 
@@ -56,8 +56,8 @@ pub(crate) fn parse_ticket(ticket: &str) -> Result<TicketInfo, TransportError> {
     let payload = URL_SAFE_NO_PAD
         .decode(payload_b64)
         .map_err(|e| bad(format!("payload base64url decode: {e}")))?;
-    let sid = extract_string_claim(&payload, "sid")
-        .ok_or_else(|| bad("sid claim missing".into()))?;
+    let sid =
+        extract_string_claim(&payload, "sid").ok_or_else(|| bad("sid claim missing".into()))?;
     if sid.len() != 32 || !sid.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad("sid is not 32 hex chars".into()));
     }
@@ -92,7 +92,11 @@ fn extract_string_claim(json: &[u8], key: &str) -> Option<String> {
     while i < json.len() {
         match json[i] {
             b'\\' => i += 2, // 值域无转义；防御性跳过
-            b'"' => return std::str::from_utf8(&json[start..i]).ok().map(str::to_string),
+            b'"' => {
+                return std::str::from_utf8(&json[start..i])
+                    .ok()
+                    .map(str::to_string);
+            }
             _ => i += 1,
         }
     }
@@ -100,9 +104,7 @@ fn extract_string_claim(json: &[u8], key: &str) -> Option<String> {
 }
 
 fn find_sub(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]

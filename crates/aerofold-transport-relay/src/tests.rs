@@ -6,23 +6,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::client_async_tls_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use aerofold_send::{
-    build_manifest, run_send, EventSink, MirrorCache, SendConfig, SendError, SendEvent, SendReport,
+    EventSink, MirrorCache, SendConfig, SendError, SendEvent, SendReport, build_manifest, run_send,
 };
 use aerofold_transport::{ConnectOpts, TransportConn, TransportError};
-use aerofold_wire::{decode_credit, CloseCode};
+use aerofold_wire::{CloseCode, decode_credit};
 
-use crate::connect::{connect_relay, Params};
 use crate::conn::RelayConn;
+use crate::connect::{Params, connect_relay};
 use crate::fake_relay::{
-    FakeRelay, HandshakeBehavior, LegScript, MIB, PeerAction, FIRST_GRANT_2MIB,
+    FIRST_GRANT_2MIB, FakeRelay, HandshakeBehavior, LegScript, MIB, PeerAction,
 };
-use crate::reattach::{reattach, Decision};
+use crate::reattach::{Decision, reattach};
 
 const SID: &str = "0123456789abcdef0123456789abcdef";
 /// §3.6 首秒上界（R1-RA18 口径）：初始水位 750,000 + 首秒注入 812,500，界值留 2.4% 余量
@@ -98,15 +98,19 @@ async fn credit_sequence_grants_from_shared_vectors() {
         record: Some(Arc::clone(&record)),
     }])
     .await;
-    let mut params = Params::default();
-    params.credit_wait = Duration::from_secs(2);
+    let params = Params {
+        credit_wait: Duration::from_secs(2),
+        ..Params::default()
+    };
 
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
         .await
         .expect("connect");
     // 100×1000B：全部落在授信窗内（首向量 0 不加窗、2MiB 起窗——本地闸门应全放行）
     for _ in 0..100 {
-        conn.write_all(&[0x5A; 1000]).await.expect("write in window");
+        conn.write_all(&[0x5A; 1000])
+            .await
+            .expect("write in window");
     }
     let err = wait_for_error(&mut conn, Duration::from_millis(500)).await;
     assert!(err.is_none(), "正常授信序列不得触发本地拒绝: {err:?}");
@@ -124,7 +128,10 @@ async fn credit_sequence_grants_from_shared_vectors() {
 #[tokio::test]
 async fn close_codes_map_to_transport_error_closed() {
     // 握手后协议关：4002 PEER_GONE / 4001 SLOW_CONSUMER
-    for (code, expect) in [(4002u16, CloseCode::PeerGone), (4001, CloseCode::SlowConsumer)] {
+    for (code, expect) in [
+        (4002u16, CloseCode::PeerGone),
+        (4001, CloseCode::SlowConsumer),
+    ] {
         let relay = FakeRelay::start(vec![LegScript {
             grants_first: vec![FIRST_GRANT_2MIB],
             handshake: HandshakeBehavior::Normal,
@@ -185,9 +192,7 @@ async fn handshake_failure_hard_fails_no_plaintext_leak() {
     let recorded = record.lock().unwrap().clone();
     assert!(!recorded.is_empty(), "至少应记录到客户端握手密文");
     assert!(
-        !recorded
-            .windows(MARKER.len())
-            .any(|w| w == MARKER),
+        !recorded.windows(MARKER.len()).any(|w| w == MARKER),
         "明文标记泄漏：记录 {} 字节",
         recorded.len()
     );
@@ -325,8 +330,10 @@ async fn credit_overflow_local_reject_before_send() {
         record: Some(Arc::clone(&record)),
     }])
     .await;
-    let mut params = Params::default();
-    params.credit_wait = Duration::from_millis(400);
+    let params = Params {
+        credit_wait: Duration::from_millis(400),
+        ..Params::default()
+    };
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
         .await
         .expect("connect");
@@ -335,8 +342,8 @@ async fn credit_overflow_local_reject_before_send() {
     let write_result = tokio::time::timeout(Duration::from_secs(10), conn.write_all(&big)).await;
     match write_result {
         Err(_elapsed) => {} // 超时=写任务在信用闸门前排队（也是「未发出」的正确形态）
-        Ok(Ok(())) => {}     // 受理后闸门拒：错误经终态浮现（下断言）
-        Ok(Err(_)) => {}     // 直接报错（Credit 经 io 层）
+        Ok(Ok(())) => {}    // 受理后闸门拒：错误经终态浮现（下断言）
+        Ok(Err(_)) => {}    // 直接报错（Credit 经 io 层）
     }
     let err = wait_for_error(&mut conn, Duration::from_secs(3))
         .await
@@ -373,12 +380,17 @@ async fn conn_stats_counts_data_bytes_excluding_credit() {
     // 客户端语义在 ws:// 下由 Host header 承载）
     let ticket = fake_ticket("host");
     let opts = ConnectOpts {
-        url: format!("ws://localhost:{}/m2relay/pair?ticket={ticket}", relay.port()),
+        url: format!(
+            "ws://localhost:{}/m2relay/pair?ticket={ticket}",
+            relay.port()
+        ),
         ticket,
         hint_mbps: None,
         resolve: Some(IpAddr::from([127, 0, 0, 1])),
     };
-    let mut conn = connect_relay(&opts, &Params::default()).await.expect("connect");
+    let mut conn = connect_relay(&opts, &Params::default())
+        .await
+        .expect("connect");
     let base = conn.stats();
 
     conn.write_all(&[0x07u8; 1000]).await.expect("write 1");
@@ -434,9 +446,11 @@ async fn ws_message_cap_4mib_enforced() {
 /// 且无入站数据 ≥ 阈值 → Timeout 终错主动断；对照腿 credit>0 同窗不得触发。
 #[tokio::test]
 async fn idle_watchdog_kills_starved_connection() {
-    let mut params = Params::default();
-    params.watchdog_idle = Duration::from_millis(1200);
-    params.watchdog_tick = Duration::from_millis(200);
+    let params = Params {
+        watchdog_idle: Duration::from_millis(1200),
+        watchdog_tick: Duration::from_millis(200),
+        ..Params::default()
+    };
 
     // 腿 1：饿死面
     let relay = FakeRelay::start(vec![LegScript {
@@ -451,7 +465,11 @@ async fn idle_watchdog_kills_starved_connection() {
         .expect("connect");
     tokio::time::sleep(Duration::from_millis(2000)).await;
     let err = conn.take_error();
-    assert_eq!(err, Some(TransportError::Timeout), "看门狗应已触发: {err:?}");
+    assert_eq!(
+        err,
+        Some(TransportError::Timeout),
+        "看门狗应已触发: {err:?}"
+    );
     drop(conn);
     drop(relay); // 停听并 abort 在途腿
 
@@ -487,12 +505,16 @@ async fn tls_provider_builds_client_config() {
     let request = format!("wss://{addr}/")
         .into_client_request()
         .expect("wss url -> request");
-    let tcp = tokio::net::TcpStream::connect(addr).await.expect("dial loopback");
+    let tcp = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("dial loopback");
     let outcome = client_async_tls_with_config(request, tcp, None, None).await;
 
     // 对端非 TLS 服务器，Err 属预期；但错误必须来自 TLS/IO 层而非
     // "no process-level CryptoProvider"——后者即缺陷复现
-    let err = outcome.expect_err("dummy listener 必以错误收场").to_string();
+    let err = outcome
+        .expect_err("dummy listener 必以错误收场")
+        .to_string();
     assert!(
         !err.contains("CryptoProvider"),
         "rustls provider 缺失经错误面暴露: {err}"
@@ -527,7 +549,10 @@ async fn connect_appends_ticket_query_idempotently() {
         "path+query 形态（? 分隔符）: {uri}"
     );
     assert_eq!(uri.matches("ticket=").count(), 1, "恰一次 ticket=: {uri}");
-    assert!(uri.ends_with(&ticket), "ticket 原文携带（URL-safe 免转义）: {uri}");
+    assert!(
+        uri.ends_with(&ticket),
+        "ticket 原文携带（URL-safe 免转义）: {uri}"
+    );
 
     // 腿 2：URL 已含 ticket=（T7 既有调用形态）→ 幂等守卫不二次追加
     let relay2 = FakeRelay::start(vec![LegScript::default()]).await;
@@ -573,7 +598,11 @@ async fn ki021_leg(
     ack_timeout: Duration,
     ack_delay: Duration,
     tag: &str,
-) -> (Result<SendReport, SendError>, Vec<SendEvent>, Vec<(u8, u32)>) {
+) -> (
+    Result<SendReport, SendError>,
+    Vec<SendEvent>,
+    Vec<(u8, u32)>,
+) {
     let src_dir = temp_dir(&format!("{tag}-src"));
     let cache_root = temp_dir(&format!("{tag}-cache"));
     let src = src_dir.join("a.bin");
@@ -650,8 +679,14 @@ async fn slow_delivery_vs_ack_timeout_mismatch_retransmits_fit_passes() {
     let (report, events, receipts) =
         ki021_leg(Duration::from_secs(1), Duration::from_secs(3), "ki021-red").await;
     let report = report.expect("慢交付对端终会 ACK——失配死的是零冗余，不是会话");
-    assert_eq!(report.retransmits, 1, "失配必触发恰一次整片重传: {report:?}");
-    assert_eq!(report.chunks_confirmed, 1, "确认语义不受重传影响: {report:?}");
+    assert_eq!(
+        report.retransmits, 1,
+        "失配必触发恰一次整片重传: {report:?}"
+    );
+    assert_eq!(
+        report.chunks_confirmed, 1,
+        "确认语义不受重传影响: {report:?}"
+    );
     assert_eq!(report.bytes_confirmed, MIB as u64);
     assert_eq!(
         receipts,
@@ -691,15 +726,21 @@ async fn slow_delivery_vs_ack_timeout_mismatch_retransmits_fit_passes() {
     assert!(events.contains(&SendEvent::TerminalCleaned { kept_state: true }));
 
     // 绿腿：ack_timeout(90s) > 在途(3s) —— 适配即绿（单遍零重传）
-    let (report, events, receipts) =
-        ki021_leg(Duration::from_secs(90), Duration::from_secs(3), "ki021-green").await;
+    let (report, events, receipts) = ki021_leg(
+        Duration::from_secs(90),
+        Duration::from_secs(3),
+        "ki021-green",
+    )
+    .await;
     let report = report.expect("适配腿单遍完成");
     assert_eq!(report.retransmits, 0, "适配形态必须零重传: {report:?}");
     assert_eq!(report.chunks_confirmed, 1);
     assert_eq!(report.bytes_confirmed, MIB as u64);
     assert_eq!(receipts, vec![(0u8, 0u32)], "单遍：恰一次上 wire");
     assert!(
-        !events.iter().any(|e| matches!(e, SendEvent::Retrying { .. })),
+        !events
+            .iter()
+            .any(|e| matches!(e, SendEvent::Retrying { .. })),
         "适配形态不得出现退避事件: {events:?}"
     );
 }

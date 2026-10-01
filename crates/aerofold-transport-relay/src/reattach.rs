@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use aerofold_transport::{ConnectOpts, TransportError};
 
-use crate::connect::{connect_relay, Params};
 use crate::conn::RelayConn;
+use crate::connect::{Params, connect_relay};
 
 /// 调用方对本次连接的裁决。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,18 +34,15 @@ where
     let params = Params::default();
     let mut backoff = Duration::from_millis(500);
     loop {
-        match connect_relay(&opts, &params).await {
-            Ok(conn) => {
-                // 成功一次即重置退避（长断链恢复后不应继承旧惩罚）
-                backoff = Duration::from_millis(500);
-                if on_conn(conn).await == Decision::Stop {
-                    return Ok(());
-                }
+        if let Ok(conn) = connect_relay(&opts, &params).await {
+            // 成功一次即重置退避（长断链恢复后不应继承旧惩罚）
+            backoff = Duration::from_millis(500);
+            if on_conn(conn).await == Decision::Stop {
+                return Ok(());
             }
-            // connect 失败（对端未就绪 / 4003 窗口 / 网络断 / 看门狗域超时）一律退避重试：
-            // 终止条件只在 on_conn 侧（本层不解释 ticket 生命周期语义）
-            Err(_) => {}
         }
+        // connect 失败（对端未就绪 / 4003 窗口 / 网络断 / 看门狗域超时）一律退避重试：
+        // 终止条件只在 on_conn 侧（本层不解释 ticket 生命周期语义）
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(5));
     }

@@ -10,7 +10,11 @@ export function CheckupScreen() {
       <div className="af-card">
         <div
           className="af-card-b"
-          style={{ padding: "32px 20px", textAlign: "center", color: "var(--color-text-secondary)" }}
+          style={{
+            padding: "32px 20px",
+            textAlign: "center",
+            color: "var(--color-text-secondary)",
+          }}
         >
           该能力开发中——当前版本未接入诊断链路。发送前可参考「发送」页对端在线状态；传输中的实际速率以会话卡实时显示为准。
         </div>

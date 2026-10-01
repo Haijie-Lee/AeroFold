@@ -173,7 +173,12 @@ pub fn decode(buf: &[u8]) -> Result<Wire, PunchError> {
         return Ok(Wire::Packet(PunchPacket { tag, role, nonce }));
     }
     let echo = u64::from_be_bytes(buf[29..37].try_into().map_err(|_| PunchError::Malformed)?);
-    Ok(Wire::Ack(PunchAck { tag, role, nonce, echo }))
+    Ok(Wire::Ack(PunchAck {
+        tag,
+        role,
+        nonce,
+        echo,
+    }))
 }
 
 /// 短窗竞速：对 `peers` 按节奏互发 PUNCH，双向确认（PUNCH→ACK 回源 + ACK echo 命中）即成功。
@@ -226,7 +231,11 @@ pub async fn race(
         } else {
             round_start + ROUND_INTERVAL
         };
-        let wake_at = if next_send < deadline { next_send } else { deadline };
+        let wake_at = if next_send < deadline {
+            next_send
+        } else {
+            deadline
+        };
 
         tokio::select! {
             res = sock.recv_from(&mut buf) => {
@@ -251,23 +260,21 @@ pub async fn race(
                         // R8⑦ 确认后宽限：drain 缓冲中的对端 PUNCH 并逐个回 ACK，
                         // 否则对端永不确认（半通）。宽限内忽略非 PUNCH 包。
                         let grace_end = TokioInstant::now() + CONFIRM_GRACE;
-                        loop {
-                            match tokio::time::timeout_at(grace_end, sock.recv_from(&mut buf)).await {
-                                Ok(Ok((n, grace_src))) => {
-                                    if let Ok(Wire::Packet(p)) = decode(&buf[..n]) {
-                                        if p.tag == tag {
-                                            counter += 1;
-                                            let ack = encode_ack(&PunchAck {
-                                                tag,
-                                                role,
-                                                nonce: counter,
-                                                echo: p.nonce,
-                                            });
-                                            let _ = sock.send_to(&ack, grace_src).await;
-                                        }
-                                    }
+                        // clippy while_let_loop：原 loop+match 仅成功臂执行、其余 break，while let 等价改写（语义零变更）
+                        while let Ok(Ok((n, grace_src))) =
+                            tokio::time::timeout_at(grace_end, sock.recv_from(&mut buf)).await
+                        {
+                            if let Ok(Wire::Packet(p)) = decode(&buf[..n]) {
+                                if p.tag == tag {
+                                    counter += 1;
+                                    let ack = encode_ack(&PunchAck {
+                                        tag,
+                                        role,
+                                        nonce: counter,
+                                        echo: p.nonce,
+                                    });
+                                    let _ = sock.send_to(&ack, grace_src).await;
                                 }
-                                _ => break,
                             }
                         }
                         let std_sock = sock.into_std().map_err(|_| {
@@ -390,7 +397,11 @@ mod tests {
             nonce: 9,
         });
         for cut in [0usize, 1, 4, 20, 28] {
-            assert_eq!(decode(&full[..cut]), Err(PunchError::Malformed), "len={cut}");
+            assert_eq!(
+                decode(&full[..cut]),
+                Err(PunchError::Malformed),
+                "len={cut}"
+            );
         }
         // 29<n<37 之间=截断 ACK，同样 Malformed（精确长度分型）
         let ack = encode_ack(&PunchAck {
@@ -443,25 +454,40 @@ mod tests {
     #[tokio::test]
     async fn race_loopback_success() {
         let tag = demux_tag("u-m2-05-t2-loopback");
-        let a = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind a");
-        let b = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind b");
+        let a = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind a");
+        let b = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind b");
         let addr_a = a.local_addr().expect("addr a");
         let addr_b = b.local_addr().expect("addr b");
         let window = Duration::from_secs(3);
 
-        let guest =
-            tokio::spawn(async move { race(b, tag, Role::Guest, &[addr_a], window).await });
+        let guest = tokio::spawn(async move { race(b, tag, Role::Guest, &[addr_a], window).await });
         let t0 = StdInstant::now();
         let host = tokio::time::timeout(window * 2, race(a, tag, Role::Host, &[addr_b], window))
             .await
             .expect("host race must not hang")
             .expect("host race confirms");
         let host_elapsed = t0.elapsed();
-        let guest = guest.await.expect("guest task").expect("guest race confirms");
+        let guest = guest
+            .await
+            .expect("guest task")
+            .expect("guest race confirms");
 
-        assert_eq!(host.confirmed_addr, addr_b, "host confirms guest real source");
-        assert_eq!(guest.confirmed_addr, addr_a, "guest confirms host real source");
-        assert!(host_elapsed < window, "race must finish inside window, took {host_elapsed:?}");
+        assert_eq!(
+            host.confirmed_addr, addr_b,
+            "host confirms guest real source"
+        );
+        assert_eq!(
+            guest.confirmed_addr, addr_a,
+            "guest confirms host real source"
+        );
+        assert!(
+            host_elapsed < window,
+            "race must finish inside window, took {host_elapsed:?}"
+        );
         // socket 原样交出：本地端口不变（R3——NAT 映射不换）
         assert_eq!(host.socket.local_addr().expect("host local"), addr_a);
         assert_eq!(guest.socket.local_addr().expect("guest local"), addr_b);
@@ -472,11 +498,17 @@ mod tests {
     #[tokio::test]
     async fn race_prflx_learns_source() {
         let tag = demux_tag("u-m2-05-t2-prflx");
-        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
         let my_addr = me.local_addr().expect("my addr");
-        let decoy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind decoy");
+        let decoy = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind decoy");
         let decoy_addr = decoy.local_addr().expect("decoy addr");
-        let third = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind third");
+        let third = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind third");
         let third_addr = third.local_addr().expect("third addr");
 
         // helper：在 decoy 收本端 PUNCH（捕获真实 nonce），再从 third 地址回 ACK——
@@ -498,7 +530,10 @@ mod tests {
                 echo: punch.nonce,
             });
             // prflx 关键动作：ACK 从第三地址发出
-            third.send_to(&ack, my_addr).await.expect("send ack from third");
+            third
+                .send_to(&ack, my_addr)
+                .await
+                .expect("send ack from third");
         });
 
         let t0 = StdInstant::now();
@@ -510,8 +545,14 @@ mod tests {
         .expect("race must not hang")
         .expect("race confirms via third-party ACK");
         helper.await.expect("helper task");
-        assert_eq!(result.confirmed_addr, third_addr, "prflx: confirmed = ACK source");
-        assert_ne!(result.confirmed_addr, decoy_addr, "must not trust candidate addr");
+        assert_eq!(
+            result.confirmed_addr, third_addr,
+            "prflx: confirmed = ACK source"
+        );
+        assert_ne!(
+            result.confirmed_addr, decoy_addr,
+            "must not trust candidate addr"
+        );
         assert!(t0.elapsed() < Duration::from_secs(3));
     }
 
@@ -519,18 +560,24 @@ mod tests {
     #[tokio::test]
     async fn race_timeout_window() {
         let tag = demux_tag("u-m2-05-t2-timeout");
-        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
         // 静默对端：真实绑定的 socket 只吞包不应答——send_to 恒成功，排除 Candidates 误触发
-        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind silent");
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind silent");
         let silent_addr = silent.local_addr().expect("silent addr");
         let window = Duration::from_millis(1200);
 
         let t0 = StdInstant::now();
-        let verdict =
-            tokio::time::timeout(window * 3, race(me, tag, Role::Host, &[silent_addr], window))
-                .await
-                .expect("race must not hang past window")
-                .expect_err("silent peer must end in Timeout");
+        let verdict = tokio::time::timeout(
+            window * 3,
+            race(me, tag, Role::Host, &[silent_addr], window),
+        )
+        .await
+        .expect("race must not hang past window")
+        .expect_err("silent peer must end in Timeout");
         let elapsed = t0.elapsed();
         assert_eq!(verdict, PunchError::Timeout);
         assert!(
@@ -550,7 +597,9 @@ mod tests {
     #[tokio::test]
     async fn race_send_error_surfaces_io() {
         let tag = demux_tag("lan-02-p1-send-io");
-        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
         let t0 = StdInstant::now();
         let verdict = race(
             me,
@@ -574,9 +623,13 @@ mod tests {
     #[tokio::test]
     async fn race_window_with_send_error_maps_io() {
         let tag = demux_tag("lan-02-p1-window-io");
-        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
         // 哑口：真实绑定只吞包不读——send_to 恒成功（race_timeout_window 既有手法）
-        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind silent");
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind silent");
         let silent_addr = silent.local_addr().expect("silent addr");
         let window = Duration::from_millis(300);
         let verdict = tokio::time::timeout(
@@ -601,7 +654,9 @@ mod tests {
     /// T2 具名测试 8：peers 空 → 立即 Err(Candidates)，不耗 window。
     #[tokio::test]
     async fn race_early_fail_zero_peers() {
-        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
         let t0 = StdInstant::now();
         let verdict = race(
             me,
@@ -628,7 +683,9 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn race_all_peers_send_err_io() {
-        let me = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind me");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
         let t0 = StdInstant::now();
         let verdict = race(
             me,
