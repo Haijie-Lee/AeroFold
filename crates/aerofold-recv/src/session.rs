@@ -1110,6 +1110,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// HELLO 文件名撞 recv 会话内部件（recv.db / f*.part）= Protocol，且先于建库
+    /// （validate 先于 RecvStore::open，open 即建库——root 零条目即证接线次序）。
+    /// "recv.db" 过 wire C-3 全部拒则，ingest 层是该类名唯一拦截层：端到端经 run_recv
+    /// 钉死接线，删 validate 调用行此用例必红（补单测直调盲区）。
+    #[tokio::test]
+    async fn conflicting_name_hello_rejected_before_db_creation() {
+        let root = temp_dir("conflict-name");
+        let mut h = hello_for(&[&[0u8; 100], &[1u8; 100]], CS);
+        h.files[1].name = "recv.db".into();
+        let (mut client, server) = duplex_pair();
+        client.write_all(&hello_frame(&h)).await.unwrap();
+        let err = run_recv(
+            server,
+            root.clone(),
+            None,
+            RecvConfig::default(),
+            VecSink::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RecvError::Protocol(
+                    "hello name collides with recv session internals (recv.db / f*.part)"
+                )
+            ),
+            "got {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            0,
+            "冲突名拒则先于建库：root 不得有任何落盘条目"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 首帧非 HELLO = Protocol；首帧前 clean EOF = Protocol（C-8 阶段序两面）。
     #[tokio::test]
     async fn first_frame_must_be_hello() {
