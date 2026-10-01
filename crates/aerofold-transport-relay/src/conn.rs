@@ -580,17 +580,8 @@ async fn writer_task(
                     // recv()=None）：数据→close 保序（收端 VERIFY 丢失形态的根治点）。
                     // 发送失败=出口已断，残余无从投递，按既有失败纪律终错退场。
                     while let Some(chunk) = write_rx.recv().await {
-                        let mut failed = None;
-                        for seg in chunk.chunks(MAX_NOISE_SEGMENT) {
-                            match send_segment(&mut sink, &noise, &shared, seg, &params).await {
-                                Ok(()) => {}
-                                Err(e) => { failed = Some(e); break; }
-                            }
-                        }
-                        if let Some(e) = failed {
-                            // 本地先拒（R5/R2 前置防线）：终错 + 自杀，绝不把超授予字节发上线
-                            shared.set_error(e);
-                            shared.abort();
+                        send_chunk(&mut sink, &noise, &shared, chunk, &params).await;
+                        if shared.has_error() {
                             break 'outer;
                         }
                     }
@@ -605,17 +596,8 @@ async fn writer_task(
             },
             chunk = write_rx.recv() => match chunk {
                 Some(chunk) => {
-                    let mut failed = None;
-                    for seg in chunk.chunks(MAX_NOISE_SEGMENT) {
-                        match send_segment(&mut sink, &noise, &shared, seg, &params).await {
-                            Ok(()) => {}
-                            Err(e) => { failed = Some(e); break; }
-                        }
-                    }
-                    if let Some(e) = failed {
-                        // 本地先拒（R5/R2 前置防线）：终错 + 自杀，绝不把超授予字节发上线
-                        shared.set_error(e);
-                        shared.abort();
+                    send_chunk(&mut sink, &noise, &shared, chunk, &params).await;
+                    if shared.has_error() {
                         break 'outer;
                     }
                 }
@@ -629,6 +611,26 @@ async fn writer_task(
         }
     }
     shared.notify_closed();
+}
+
+/// 单 chunk 发送（MAX_NOISE_SEGMENT 分段逐段 send_segment）；失败=本地先拒
+/// （R5/R2 前置防线）：终错 + 自杀，绝不把超授予字节发上线——错误经 shared 单槽
+/// 浮现，调用方以 has_error() 判定退场。Ctrl::Close 排干臂与常规写臂共用
+/// （plan-reviewer P3 收拢，防双份漂移）。
+async fn send_chunk(
+    sink: &mut WsSink,
+    noise: &Arc<Mutex<snow::TransportState>>,
+    shared: &Arc<Shared>,
+    chunk: Vec<u8>,
+    params: &Params,
+) {
+    for seg in chunk.chunks(MAX_NOISE_SEGMENT) {
+        if let Err(e) = send_segment(sink, noise, shared, seg, params).await {
+            shared.set_error(e);
+            shared.abort();
+            return;
+        }
+    }
 }
 
 /// 单段发送：加密 → 信用等待（上界 credit_wait，超时 = 本地先拒 Credit）→ WS 发送 → 记账。

@@ -775,10 +775,12 @@ async fn shutdown_drains_queued_data_before_close() {
         .expect("shutdown ok");
 
     // fake relay 收到的二进制消息 = 密文（握手密文不入 record，见 fake_relay record_msg
-    // 调用点）——排干修复后恰一条 chunk 密文消息；现码 close 超车丢弃 → record 为空
+    // 调用点）——排干修复后恰一条 chunk 密文消息（1000B 明文 + 16B AEAD tag = 1016）；
+    // 现码 close 超车丢弃 → record 为空。恰等断言同时排除重复投递病态形态。
     let rec = record.lock().unwrap();
-    assert!(
-        !rec.is_empty(),
-        "close 超车：写管道残余被丢弃（收端 VERIFY 丢失形态）"
+    assert_eq!(
+        rec.len(),
+        1016,
+        "排干语义破坏：record 空=close 超车丢弃残余；长度不符=重复投递/分段异常"
     );
 }
