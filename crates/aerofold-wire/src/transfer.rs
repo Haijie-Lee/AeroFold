@@ -266,7 +266,8 @@ fn validate_name(name: &str) -> Result<(), TransferError> {
 /// 保留集仅单位数序号）。
 pub fn name_is_windows_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
-    let stem = stem.trim_end_matches(|c| c == '.' || c == ' ');
+    // char 数组 Pattern 而非闭包：clippy manual_pattern_char_comparison 在 -D warnings 下为 error（收口三闸必红）
+    let stem = stem.trim_end_matches(['.', ' ']);
     matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON"
