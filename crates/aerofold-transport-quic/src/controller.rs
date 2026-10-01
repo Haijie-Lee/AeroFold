@@ -1551,7 +1551,7 @@ mod tests {
     async fn controller_fallback_on_quic_kill() {
         let (mut host, mut rx, manual_task) = start_against_manual(
             "t3-kill-host",
-            Windows::fast(),
+            Windows::contract(),
             ManualMode::FullThenKill { quic_len: 8192 },
             8192,
         ).await;
@@ -1603,8 +1603,9 @@ mod tests {
     /// T3 具名测试 10：consumed_relay_prefix 恒=39（晋升前后一致——FPX 协议预算）。
     #[tokio::test]
     async fn controller_consumed_prefix_reported() {
+        // 窗档=contract（fast 的 800/300ms 真时钟在并行负载下挤爆晋升链，三次目击 flake；对齐 promotion_happy_path 稳定判例）
         let PairHandles { host, mut host_rx, guest, mut guest_rx } =
-            start_pair("t3-prefix", Windows::fast()).await;
+            start_pair("t3-prefix", Windows::contract()).await;
         assert_eq!(host.consumed_relay_prefix(), 39, "FPX 收束后前缀=39");
         assert_eq!(guest.consumed_relay_prefix(), 39);
         let ev_c = next_event(&mut host_rx, "host confirmed").await;
@@ -1626,7 +1627,7 @@ mod tests {
             let sid = format!("t3-double-{i}-host");
             let (mut host, mut rx, manual_task) = start_against_manual(
                 &sid,
-                Windows::fast(),
+                Windows::contract(),
                 ManualMode::FullThenKill { quic_len: 4096 },
                 4096,
             ).await;
@@ -1679,7 +1680,7 @@ mod tests {
         // FullThenKill+tail_len=0：manual 读走 QUIC 段后杀 conn 触发回退，尾部无读
         let (mut host, mut rx, manual_task) = start_against_manual(
             "t5-decision-log-host",
-            Windows::fast(),
+            Windows::contract(),
             ManualMode::FullThenKill { quic_len: 4096 },
             0,
         ).await;
@@ -1818,7 +1819,7 @@ mod tests {
             rb,
             responder_sock,
             tag,
-            Windows::fast(),
+            Windows::contract(),
             seg_a.clone(),
             seg_b.clone(),
             seg_c.clone(),
@@ -1829,7 +1830,7 @@ mod tests {
             peers: vec![responder_addr],
         };
         let (mut host, mut rx) =
-            PathController::start_with_windows(ra, opts, Windows::fast()).await;
+            PathController::start_with_windows(ra, opts, Windows::contract()).await;
 
         // A 段先于晋升落定（manual 延迟放行 punch——写完成先于冻结点）
         host.write_all(&seg_a).await.expect("host A write");
