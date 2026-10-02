@@ -745,7 +745,7 @@ export function SendScreen() {
                 </b>
               </div>
               <div className="af-statlist-row">
-                <span>接收端在线</span>
+                <span>接收端状态</span>
                 <b className="inline-flex items-center gap-2">
                   <StatusDot state={receiverOnline ? "online" : "offline"} />
                   {receiverOnline ? "在线" : "离线"}
