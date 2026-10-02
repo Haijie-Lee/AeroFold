@@ -11,7 +11,7 @@ import {
   sessionReject,
   diagTrace,
 } from "../../lib/api/invoke";
-import { formatBytes } from "../../lib/format";
+import { formatBytes, maskSids } from "../../lib/format";
 
 /* 同意弹窗 — Radix 受控，双开窗路径：
    mock 路径 = state==awaiting_consent（fallback.verdict below_floor 推入）+ MOCK 闸，
@@ -207,6 +207,20 @@ export default function AwaitingConsentDialog() {
         useSessionStore.getState().set({ incomingRequest: null });
       } catch (err) {
         console.error("[aerofold-consent] accept/answer 链失败：", err);
+        // FI-6 追诊（GUI 验收 2026-10-03）：code 不足以定位失败段（本次实证卡
+        // answerStart 中继连接）——diag 补 message 短面（过 maskSids+140 截断；
+        // 仅入本机 diag 不上屏，G4 面不变）
+        {
+          const c =
+            typeof err === "object" && err !== null && "code" in err
+              ? String((err as { code: unknown }).code)
+              : "INTERNAL_ERROR";
+          const m =
+            typeof err === "object" && err !== null && "message" in err
+              ? String((err as { message: unknown }).message)
+              : "";
+          diagTrace(`[accept] chain err code=${c} msg=${maskSids(m).slice(0, 140)}`);
+        }
         // G4 对齐（send 线 App.tsx SendBridge catch 同纪律，终审 Fix-3）：禁直显
         // err.message（REST/invoke 报错可含完整 session_id 的 URL 路径/本机路径）——
         // 只取 err.code 短码入 UI（无 code 的 REST fetch Error 落 INTERNAL_ERROR
