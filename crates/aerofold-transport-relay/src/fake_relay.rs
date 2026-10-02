@@ -78,6 +78,9 @@ pub(crate) struct LegScript {
     pub actions: Vec<PeerAction>,
     /// 客户端→服务端方向全部 Binary 载荷记录（R5 明文断言 / 记账守恒核对面）。
     pub record: Option<Arc<Mutex<Vec<u8>>>>,
+    /// 同方向逐条解密记录面（解密消息序观测面——控制帧排序断言需要帧界，密文拼接的
+    /// `record` 给不了；WS 到达序=Noise nonce 序=解密序，逐条落 Vec。None=不启用）。
+    pub record_plain: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
 }
 
 impl Default for LegScript {
@@ -87,6 +90,7 @@ impl Default for LegScript {
             handshake: HandshakeBehavior::Normal,
             actions: Vec::new(),
             record: None,
+            record_plain: None,
         }
     }
 }
@@ -217,7 +221,7 @@ async fn run_leg(tcp: TcpStream, script: LegScript, uris: Arc<Mutex<Vec<String>>
                 record_msg(&script.record, &m);
             }
             let _ = ws.send(Message::binary(vec![0xEEu8; 64])).await;
-            drain_recording(&mut ws, &script.record).await;
+            drain_recording(&mut ws, None, &script.record, &script.record_plain).await;
             return;
         }
         HandshakeBehavior::Normal => {}
@@ -261,7 +265,13 @@ async fn run_leg(tcp: TcpStream, script: LegScript, uris: Arc<Mutex<Vec<String>>
                 };
                 let _ = ws.send(Message::Close(Some(frame))).await;
                 let _ = ws.flush().await;
-                drain_recording(&mut ws, &script.record).await;
+                drain_recording(
+                    &mut ws,
+                    Some(&mut noise),
+                    &script.record,
+                    &script.record_plain,
+                )
+                .await;
                 return;
             }
             PeerAction::ServeTransfer {
@@ -277,7 +287,13 @@ async fn run_leg(tcp: TcpStream, script: LegScript, uris: Arc<Mutex<Vec<String>>
             }
         }
     }
-    drain_recording(&mut ws, &script.record).await;
+    drain_recording(
+        &mut ws,
+        Some(&mut noise),
+        &script.record,
+        &script.record_plain,
+    )
+    .await;
 }
 
 /// 对端 Noise XX 握手（prologue 与客户端同构 = "aerofold-relay-v1"+sid ASCII；
@@ -392,9 +408,23 @@ async fn ramp_send(
     Ok(())
 }
 
-async fn drain_recording(ws: &mut FakeWs, record: &Option<Arc<Mutex<Vec<u8>>>>) {
+async fn drain_recording(
+    ws: &mut FakeWs,
+    mut noise: Option<&mut snow::TransportState>,
+    record: &Option<Arc<Mutex<Vec<u8>>>>,
+    plain: &Option<Arc<Mutex<Vec<Vec<u8>>>>>,
+) {
+    let mut decrypt = vec![0u8; 65535];
     while let Some(Ok(m)) = ws.next().await {
         record_msg(record, &m);
+        // 解密消息序观测面：逐条解密落 plain（Garbage 分支传 None——握手未成，传输态不存在）
+        if let (Message::Binary(b), Some(st), Some(plog)) =
+            (&m, noise.as_deref_mut(), plain.as_ref())
+            && b.len() != CREDIT_FRAME_LEN
+            && let Ok(len) = st.read_message(b, &mut decrypt)
+        {
+            plog.lock().unwrap().push(decrypt[..len].to_vec());
+        }
     }
 }
 

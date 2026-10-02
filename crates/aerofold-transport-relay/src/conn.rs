@@ -201,6 +201,9 @@ pub struct RelayConn {
     read_rx: PipeRx<Vec<u8>>,
     write_tx: PipeTx<Vec<u8>>,
     ctrl_tx: PipeTx<Ctrl>,
+    /// 控制帧优先通道入队口（件③ KI-021 根治修法③）：生产装配=Some（spawn_tasks）；
+    /// None=测试/降级装配，control_writer() 返 None（引擎兜底 bulk=FIFO 现行为）。
+    ctrl_frame_tx: Option<PipeTx<Vec<u8>>>,
     /// 收尾上报钩子（C-B）：None = 装配未启用（Params::default 形态/未接 reporter）。
     usage_reporter: Option<Arc<dyn UsageReporter>>,
     /// 上报实参（connect_relay 自 ticket 解出；G3：日志面只出 sid 前 8 hex）。
@@ -214,11 +217,13 @@ pub struct RelayConn {
 }
 
 impl RelayConn {
+    #[allow(clippy::too_many_arguments)] // 装配面八参=T2a 增 ctrl_frame_tx（件③契约字段），禁为 lint 凑结构体改签名
     pub(crate) fn new(
         shared: Arc<Shared>,
         read_rx: PipeRx<Vec<u8>>,
         write_tx: PipeTx<Vec<u8>>,
         ctrl_tx: PipeTx<Ctrl>,
+        ctrl_frame_tx: Option<PipeTx<Vec<u8>>>,
         usage_reporter: Option<Arc<dyn UsageReporter>>,
         session_id: String,
         reporter_role: &'static str,
@@ -228,6 +233,7 @@ impl RelayConn {
             read_rx,
             write_tx,
             ctrl_tx,
+            ctrl_frame_tx,
             usage_reporter,
             session_id,
             reporter_role,
@@ -251,6 +257,17 @@ impl RelayConn {
             Some(e) => e.to_io(),
             None => io::Error::new(ErrorKind::BrokenPipe, "relay connection closed"),
         }
+    }
+
+    /// 控制帧写面获取（件③ KI-021 根治修法③；T2b engine relay 腿消费）：
+    /// Hello/Done/Bitmap 终局帧经此旁路 bulk 管道排队（writer biased 臂先排 cframe）。
+    /// None = 降级/测试装配（`ctrl_frame_tx` 未接）——引擎按契约兜底 bulk=FIFO 现行为，
+    /// Option 直传禁 unwrap。
+    pub fn control_writer(&self) -> Option<ControlWriter> {
+        // PipeTx 内含 Arc 天然共享：克隆入队口而不夺取 conn 的所有权
+        self.ctrl_frame_tx
+            .as_ref()
+            .map(|tx| ControlWriter { tx: tx.clone() })
     }
 }
 
@@ -379,6 +396,45 @@ impl TransportConn for RelayConn {
     }
 }
 
+/// 控制帧写面（件③ KI-021 根治修法③）：引擎对终局控制帧（Hello/Done/Bitmap）的
+/// `AsyncWrite` 旁路口——与 bulk 写面（`RelayConn` 的 poll_write→write_tx）物理分管道，
+/// writer 任务 biased select 先排 cframe，使控制帧跳过 PIPE_CAP 级 bulk 积压。
+/// 字段私有，由 conn 内管道克隆构造——PipeTx 内含 Arc 天然共享。
+pub struct ControlWriter {
+    tx: PipeTx<Vec<u8>>,
+}
+
+impl AsyncWrite for ControlWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        // 与 RelayConn::poll_write 同形态：受理即 Ok(len)（异步投递语义，真实离站由
+        // writer 任务驱动）；Full=cap16 瞬时满挂起；Closed=入队口已关的契约终错
+        match self.tx.poll_send(buf.to_vec(), cx) {
+            pipe::PollSend::Accepted => Poll::Ready(Ok(buf.len())),
+            pipe::PollSend::Full(_) => Poll::Pending,
+            pipe::PollSend::Closed(_) => Poll::Ready(Err(io::Error::new(
+                ErrorKind::BrokenPipe,
+                "relay control writer closed",
+            ))),
+        }
+    }
+
+    /// 受理即返回（与 RelayConn::poll_flush 同语义）
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    /// 关管道入队口（既有队列仍由 writer 排空后 EOF；不触碰连接本体——ctrl 面关闭
+    /// 不终结连接）
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().tx.close();
+        Poll::Ready(Ok(()))
+    }
+}
+
 /// 建立后装配任务组（connect.rs 调用；ws 已升级、Noise 已入传输态）。
 /// `session_id`/`role` 由调用方自 ticket 解出（收尾上报实参，见 poll_shutdown）。
 pub(crate) fn spawn_tasks(
@@ -394,6 +450,8 @@ pub(crate) fn spawn_tasks(
     let (read_tx, read_rx) = pipe::pipe(PIPE_CAP);
     let (write_tx, write_rx) = pipe::pipe(PIPE_CAP);
     let (ctrl_tx, ctrl_rx) = pipe::pipe::<Ctrl>(8);
+    // 容量 16：终局控制帧每会话个位数，16 > 并发文件级 Done/Bitmap 突发（PIPE_CAP=128 先例同族）
+    let (cframe_tx, cframe_rx) = pipe::pipe::<Vec<u8>>(16);
     let (sink, stream) = ws.split(); // A.2⑤：读/写分别在两个任务（官方模式）
 
     // reporter/sid/role 留在 conn（poll_shutdown 收尾消费），任务组不感知上报面
@@ -414,6 +472,7 @@ pub(crate) fn spawn_tasks(
         Arc::clone(&shared),
         write_rx,
         ctrl_rx,
+        cframe_rx,
         params.clone(),
     ));
     tokio::spawn(watchdog_task(Arc::clone(&shared), params));
@@ -423,6 +482,7 @@ pub(crate) fn spawn_tasks(
         read_rx,
         write_tx,
         ctrl_tx,
+        Some(cframe_tx),
         usage_reporter,
         session_id,
         role.as_str(),
@@ -560,6 +620,7 @@ async fn writer_task(
     shared: Arc<Shared>,
     write_rx: PipeRx<Vec<u8>>,
     ctrl_rx: PipeRx<Ctrl>,
+    cframe_rx: PipeRx<Vec<u8>>,
     params: Params,
 ) {
     let mut abort_rx = shared.abort_rx_clone();
@@ -593,6 +654,24 @@ async fn writer_task(
                     break 'outer;
                 }
                 None => break 'outer,
+            },
+            // 跳队安全性前提：引擎侧 Done(file N) 仅在 file N 全部分片已确认
+            // （aerofold-send maybe_complete_file C-7/C-8）后发出，故其后排队的 bulk
+            // 必属其他文件；recv 侧 per-file 终局处理互不依赖（session.rs 方向/时序外
+            // 帧注记）。若未来引擎放宽此不变量，本优先通道必须同步收紧。
+            chunk = cframe_rx.recv() => match chunk {
+                Some(chunk) => {
+                    // 臂体与 bulk 臂同体（send_chunk 单源，plan-reviewer P3 收拢纪律）
+                    send_chunk(&mut sink, &noise, &shared, chunk, &params).await;
+                    if shared.has_error() {
+                        break 'outer;
+                    }
+                }
+                // ctrl 面 Option 语义：None=控制面入队口关闭（ControlWriter shutdown/drop），
+                // 仅忽略该面、不终结连接——与 write_rx None→break（数据面 EOF=连接终结）
+                // 刻意不同。生产中入队口随 RelayConn 存活，None 与 abort 同窗时由 biased
+                // 首臂（abort）优先退场，不空转。
+                None => continue,
             },
             chunk = write_rx.recv() => match chunk {
                 Some(chunk) => {
