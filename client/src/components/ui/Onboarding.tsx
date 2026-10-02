@@ -199,8 +199,8 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
                     className="af-annot"
                     style={{
                       borderTop: "none",
-                      paddingTop: "12px",
-                      marginTop: "12px",
+                      paddingTop: "var(--space-12)",
+                      marginTop: "var(--space-12)",
                       textAlign: "center",
                     }}
                   >
@@ -216,7 +216,13 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
                     默认地址随运行环境——浏览器 dev 为本页同源（vite proxy 转发到本地服务），
                     桌面壳为公网入口。
                   </div>
-                  <div style={{ display: "flex", gap: "10px", marginTop: "16px" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: "var(--space-10)",
+                      marginTop: "var(--space-16)",
+                    }}
+                  >
                     <input
                       className="af-input"
                       style={{ flex: 1 }}
@@ -236,7 +242,7 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
                       style={{
                         color: "var(--color-state-danger)",
                         fontSize: "var(--fs-13)",
-                        marginTop: "10px",
+                        marginTop: "var(--space-10)",
                       }}
                     >
                       {addrErr}
@@ -249,7 +255,7 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
               <Button variant="ghost" onClick={onClose}>
                 稍后再说（以发送端临时进入）
               </Button>
-              <div style={{ marginLeft: "auto", display: "flex", gap: "12px" }}>
+              <div style={{ marginLeft: "auto", display: "flex", gap: "var(--space-12)" }}>
                 {step === 2 && (
                   <Button
                     variant="ghost"

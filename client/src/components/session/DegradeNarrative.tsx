@@ -9,10 +9,10 @@ export default function DegradeNarrative() {
   return (
     <div
       style={{
-        marginTop: "12px",
+        marginTop: "var(--space-12)",
         border: "1px dashed var(--color-border)",
         borderRadius: "4px",
-        padding: "12px 16px",
+        padding: "var(--space-12) var(--space-16)",
         fontSize: "var(--fs-12)",
       }}
     >
@@ -20,7 +20,10 @@ export default function DegradeNarrative() {
         降级因果链（预计总耗时 {narrative.eta_seconds} s）
       </div>
       {narrative.steps.map((st, i) => (
-        <div key={`${st.stage}-${i}`} style={{ display: "flex", gap: "8px", lineHeight: 1.8 }}>
+        <div
+          key={`${st.stage}-${i}`}
+          style={{ display: "flex", gap: "var(--space-8)", lineHeight: 1.8 }}
+        >
           <span className="af-tag">{st.stage}</span>
           <span style={{ fontWeight: 700 }}>{st.outcome}</span>
           <span style={{ color: "var(--color-text-secondary)" }}>{st.detail}</span>

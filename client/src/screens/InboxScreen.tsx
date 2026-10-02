@@ -106,14 +106,14 @@ export function InboxScreen() {
   }, [cursor, loadingMore]);
 
   const moreButton = hasMore && (
-    <div style={{ padding: "10px 0 14px", textAlign: "center" }}>
+    <div style={{ padding: "var(--space-10) 0 var(--space-14)", textAlign: "center" }}>
       <Button size="sm" variant="ghost" disabled={loadingMore} onClick={() => void loadMore()}>
         {loadingMore ? "加载中…" : "加载更多"}
       </Button>
       {moreError && (
         <span
           style={{
-            marginLeft: "12px",
+            marginLeft: "var(--space-12)",
             color: "var(--color-text-secondary)",
             fontSize: "var(--fs-12)",
           }}
@@ -122,7 +122,7 @@ export function InboxScreen() {
           <Button
             size="sm"
             variant="ghost"
-            style={{ marginLeft: "8px" }}
+            style={{ marginLeft: "var(--space-8)" }}
             onClick={() => void loadMore()}
           >
             重试
@@ -227,7 +227,7 @@ export function InboxScreen() {
               <div
                 style={{
                   color: "var(--color-text-secondary)",
-                  marginTop: "6px",
+                  marginTop: "var(--space-6)",
                   fontSize: "var(--fs-13)",
                 }}
               >
@@ -273,18 +273,22 @@ export function InboxScreen() {
             </Button>
           </div>
         </div>
-        <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+        <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
           {error ? (
             <div className="af-annot" role="alert">
               <b>加载失败</b>（{codeText(error.code)}）：{error.message}
-              <Button size="sm" style={{ marginLeft: "12px" }} onClick={() => void load()}>
+              <Button
+                size="sm"
+                style={{ marginLeft: "var(--space-12)" }}
+                onClick={() => void load()}
+              >
                 重试
               </Button>
             </div>
           ) : loading ? (
             <div
               style={{
-                padding: "24px 0",
+                padding: "var(--space-24) 0",
                 textAlign: "center",
                 color: "var(--color-text-secondary)",
               }}
@@ -293,7 +297,7 @@ export function InboxScreen() {
             </div>
           ) : (
             <>
-              <div className="af-annot" style={{ marginTop: "10px" }}>
+              <div className="af-annot" style={{ marginTop: "var(--space-10)" }}>
                 <b>待续收</b>（对端重发时从缺失分片续传，.part 与位图保留）
               </div>
               {resumeRows.length === 0 ? (
@@ -362,7 +366,7 @@ export function InboxScreen() {
                 <div
                   className="af-annot"
                   style={{
-                    marginTop: "8px",
+                    marginTop: "var(--space-8)",
                     color:
                       rowTip.text === "已挂起等待发送端"
                         ? "var(--color-state-success)"
@@ -373,12 +377,12 @@ export function InboxScreen() {
                   {shortId(rowTip.id)}：{rowTip.text}
                 </div>
               )}
-              <div className="af-annot" style={{ marginTop: "14px" }}>
+              <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
                 <b>已完成</b>
                 <Button
                   size="sm"
                   variant="ghost"
-                  style={{ marginLeft: "12px" }}
+                  style={{ marginLeft: "var(--space-12)" }}
                   disabled={opening || !isTauri()}
                   onClick={onOpenDir}
                 >
@@ -388,7 +392,7 @@ export function InboxScreen() {
                   <span
                     className="af-mono"
                     style={{
-                      marginLeft: "10px",
+                      marginLeft: "var(--space-10)",
                       fontSize: "var(--fs-11)",
                       color: "var(--color-state-danger)",
                     }}
@@ -438,7 +442,7 @@ export function InboxScreen() {
               {items.length === 0 && !hasMore && (
                 <div
                   style={{
-                    padding: "18px 0",
+                    padding: "var(--space-18) 0",
                     textAlign: "center",
                     color: "var(--color-text-secondary)",
                   }}

@@ -462,8 +462,8 @@ export function SendScreen() {
                   data-demo="reject-reason"
                   role="alert"
                   style={{
-                    marginTop: "12px",
-                    padding: "10px 16px",
+                    marginTop: "var(--space-12)",
+                    padding: "var(--space-10) var(--space-16)",
                     borderRadius: "4px",
                     border: "1px solid var(--color-state-danger)",
                     color: "var(--color-state-danger)",
@@ -475,7 +475,7 @@ export function SendScreen() {
               )}
               {files.length > 0 && (
                 <div className="af-tbl-wrap">
-                  <table className="af-tbl" style={{ marginTop: "18px" }}>
+                  <table className="af-tbl" style={{ marginTop: "var(--space-18)" }}>
                     <thead>
                       <tr>
                         <th style={{ width: "36px" }}></th>
@@ -521,7 +521,7 @@ export function SendScreen() {
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
-                  marginTop: "14px",
+                  marginTop: "var(--space-14)",
                   fontSize: "var(--fs-13)",
                   color: "var(--color-text-secondary)",
                 }}
@@ -546,7 +546,9 @@ export function SendScreen() {
               <span className="af-card-d">密钥校验通过后展示对端信息与在线状态</span>
             </div>
             <div className="af-card-b">
-              <div style={{ display: "flex", gap: "10px", marginBottom: "18px" }}>
+              <div
+                style={{ display: "flex", gap: "var(--space-10)", marginBottom: "var(--space-18)" }}
+              >
                 <input
                   data-demo="key"
                   className="af-input"
@@ -574,10 +576,10 @@ export function SendScreen() {
                 style={{
                   border: "1px solid var(--color-border)",
                   borderRadius: "4px",
-                  padding: "16px 20px",
+                  padding: "var(--space-16) var(--space-20)",
                   display: "flex",
                   alignItems: "center",
-                  gap: "16px",
+                  gap: "var(--space-16)",
                   background: "var(--color-bg-surface)",
                 }}
               >
@@ -596,7 +598,7 @@ export function SendScreen() {
                           style={{
                             fontSize: "var(--fs-11)",
                             color: "var(--color-text-secondary)",
-                            marginTop: "4px",
+                            marginTop: "var(--space-4)",
                           }}
                         >
                           {keyErr.hint}
@@ -615,7 +617,7 @@ export function SendScreen() {
                         style={{
                           fontSize: "var(--fs-11)",
                           color: "var(--color-text-secondary)",
-                          marginTop: "4px",
+                          marginTop: "var(--space-4)",
                         }}
                       >
                         {peer.device_id} · 发送前置检查决定可发性
@@ -630,7 +632,7 @@ export function SendScreen() {
                         style={{
                           fontSize: "var(--fs-11)",
                           color: "var(--color-text-secondary)",
-                          marginTop: "4px",
+                          marginTop: "var(--space-4)",
                         }}
                       >
                         输入密钥后自动校验对端身份与在线状态
@@ -650,8 +652,8 @@ export function SendScreen() {
                   style={{
                     border: "1px dashed var(--color-text-secondary)",
                     borderRadius: "4px",
-                    padding: "14px 20px",
-                    marginTop: "14px",
+                    padding: "var(--space-14) var(--space-20)",
+                    marginTop: "var(--space-14)",
                   }}
                 >
                   <div
@@ -659,13 +661,18 @@ export function SendScreen() {
                       fontSize: "var(--fs-12)",
                       fontWeight: 700,
                       color: "var(--color-text-secondary)",
-                      marginBottom: "10px",
+                      marginBottom: "var(--space-10)",
                     }}
                   >
                     备选状态 · 接收端离线时
                   </div>
                   <div
-                    style={{ display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap" }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "var(--space-16)",
+                      flexWrap: "wrap",
+                    }}
                   >
                     <span className="af-badge" id="send-offline-reason">
                       <StatusDot state="offline" />
@@ -677,7 +684,14 @@ export function SendScreen() {
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: "14px", alignItems: "center", flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "flex",
+              gap: "var(--space-14)",
+              alignItems: "center",
+              flexWrap: "wrap",
+            }}
+          >
             <Button variant="default" disabled>
               网络体检
             </Button>
@@ -685,7 +699,14 @@ export function SendScreen() {
               链路体检暂不可用（诊断接口未接入）；未体检时发送后自动探测路径
             </span>
           </div>
-          <div style={{ display: "flex", gap: "14px", alignItems: "center", marginTop: "12px" }}>
+          <div
+            style={{
+              display: "flex",
+              gap: "var(--space-14)",
+              alignItems: "center",
+              marginTop: "var(--space-12)",
+            }}
+          >
             <Button data-demo="send" variant="primary" disabled={!canSend} onClick={onSend}>
               {sending
                 ? "发起中…"

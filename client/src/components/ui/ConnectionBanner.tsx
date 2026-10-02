@@ -14,7 +14,7 @@ export default function ConnectionBanner() {
       style={{
         background: "var(--color-state-danger)",
         color: "var(--color-text-inverse)",
-        padding: "8px 32px",
+        padding: "var(--space-8) var(--space-32)",
         textAlign: "center",
         fontSize: "var(--fs-14)",
       }}

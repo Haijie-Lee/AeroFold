@@ -60,14 +60,14 @@ const contentStyle: React.CSSProperties = {
   background: "var(--color-bg-surface)",
   border: "1px solid var(--color-border)",
   borderRadius: "8px",
-  padding: "24px 28px",
+  padding: "var(--space-24) var(--space-28)",
   color: "var(--color-text-primary)",
 };
 
 const btnRow: React.CSSProperties = {
   display: "flex",
-  gap: "12px",
-  marginTop: "22px",
+  gap: "var(--space-12)",
+  marginTop: "var(--space-22)",
   justifyContent: "flex-end",
 };
 
@@ -260,12 +260,12 @@ export default function AwaitingConsentDialog() {
               {incomingRequest.files.length > 0 && (
                 <div
                   style={{
-                    marginTop: "8px",
+                    marginTop: "var(--space-8)",
                     maxHeight: "160px",
                     overflowY: "auto",
                     border: "1px solid var(--color-border)",
                     borderRadius: "6px",
-                    padding: "8px 12px",
+                    padding: "var(--space-8) var(--space-12)",
                     fontSize: "var(--fs-12)",
                   }}
                 >
@@ -275,7 +275,7 @@ export default function AwaitingConsentDialog() {
                       style={{
                         display: "flex",
                         justifyContent: "space-between",
-                        gap: "12px",
+                        gap: "var(--space-12)",
                         lineHeight: 1.8,
                       }}
                     >

@@ -141,7 +141,7 @@ export function SettingsScreen() {
                 {online === null ? "连接中" : online ? "已连接（心跳保活）" : "未连接"}
               </dd>
             </dl>
-            <div className="af-annot" style={{ marginTop: "14px" }}>
+            <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
               地址由首次引导的注册流程写入本机身份档；连接状态来自 presence 心跳。
             </div>
           </div>
@@ -151,7 +151,7 @@ export function SettingsScreen() {
           <div className="af-card-h">
             <span className="af-card-t">连接与路径</span>
           </div>
-          <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+          <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
             <div className="af-tbl-wrap">
               <table className="af-tbl">
                 <thead>
@@ -183,7 +183,7 @@ export function SettingsScreen() {
                 className="af-mono"
                 style={{
                   display: "block",
-                  marginTop: "8px",
+                  marginTop: "var(--space-8)",
                   fontSize: "var(--fs-11)",
                   color: "var(--color-state-danger)",
                 }}

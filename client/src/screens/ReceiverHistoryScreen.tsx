@@ -64,14 +64,14 @@ export function ReceiverHistoryScreen() {
   }, [cursor, loadingMore]);
 
   const moreButton = hasMore && (
-    <div style={{ padding: "10px 0 14px", textAlign: "center" }}>
+    <div style={{ padding: "var(--space-10) 0 var(--space-14)", textAlign: "center" }}>
       <Button size="sm" variant="ghost" disabled={loadingMore} onClick={() => void loadMore()}>
         {loadingMore ? "加载中…" : "加载更多"}
       </Button>
       {moreError && (
         <span
           style={{
-            marginLeft: "12px",
+            marginLeft: "var(--space-12)",
             color: "var(--color-text-secondary)",
             fontSize: "var(--fs-12)",
           }}
@@ -80,7 +80,7 @@ export function ReceiverHistoryScreen() {
           <Button
             size="sm"
             variant="ghost"
-            style={{ marginLeft: "8px" }}
+            style={{ marginLeft: "var(--space-8)" }}
             onClick={() => void loadMore()}
           >
             重试
@@ -112,18 +112,22 @@ export function ReceiverHistoryScreen() {
             </Button>
           </div>
         </div>
-        <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+        <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
           {error ? (
             <div className="af-annot" role="alert">
               <b>加载失败</b>（{codeText(error.code)}）：{error.message}
-              <Button size="sm" style={{ marginLeft: "12px" }} onClick={() => void load()}>
+              <Button
+                size="sm"
+                style={{ marginLeft: "var(--space-12)" }}
+                onClick={() => void load()}
+              >
                 重试
               </Button>
             </div>
           ) : loading ? (
             <div
               style={{
-                padding: "24px 0",
+                padding: "var(--space-24) 0",
                 textAlign: "center",
                 color: "var(--color-text-secondary)",
               }}
@@ -133,7 +137,7 @@ export function ReceiverHistoryScreen() {
           ) : items.length === 0 ? (
             <div
               style={{
-                padding: "32px 0",
+                padding: "var(--space-32) 0",
                 textAlign: "center",
                 color: "var(--color-text-secondary)",
               }}

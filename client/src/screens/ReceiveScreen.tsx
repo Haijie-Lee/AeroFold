@@ -81,7 +81,7 @@ export function ReceiveScreen() {
                 </Button>
               </div>
             </div>
-            <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+            <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
               <div className="af-tbl-wrap">
                 <table className="af-tbl">
                   <thead>
@@ -276,11 +276,11 @@ export function ReceiveScreen() {
                 style={{
                   border: "1px dashed var(--color-text-secondary)",
                   borderRadius: "4px",
-                  padding: "14px 18px",
-                  margin: "14px 0",
+                  padding: "var(--space-14) var(--space-18)",
+                  margin: "var(--space-14) 0",
                   display: "flex",
                   alignItems: "center",
-                  gap: "14px",
+                  gap: "var(--space-14)",
                   flexWrap: "wrap",
                 }}
               >
@@ -303,7 +303,12 @@ export function ReceiveScreen() {
                   尚未放入槽位，暂不生效
                 </span>
                 <div
-                  style={{ marginLeft: "auto", display: "flex", gap: "8px", alignItems: "center" }}
+                  style={{
+                    marginLeft: "auto",
+                    display: "flex",
+                    gap: "var(--space-8)",
+                    alignItems: "center",
+                  }}
                 >
                   <Button variant="default" size="sm">
                     放入槽位…
@@ -344,7 +349,7 @@ export function ReceiveScreen() {
 /* 浏览器/demo 分支静态壳：原白名单卡 JSX 原样内迁（demo 线零改动面） */
 function AllowlistCardStatic() {
   return (
-    <div className="af-card" style={{ marginTop: "24px" }}>
+    <div className="af-card" style={{ marginTop: "var(--space-24)" }}>
       <div className="af-card-h">
         <span className="af-card-t">发送端白名单</span>
         <span className="af-card-d">
@@ -356,7 +361,7 @@ function AllowlistCardStatic() {
           </Button>
         </div>
       </div>
-      <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+      <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
         <div className="af-tbl-wrap">
           <table className="af-tbl">
             <thead>
@@ -530,7 +535,7 @@ function AllowlistCardLive() {
   };
 
   return (
-    <div className="af-card" style={{ marginTop: "24px" }}>
+    <div className="af-card" style={{ marginTop: "var(--space-24)" }}>
       <div className="af-card-h">
         <span className="af-card-t">发送端白名单</span>
         <span className="af-card-d">
@@ -549,16 +554,16 @@ function AllowlistCardLive() {
           </Button>
         </div>
       </div>
-      <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+      <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
         {formOpen && (
           <div
             style={{
               border: "1px dashed var(--color-text-secondary)",
               borderRadius: "4px",
-              padding: "14px 18px",
-              margin: "14px 0",
+              padding: "var(--space-14) var(--space-18)",
+              margin: "var(--space-14) 0",
               display: "flex",
-              gap: "10px",
+              gap: "var(--space-10)",
               alignItems: "center",
               flexWrap: "wrap",
             }}
@@ -583,7 +588,7 @@ function AllowlistCardLive() {
           </div>
         )}
         {formErr && (
-          <div className="af-alert af-alert-warn" style={{ margin: "0 0 14px" }}>
+          <div className="af-alert af-alert-warn" style={{ margin: "0 0 var(--space-14)" }}>
             <div className="af-alert-t">录入被拒</div>
             <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
               {formErr}
@@ -591,7 +596,7 @@ function AllowlistCardLive() {
           </div>
         )}
         {loadErr && (
-          <div className="af-alert af-alert-warn" style={{ margin: "0 0 14px" }}>
+          <div className="af-alert af-alert-warn" style={{ margin: "0 0 var(--space-14)" }}>
             <div className="af-alert-t">白名单加载失败</div>
             <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
               {loadErr}
@@ -660,7 +665,13 @@ function AllowlistCardLive() {
           </table>
         </div>
         {cursor !== "" && (
-          <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 14px" }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              padding: "var(--space-6) 0 var(--space-14)",
+            }}
+          >
             <Button
               variant="ghost"
               size="sm"
@@ -705,7 +716,7 @@ function TempKeyCardStatic({
         </div>
       </div>
       <div className="af-card-b">
-        <div style={{ display: "flex", gap: "28px", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "var(--space-28)", alignItems: "center" }}>
           <div style={{ position: "relative", width: "104px", height: "104px", flex: "none" }}>
             <svg
               width="104"
@@ -753,7 +764,7 @@ function TempKeyCardStatic({
                 style={{
                   fontSize: "var(--fs-9)",
                   color: "var(--color-text-secondary)",
-                  marginTop: "2px",
+                  marginTop: "var(--space-2)",
                 }}
               >
                 剩余
@@ -767,12 +778,12 @@ function TempKeyCardStatic({
               style={{
                 fontSize: "var(--fs-11)",
                 color: "var(--color-text-secondary)",
-                margin: "8px 0 14px",
+                margin: "var(--space-8) 0 var(--space-14)",
               }}
             >
               TTL 10 分钟（可调 1–60 分钟）
             </div>
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: "var(--space-10)", flexWrap: "wrap" }}>
               <Button variant="default" size="sm">
                 复制
               </Button>
@@ -787,8 +798,8 @@ function TempKeyCardStatic({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            marginTop: "18px",
-            padding: "14px 18px",
+            marginTop: "var(--space-18)",
+            padding: "var(--space-14) var(--space-18)",
             border: "1px solid var(--color-border)",
             borderRadius: "4px",
             background: "var(--color-bg-surface)",
@@ -801,7 +812,7 @@ function TempKeyCardStatic({
               style={{
                 fontSize: "var(--fs-12)",
                 color: "var(--color-text-secondary)",
-                marginTop: "3px",
+                marginTop: "var(--space-3)",
               }}
             >
               开启时剩余 ≤ 120 s 自动轮换 · 旧密钥宽限 120 s
@@ -823,7 +834,7 @@ function TempKeyCardStatic({
             <i></i>
           </span>
         </div>
-        <div className="af-alert af-alert-warn" style={{ margin: "16px 0 0" }}>
+        <div className="af-alert af-alert-warn" style={{ margin: "var(--space-16) 0 0" }}>
           <div className="af-alert-t">轮换状态：自动轮换已暂停</div>
           <div className="af-alert-b">
             存在待确认 /
@@ -924,7 +935,7 @@ function TempKeyCardLive() {
         <span className="af-tag">单次有效 · 绑定本机</span>
       </div>
       <div className="af-card-b">
-        <div style={{ display: "flex", gap: "28px", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "var(--space-28)", alignItems: "center" }}>
           <div style={{ position: "relative", width: "104px", height: "104px", flex: "none" }}>
             <svg
               width="104"
@@ -972,7 +983,7 @@ function TempKeyCardLive() {
                 style={{
                   fontSize: "var(--fs-9)",
                   color: "var(--color-text-secondary)",
-                  marginTop: "2px",
+                  marginTop: "var(--space-2)",
                 }}
               >
                 剩余
@@ -999,7 +1010,7 @@ function TempKeyCardLive() {
                   style={{
                     fontSize: "var(--fs-11)",
                     color: "var(--color-text-secondary)",
-                    margin: "8px 0 14px",
+                    margin: "var(--space-8) 0 var(--space-14)",
                   }}
                 >
                   密钥前缀 {key.prefix} · 剩余 ≤ 120 s 自动轮换，旧密钥宽限 120 s
@@ -1011,13 +1022,13 @@ function TempKeyCardLive() {
                 style={{
                   fontSize: "var(--fs-13)",
                   color: "var(--color-text-secondary)",
-                  margin: "8px 0 14px",
+                  margin: "var(--space-8) 0 var(--space-14)",
                 }}
               >
                 密钥未就绪 · 等待首次生成（可点「立即刷新」立即建钥）
               </div>
             )}
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: "var(--space-10)", flexWrap: "wrap" }}>
               <Button variant="default" size="sm" onClick={copy}>
                 复制密钥
               </Button>
@@ -1036,7 +1047,7 @@ function TempKeyCardLive() {
                 style={{
                   fontSize: "var(--fs-11)",
                   color: "var(--color-text-secondary)",
-                  marginTop: "8px",
+                  marginTop: "var(--space-8)",
                 }}
               >
                 {hint}
@@ -1049,8 +1060,8 @@ function TempKeyCardLive() {
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            marginTop: "18px",
-            padding: "14px 18px",
+            marginTop: "var(--space-18)",
+            padding: "var(--space-14) var(--space-18)",
             border: "1px solid var(--color-border)",
             borderRadius: "4px",
             background: "var(--color-bg-surface)",
@@ -1063,7 +1074,7 @@ function TempKeyCardLive() {
               style={{
                 fontSize: "var(--fs-12)",
                 color: "var(--color-text-secondary)",
-                marginTop: "3px",
+                marginTop: "var(--space-3)",
               }}
             >
               剩余 ≤ 120 s 自动生成新钥 · 旧密钥宽限 120 s（宽限面由服务端承载）
@@ -1071,7 +1082,7 @@ function TempKeyCardLive() {
           </div>
         </div>
         {paused && (
-          <div className="af-alert af-alert-warn" style={{ margin: "16px 0 0" }}>
+          <div className="af-alert af-alert-warn" style={{ margin: "var(--space-16) 0 0" }}>
             <div className="af-alert-t">轮换状态：自动轮换已暂停</div>
             <div className="af-alert-b">
               存在待确认 /
@@ -1205,17 +1216,17 @@ function SlotCardLive() {
           </Button>
         </div>
       </div>
-      <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
+      <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
         {fresh && (
           <div
             style={{
               border: "1px solid var(--color-action-primary)",
               borderRadius: "4px",
-              padding: "14px 18px",
-              margin: "14px 0",
+              padding: "var(--space-14) var(--space-18)",
+              margin: "var(--space-14) 0",
               display: "flex",
               alignItems: "center",
-              gap: "14px",
+              gap: "var(--space-14)",
               flexWrap: "wrap",
             }}
           >
@@ -1235,7 +1246,14 @@ function SlotCardLive() {
             <span style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}>
               关闭后无法再次查看，请立即复制保存
             </span>
-            <div style={{ marginLeft: "auto", display: "flex", gap: "8px", alignItems: "center" }}>
+            <div
+              style={{
+                marginLeft: "auto",
+                display: "flex",
+                gap: "var(--space-8)",
+                alignItems: "center",
+              }}
+            >
               <Button variant="default" size="sm" onClick={copyFresh}>
                 {copied ? "已复制" : "复制"}
               </Button>
@@ -1246,7 +1264,7 @@ function SlotCardLive() {
           </div>
         )}
         {createErr && (
-          <div className="af-alert af-alert-warn" style={{ margin: "14px 0 0" }}>
+          <div className="af-alert af-alert-warn" style={{ margin: "var(--space-14) 0 0" }}>
             <div className="af-alert-t">生成被拒</div>
             <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
               {createErr}
@@ -1254,7 +1272,7 @@ function SlotCardLive() {
           </div>
         )}
         {loadErr && (
-          <div className="af-alert af-alert-warn" style={{ margin: "14px 0 0" }}>
+          <div className="af-alert af-alert-warn" style={{ margin: "var(--space-14) 0 0" }}>
             <div className="af-alert-t">槽位加载失败</div>
             <div className="af-alert-b af-mono" style={{ fontSize: "var(--fs-12)" }}>
               {loadErr}
@@ -1339,10 +1357,10 @@ function PauseCardStatic({
       style={{
         display: "flex",
         alignItems: "center",
-        gap: "18px",
-        padding: "18px 22px",
+        gap: "var(--space-18)",
+        padding: "var(--space-18) var(--space-22)",
         flexWrap: "wrap",
-        marginTop: "24px",
+        marginTop: "var(--space-24)",
       }}
     >
       <div style={{ flex: 1, minWidth: "240px" }}>
@@ -1351,7 +1369,7 @@ function PauseCardStatic({
           style={{
             fontSize: "var(--fs-12)",
             color: "var(--color-text-secondary)",
-            marginTop: "6px",
+            marginTop: "var(--space-6)",
           }}
         >
           暂停期间所有密钥（含全部固定密钥槽位与临时密钥）失效，对端无法发起投递
@@ -1421,10 +1439,10 @@ function PauseCardLive() {
       style={{
         display: "flex",
         alignItems: "center",
-        gap: "18px",
-        padding: "18px 22px",
+        gap: "var(--space-18)",
+        padding: "var(--space-18) var(--space-22)",
         flexWrap: "wrap",
-        marginTop: "24px",
+        marginTop: "var(--space-24)",
       }}
     >
       <div style={{ flex: 1, minWidth: "240px" }}>
@@ -1433,7 +1451,7 @@ function PauseCardLive() {
           style={{
             fontSize: "var(--fs-12)",
             color: "var(--color-text-secondary)",
-            marginTop: "6px",
+            marginTop: "var(--space-6)",
           }}
         >
           暂停期间所有密钥（含全部固定密钥槽位与临时密钥）失效，对端无法发起投递

@@ -65,7 +65,7 @@ const barWrap: React.CSSProperties = {
   borderRadius: "4px",
   background: "var(--color-bg-muted)",
   overflow: "hidden",
-  marginTop: "12px",
+  marginTop: "var(--space-12)",
 };
 
 export default function SessionCard() {
@@ -229,7 +229,7 @@ export default function SessionCard() {
   const phaseText = PHASE_TEXT[state];
 
   return (
-    <div data-demo="session-card" className="af-card" style={{ marginTop: "18px" }}>
+    <div data-demo="session-card" className="af-card" style={{ marginTop: "var(--space-18)" }}>
       <div className="af-card-h">
         <span className="af-card-t">传输会话</span>
         <span className="af-tag af-mono">{sessionId}</span>
@@ -290,7 +290,7 @@ export default function SessionCard() {
                 }}
               />
             </div>
-            <div style={{ marginTop: "10px" }}>
+            <div style={{ marginTop: "var(--space-10)" }}>
               <span className="af-badge af-badge-solid">
                 {pathType ? (PATH_LABEL[pathType] ?? pathType) : "选路中"}
               </span>
@@ -312,7 +312,12 @@ export default function SessionCard() {
                 resumeHint 横幅保持纯文案（下方既有渲染臂）。 */}
             {isTauri() && lastSendPaths !== null && (
               <div
-                style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px" }}
+                style={{
+                  marginTop: "var(--space-12)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "var(--space-10)",
+                }}
               >
                 <Button variant="default" size="sm" disabled={resuming} onClick={onResumeSend}>
                   {resuming ? "续传发起中…" : "继续发送"}
@@ -358,7 +363,12 @@ export default function SessionCard() {
                 拉起，壳内 recv 根目录源）；仅接收线（recvProgress 非空）与 Tauri 形态 */}
             {isTauri() && state === "completed" && recvProgress !== null && (
               <div
-                style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px" }}
+                style={{
+                  marginTop: "var(--space-12)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "var(--space-10)",
+                }}
               >
                 <Button variant="default" size="sm" disabled={opening} onClick={onOpenDir}>
                   {opening ? "打开中…" : "打开目录"}
@@ -407,7 +417,7 @@ export default function SessionCard() {
         {(state === "awaiting_consent" || state === "transferring") && <DegradeNarrative />}
 
         {resumeHint && (
-          <div className="af-annot" style={{ marginTop: "10px" }}>
+          <div className="af-annot" style={{ marginTop: "var(--space-10)" }}>
             {resumeHint}
           </div>
         )}
@@ -479,7 +489,7 @@ function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: st
               style={{
                 display: "flex",
                 justifyContent: "space-between",
-                gap: "12px",
+                gap: "var(--space-12)",
                 lineHeight: 1.8,
               }}
             >
@@ -499,7 +509,7 @@ function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: st
           ))}
         </div>
       )}
-      <div style={{ marginTop: "10px" }}>
+      <div style={{ marginTop: "var(--space-10)" }}>
         <span className="af-badge af-badge-solid">{pathText}</span>
       </div>
     </div>

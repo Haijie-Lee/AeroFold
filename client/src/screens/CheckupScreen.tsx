@@ -11,7 +11,7 @@ export function CheckupScreen() {
         <div
           className="af-card-b"
           style={{
-            padding: "32px 20px",
+            padding: "var(--space-32) var(--space-20)",
             textAlign: "center",
             color: "var(--color-text-secondary)",
           }}

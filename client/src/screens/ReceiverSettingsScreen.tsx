@@ -111,9 +111,9 @@ export function ReceiverSettingsScreen() {
           <div
             style={{
               display: "flex",
-              gap: "10px",
+              gap: "var(--space-10)",
               alignItems: "center",
-              marginBottom: "18px",
+              marginBottom: "var(--space-18)",
               flexWrap: "wrap",
             }}
           >
@@ -153,14 +153,14 @@ export function ReceiverSettingsScreen() {
               确认接收前校验剩余空间 ≥ 待收总量；不足则拒绝并提示更换路径
             </dd>
           </dl>
-          <div className="af-annot" style={{ marginTop: "14px" }}>
+          <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
             <b>修改路径的影响</b>：新会话用新路径；进行中会话继续写原路径；已有 .part
             与待续收会话保留在原路径；残留保留期默认 7 天。
           </div>
         </div>
       </div>
 
-      <div className="af-g2" style={{ marginTop: "24px" }}>
+      <div className="af-g2" style={{ marginTop: "var(--space-24)" }}>
         <div className="af-card" style={{ marginBottom: 0 }}>
           <div className="af-card-h">
             <span className="af-card-t">临时密钥参数</span>
@@ -180,7 +180,7 @@ export function ReceiverSettingsScreen() {
                     style={{
                       fontFamily: "var(--font-mono)",
                       fontSize: "var(--fs-13)",
-                      padding: "6px 10px",
+                      padding: "var(--space-6) var(--space-10)",
                       background: "var(--color-bg-surface)",
                       color: "var(--color-text-primary)",
                       border: "1px solid var(--color-border)",
@@ -197,7 +197,7 @@ export function ReceiverSettingsScreen() {
                     style={{
                       fontSize: "var(--fs-11)",
                       color: "var(--color-text-secondary)",
-                      marginLeft: "10px",
+                      marginLeft: "var(--space-10)",
                     }}
                   >
                     可调 1–60 分钟（常用档）
@@ -229,7 +229,7 @@ export function ReceiverSettingsScreen() {
         </div>
       </div>
 
-      <div className="af-card" style={{ marginTop: "24px" }}>
+      <div className="af-card" style={{ marginTop: "var(--space-24)" }}>
         <div className="af-card-h">
           <span className="af-card-t">服务器连接</span>
         </div>
@@ -245,7 +245,7 @@ export function ReceiverSettingsScreen() {
               {online === null ? "未连接" : online ? "已连接（心跳保活）" : "未连接"}
             </dd>
           </dl>
-          <div className="af-annot" style={{ marginTop: "14px" }}>
+          <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
             地址由首次引导的注册流程写入本机身份档；连接状态来自 presence 心跳。
           </div>
         </div>
