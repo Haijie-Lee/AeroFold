@@ -118,7 +118,7 @@ export function InboxScreen() {
             fontSize: "var(--fs-12)",
           }}
         >
-          {moreError.code}：{moreError.message}
+          {codeText(moreError.code)}：{moreError.message}
           <Button
             size="sm"
             variant="ghost"
@@ -276,7 +276,7 @@ export function InboxScreen() {
         <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
           {error ? (
             <div className="af-annot" role="alert">
-              <b>加载失败</b>（{error.code}）：{error.message}
+              <b>加载失败</b>（{codeText(error.code)}）：{error.message}
               <Button size="sm" style={{ marginLeft: "12px" }} onClick={() => void load()}>
                 重试
               </Button>
