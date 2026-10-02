@@ -1,0 +1,11 @@
+# SEC-03 dev/CI 冒烟覆盖层：base compose.yaml 不带机密默认值（生产漏覆盖 =
+# server 空值/默认值双重拒启）。本文件显式恢复 dev 默认并放行不安全默认检测
+# （AEROFOLD_ALLOW_INSECURE_DEFAULTS=1——secretGuard 的显式放行面）。
+# 用法：docker compose -f compose.yaml -f compose.dev.yaml up -d --wait
+# 字面量与 cmd/server/main.go devDefault* 常量同源（改须三处同窗）。
+services:
+  server:
+    environment:
+      AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-LS8+/OhaqHvpoRSpUhRzTRDwappYF15RGibnSd1isqQ=}
+      AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys=}
+      AEROFOLD_ALLOW_INSECURE_DEFAULTS: "1"

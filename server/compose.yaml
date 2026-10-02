@@ -1,7 +1,7 @@
 # AeroFold 服务端单机部署拓扑（SRS §7.1 控制面主机；NFR-5.1 Docker Compose 一键起）
 # 环境变量全部带 :- 默认值：无 .env 也能起（CI 冒烟即无 .env 运行）。
 # server 与 PG/Redis 的连线自 U-M1-02 起：DATABASE_URL 必填（默认指向同拓扑 postgres）。
-# dev 默认 AEROFOLD_AUTH_PRIVKEY / AEROFOLD_KEY_PEPPER 仅限本地与 CI 冒烟，生产必须覆盖（挂起④）。
+# SEC-03：本文件不带机密默认值——生产 .env 供值；本地/CI 冒烟叠加 compose.dev.yaml（显式 ALLOW=1）。8080 宿主绑定收 loopback（生产仅经 Caddy 对外；CI healthcheck 在容器内不受影响）。
 services:
   server:
     build:
@@ -18,15 +18,16 @@ services:
     environment:
       SERVER_ADDR: ":8080"
       DATABASE_URL: ${DATABASE_URL:-postgres://aerofold:aerofold_dev@postgres:5432/aerofold?sslmode=disable}
-      # base64std(32B ed25519 seed)，运行时 ed25519.NewKeyFromSeed（GC2）
-      AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-LS8+/OhaqHvpoRSpUhRzTRDwappYF15RGibnSd1isqQ=}
-      # ≥32 字节随机串（GC2）
-      AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys=}
+      # base64std(32B ed25519 seed)，运行时 ed25519.NewKeyFromSeed（GC2）；空=拒启（SEC-03）
+      AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-}
+      # ≥32 字节随机串（GC2）；空/过短=拒启（SEC-03）
+      AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-}
       # Redis presence 数据面（U-M1-03 R1）；REDIS_PASSWORD 默认空（redis:7-alpine 无密码）
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       # 会合面票据 key（U-M2-03 §3.7）：与 m2relay 同名同值 .env 同源；真实值永不
       # 进本文件（env 引用占位）。空 = relay-offer 503 + accept 推送跳过 + warn 一次
       M2RELAY_TICKET_KEY: ${M2RELAY_TICKET_KEY:-}
+      AEROFOLD_ALLOW_INSECURE_DEFAULTS: ${AEROFOLD_ALLOW_INSECURE_DEFAULTS:-}
       # G9 六项（默认值 = 组件出厂口径，plan §3.6）：
       AEROFOLD_WS_INBOUND_RATE: ${AEROFOLD_WS_INBOUND_RATE:-20}
       AEROFOLD_STUN_RATE: ${AEROFOLD_STUN_RATE:-10}
@@ -37,7 +38,7 @@ services:
       # 真值由部署侧 .env 提供（U-M2-03 T6 ①幂等落值步）
       AEROFOLD_PUBLIC_ORIGIN: ${AEROFOLD_PUBLIC_ORIGIN:-}
     ports:
-      - "8080:8080" # 开发/冒烟直连端口；生产仅经 Caddy 对外
+      - "127.0.0.1:8080:8080" # 开发/冒烟直连端口（宿主仅 loopback——SEC-03 收口，ECS override 已同值核实）；生产仅经 Caddy
       - "3478:3478/udp" # STUN 观测双口（U-M2-03 §3.7）；ECS 安全组放行为用户侧动作
       - "3479:3479/udp"
     healthcheck:

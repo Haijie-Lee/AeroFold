@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: compose up --wait
-        run: docker compose -f server/compose.yaml up -d --wait --wait-timeout 120
+        run: docker compose -f server/compose.yaml -f server/compose.dev.yaml up -d --wait --wait-timeout 120
       - name: health / metrics assertions（U-M1-01 门证据实录来源）
         run: |
           set -e
@@ -52,7 +52,7 @@ jobs:
           [ "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/)" = "404" ]
       - name: compose down
         if: always()
-        run: docker compose -f server/compose.yaml down -v
+        run: docker compose -f server/compose.yaml -f server/compose.dev.yaml down -v
 
   # U-M1-02 Task 1：数据层集成冒烟（本地无 Docker，迁移正确性由此 job 验证）
   integration:

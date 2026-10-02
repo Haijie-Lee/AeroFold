@@ -3,6 +3,7 @@
 > **何时跑**：server/** 任何 merge 到 main 之后（本 runbook 立项原因 = 2026-09-29 history 端点合入后未重部署，生产 404 漂移一整天，见 docs/TODO.md 2026-09-29 行）。
 > **生产形态**：阿里云北京 ECS `203.0.113.10`（ssh 别名 `ecs-prod`，root，~/.ssh/config 已配）；部署根 `/opt/aerofold`——**文件拷贝式部署，不是 git 仓**；容器栈 = docker compose（项目名 server， working_dir `/opt/aerofold/server`）。
 > 实证：2026-09-29 history 端点部署即用本 runbook 步骤原样跑通。
+> SEC-03 起 base compose 不带机密默认：本地冒烟 = `docker compose -f compose.yaml -f compose.dev.yaml up -d --wait`；ECS 部署流不变（.env 供值，核实实录 2026-10-02）。
 
 ## 0. 前置（10 秒）
 
