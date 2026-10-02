@@ -458,3 +458,34 @@ func TestStartSTUNAltPair(t *testing.T) {
 		t.Fatalf("respond 增量 = %v, want 0", got)
 	}
 }
+
+// TestSecretGuard SEC-03：compose dev 内置默认机密（随仓公开）命中即拒启——
+// 显式 AEROFOLD_ALLOW_INSECURE_DEFAULTS=1 才放行（CI 冒烟/本地 dev）；
+// 非默认值静默通过（生产零噪）。
+func TestSecretGuard(t *testing.T) {
+	cases := []struct {
+		name         string
+		priv, pepper string
+		allow        string
+		wantErr      bool
+	}{
+		{"both default no allow", devDefaultAuthPrivkey, devDefaultKeyPepper, "", true},
+		{"priv default only", devDefaultAuthPrivkey, "real-pepper-32-bytes-xxxxxxxxx", "", true},
+		{"pepper default only", "realprivkeynotdefaultvalue", devDefaultKeyPepper, "", true},
+		{"both default with allow", devDefaultAuthPrivkey, devDefaultKeyPepper, "1", false},
+		{"real secrets", "realprivkeynotdefaultvalue", "real-pepper-32-bytes-xxxxxxxxx", "", false},
+		{"empty priv still guarded by empty-check upstream", "", "real-pepper-32-bytes-xxxxxxxxx", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AEROFOLD_ALLOW_INSECURE_DEFAULTS", tc.allow)
+			err := secretGuard(tc.priv, tc.pepper)
+			if tc.wantErr && err == nil {
+				t.Fatalf("want error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("want nil, got %v", err)
+			}
+		})
+	}
+}

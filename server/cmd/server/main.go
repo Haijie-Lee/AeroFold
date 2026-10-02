@@ -79,6 +79,30 @@ func envInt(key string, fallback int) int {
 	return v
 }
 
+// devDefaultAuthPrivkey/devDefaultKeyPepper = compose.dev.yaml 内置 dev 默认值
+// （随仓公开——SEC-S1：仅本地/CI 冒烟可用，命中即拒启；字面量三处同源：
+// 本文件 / server/compose.dev.yaml / 历史 compose.yaml 旧值，改须三处同窗）。
+const (
+	devDefaultAuthPrivkey = "LS8+/OhaqHvpoRSpUhRzTRDwappYF15RGibnSd1isqQ="
+	devDefaultKeyPepper   = "AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys="
+)
+
+// secretGuard SEC-03 默认机密闸：两秘密任一命中公开 dev 默认且未显式
+// AEROFOLD_ALLOW_INSECURE_DEFAULTS=1 = 拒启（返回错误）。空值不放行——空值
+// fail-fast 由既有空检查承担（本闸只管「有值但是公开默认值」的漏覆盖面）。
+func secretGuard(privB64, pepper string) error {
+	if os.Getenv("AEROFOLD_ALLOW_INSECURE_DEFAULTS") == "1" {
+		return nil
+	}
+	if privB64 == devDefaultAuthPrivkey {
+		return errors.New("AEROFOLD_AUTH_PRIVKEY is the public dev default; set a real secret, or AEROFOLD_ALLOW_INSECURE_DEFAULTS=1 for local/CI smoke only")
+	}
+	if pepper == devDefaultKeyPepper {
+		return errors.New("AEROFOLD_KEY_PEPPER is the public dev default; set a real secret, or AEROFOLD_ALLOW_INSECURE_DEFAULTS=1 for local/CI smoke only")
+	}
+	return nil
+}
+
 // parseStunPorts 解析 AEROFOLD_STUN_PORTS（逗号分隔）：空白裁剪、空项与
 // 非 1-65535 条目丢弃（canonical 十进制回填防 "03478" 进 offer 载荷）。
 // raw 为空 → 出厂默认双口；全部条目无效 → 空 slice，调用方据此降级禁用观测面。
@@ -234,6 +258,11 @@ func main() {
 	pepper := os.Getenv("AEROFOLD_KEY_PEPPER")
 	if len(pepper) < 32 {
 		logger.Error("AEROFOLD_KEY_PEPPER is required (at least 32 bytes)")
+		os.Exit(1)
+	}
+	// SEC-03 默认机密闸：公开默认值漏覆盖即拒启（显式 ALLOW 才放行——dev/CI）
+	if err := secretGuard(privB64, pepper); err != nil {
+		logger.Error("insecure default secret refused", "err", err)
 		os.Exit(1)
 	}
 	keySvc := &keys.Service{DB: pool, Hasher: &keys.Hasher{Pepper: []byte(pepper)}}
