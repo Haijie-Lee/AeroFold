@@ -402,6 +402,7 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
     let rx_task = tokio::spawn(fake_receiver(qconn_guest, shared.clone()));
     let send_task = tokio::spawn(run_send(
         qconn_host,
+        None::<tokio::io::DuplexStream>,
         SESSION,
         manifest,
         cache,

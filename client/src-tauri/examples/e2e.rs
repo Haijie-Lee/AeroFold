@@ -893,6 +893,7 @@ async fn cmd_loop(cli: Cli) -> Report {
     let (send_res, recv_res) = tokio::join!(
         run_send(
             Box::into_pin(ra),
+            None::<tokio::io::DuplexStream>,
             &session_id,
             manifest,
             cache,
@@ -1076,6 +1077,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
         tokio::join!(
             run_send(
                 host_q,
+                None::<tokio::io::DuplexStream>,
                 &session_id,
                 manifest,
                 cache,
@@ -1113,6 +1115,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
         tokio::join!(
             run_send(
                 host_conn,
+                None::<tokio::io::DuplexStream>,
                 &session_id,
                 manifest,
                 cache,
@@ -1280,6 +1283,7 @@ async fn cmd_sender(cli: Cli) -> Report {
         t0 = Instant::now();
         run_send(
             q,
+            None::<tokio::io::DuplexStream>,
             &session_id,
             manifest,
             cache,
@@ -1303,6 +1307,7 @@ async fn cmd_sender(cli: Cli) -> Report {
         t0 = Instant::now();
         run_send(
             conn,
+            None::<tokio::io::DuplexStream>,
             &session_id,
             manifest,
             cache,
@@ -1411,6 +1416,7 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
         t0 = Instant::now();
         run_send(
             q,
+            None::<tokio::io::DuplexStream>,
             &session_id,
             manifest,
             cache,
@@ -1424,6 +1430,7 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
         t0 = Instant::now();
         run_send(
             conn,
+            None::<tokio::io::DuplexStream>,
             &session_id,
             manifest,
             cache,

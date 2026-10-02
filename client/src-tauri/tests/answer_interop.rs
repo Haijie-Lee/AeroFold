@@ -397,6 +397,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
     let s_sink = SendCollect::default();
     let send_task = tokio::spawn(run_send(
         qconn_host,
+        None::<tokio::io::DuplexStream>,
         SESSION_RING,
         manifest,
         cache,
@@ -531,6 +532,7 @@ async fn guest_relay_path_memory_pair_run_send_run_recv_ring() {
     let r_sink = RecvCollect::default();
     let send_task = tokio::spawn(run_send(
         Box::into_pin(ra),
+        None::<tokio::io::DuplexStream>,
         SESSION_RELAY,
         manifest,
         cache,

@@ -319,6 +319,7 @@ async fn scenario1_happy_path_single_file_11_chunks() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-happy",
         manifest,
         cache.clone(),
@@ -414,6 +415,7 @@ async fn scenario2_bitmap_intersection_sends_only_missing() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-inter",
         manifest,
         cache,
@@ -470,6 +472,7 @@ async fn scenario3_lost_ack_triggers_backoff_retransmit() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-retry",
         manifest,
         cache,
@@ -548,6 +551,7 @@ async fn scenario4_source_moved_resumes_from_mirror_cache() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-resume",
         manifest.clone(),
         cache.clone(),
@@ -584,6 +588,7 @@ async fn scenario4_source_moved_resumes_from_mirror_cache() {
     let (a2, b2) = duplex(64 * 1024);
     let sender2 = tokio::spawn(run_send(
         a2,
+        None::<tokio::io::DuplexStream>,
         "sess-resume",
         manifest,
         cache.clone(),
@@ -657,6 +662,7 @@ async fn scenario5_multi_file_window_independent_and_id_order() {
     let (a, b) = duplex(64 * 1024);
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-multi",
         manifest,
         cache,
@@ -744,6 +750,7 @@ async fn scenario6_verify_fail_cycle_refills_from_refreshed_bitmap() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-verify",
         manifest,
         cache,
@@ -821,6 +828,7 @@ async fn scenario7_cache_low_space_fails_before_first_frame() {
     let (a, mut peer) = duplex(64 * 1024);
     let err = run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-low",
         manifest,
         cache,
@@ -874,6 +882,7 @@ async fn scenario8_never_acked_chunk_ends_in_retries_exhausted() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-exhaust",
         manifest,
         cache,
@@ -953,6 +962,7 @@ async fn scenario9_retry_backoff_sequence_upgrades_per_c8() {
     };
     let sender = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         "sess-backoff",
         manifest,
         cache,

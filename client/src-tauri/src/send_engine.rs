@@ -472,6 +472,17 @@ pub async fn start_send(
         )
     };
 
+    // T2 件③ ctrl 优先通道接线（relay 腿）：Option 直传禁 unwrap——None 时引擎兜底
+    // bulk=FIFO 现行为（静默降级非 panic）；strict QUIC 腿无 ctrl 面 → None。
+    // 收益边界（KI-021 修法①）：优先通道消除本地 pipe 排队分量（PIPE_CAP×帧）；服务端
+    // 整形队列对密文的延迟不可优先级化（E2E），残余由 product_send_config ack_timeout=90s
+    // 吸收。生命周期契约（T2a 审查裁定）：ctrl 句柄与 stream 同存亡——ctrl_writer 随 conn
+    // 同一 spawn 闭包持至 run_send 终局，禁中途 drop/shutdown。
+    let ctrl_writer = match &conn {
+        SendConn::Relay(c) => c.control_writer(),
+        SendConn::Quic(_) => None,
+    };
+
     // 先在册后 spawn：start_send 返回即 running（T3 触发闸时序判据 R-3）
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
     sends().lock().unwrap().insert(
@@ -494,7 +505,7 @@ pub async fn start_send(
             _ = cancel_rx => mark_done(&short),
             // 终态臂：send-report 载荷（C-3 终两行）→ relay-usage 上报（C-5，串行 await
             // 于本臂，不另 spawn）
-            r = run_send(conn, &session_id, manifest, cache, prior, product_send_config(), sink) => {
+            r = run_send(conn, ctrl_writer, &session_id, manifest, cache, prior, product_send_config(), sink) => {
                 mark_done(&short);
                 // C-5 bytes 分支（彩排 F14）：Ok → 引擎权威 report.bytes_confirmed；
                 // Err → 壳层累计表当前值。先 emit 终态再上报：退避最长 21s，禁拖延 UI 终态

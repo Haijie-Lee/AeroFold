@@ -644,6 +644,7 @@ async fn ki021_leg(
     // 只有 ack_timeout，其余形状保持保真
     let report = run_send(
         conn,
+        None::<tokio::io::DuplexStream>,
         tag,
         manifest,
         cache,
