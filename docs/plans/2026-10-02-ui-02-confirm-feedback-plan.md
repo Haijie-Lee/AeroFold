@@ -44,15 +44,15 @@
 
 | 契约 | 定义 | 消费 |
 |---|---|---|
-| `ConfirmDialog.tsx` | props `{open: boolean; onOpenChange: (o: boolean) => void; title: string; description: string; confirmLabel: string; cancelLabel: string; onConfirm: () => void; busy?: boolean}`；Radix 四件套沿 AwaitingConsentDialog :209-226 结构；Overlay/Content 样式沿其内联形态复用；确认=`<Button variant="danger" disabled={busy}>`、取消=`<Button variant="ghost">`；aria-describedby={undefined} 同先例 | T1 产、T2 三处消费 |
+| `ConfirmDialog.tsx` | props `{open: boolean; onOpenChange: (o: boolean) => void; title: string; description: string; confirmLabel: string; cancelLabel: string; onConfirm: () => void; busy?: boolean}`；Radix 四件套沿 AwaitingConsentDialog :209-226 结构；Overlay/Content 样式沿其内联形态复用（样式定义上翻至 :209 前实读）；description 以普通 `<p>` 呈现（**非 Dialog.Description——沿先例 aria-describedby={undefined}，彩排裁定**）；确认=`<Button variant="danger" disabled={busy}>`、取消=`<Button variant="ghost">` | T1 产、T2 三处消费 |
 | `Button` danger variant | Button.tsx variant 联合类型加 `"danger"` → class `af-btn-danger` | T1 产、ConfirmDialog 消费 |
 | `.af-btn-danger` | app.css 新类：`background: var(--color-state-danger); color: var(--color-text-inverse);` + `:hover { background: var(--color-state-danger-hover); }`（尺寸/圆角/padding 沿 .af-btn 基类继承——实读基类确认无冲突） | T1 |
 | `--color-state-danger-hover` | design-tokens.css 新行（值=--c-red 系派生，实读 :15 区后定——如 `var(--c-red)` 加深需 color-mix 或取既有深红变量，报告申报依据） | T1 |
 | `--color-dropzone-drag` | design-tokens.css 新行 `--color-dropzone-drag: color-mix(in srgb, var(--c-blue) 12%, transparent);` | T3 |
 | `.af-dropzone.is-dragover` | app.css 新类：`background: var(--color-dropzone-drag);`（border 零动） | T3 产、SendScreen 消费 |
-| SessionCard 接入 | `confirmAction: "send" \| "recv" \| null` 态；按钮 onClick 改 `setConfirmAction(...)` 开弹窗；ConfirmDialog onConfirm=`() => { const a = confirmAction; setConfirmAction(null); if (a === "send") onCancel(); else if (a === "recv") onCancelRecv(); }`；busy=cancelling | T2 |
-| SendScreen 接入 | 清空按钮 onClick 改开弹窗（confirmOpen 态）；onConfirm=clearFiles 原函数零改 | T2 |
-| ReceiveScreen 接入 | 刷新按钮 onClick 改开弹窗；onConfirm=rotate 原函数零改；busy=rotating | T2 |
+| SessionCard 接入 | `confirmAction: "send" \| "recv" \| null` 态；**单枚双态按钮（:229 recvProgress 三元选 handler——彩排实读修正）**：onClick 改 `setConfirmAction(recvProgress ? "recv" : "send")` 开窗；ConfirmDialog `open={confirmAction !== null}`；onConfirm=`() => { const a = confirmAction; setConfirmAction(null); if (a === "send") onCancel(); else if (a === "recv") onCancelRecv(); }`；busy=cancelling | T2 |
+| SendScreen 接入 | 清空按钮 onClick 改 `setClearOpen(true)`（clearOpen 态）；ConfirmDialog onConfirm=**`() => { setClearOpen(false); clearFiles(); }`（彩排④补：受控弹窗确认后须显式关窗——原函数零改以包裹层达成）** | T2 |
+| ReceiveScreen 接入 | 刷新按钮 onClick 改 `setRotateOpen(true)`（rotateOpen 态）；onConfirm=`() => { setRotateOpen(false); rotate(); }`（同上包裹层）；busy=rotating | T2 |
 
 ## 任务块
 
@@ -75,7 +75,7 @@
 1. SessionCard：confirmAction 态+两按钮 onClick 改开窗+ConfirmDialog 挂载（契约逐字；**onCancel/onCancelRecv 函数体零改动**——UI-01 catch 链保持）。
 2. SendScreen：清空按钮（:422-429）onClick 改开窗；confirmOpen 态+ConfirmDialog 挂载；clearFiles 零改。
 3. ReceiveScreen：刷新按钮（:1014-1016）onClick 改开窗；busy=rotating；rotate 零改。
-4. 验证：tsc/lint EXIT=0；`grep -c 'ConfirmDialog' src/components/session/SessionCard.tsx src/screens/SendScreen.tsx src/screens/ReceiveScreen.tsx` 各 ≥1（基线 0）；**原 handler 零改锚**：`git diff <T1head>..HEAD -- client/src/state/store.ts` 空输出（clearFiles 在 store）+报告论证 onCancel/onCancelRecv/rotate 函数体 diff 零行。
+4. 验证：tsc/lint EXIT=0（**grep 锚均自 client/ 目录跑，cwd=client**）；`grep -c 'ConfirmDialog' src/components/session/SessionCard.tsx src/screens/SendScreen.tsx src/screens/ReceiveScreen.tsx` 各 ≥1（基线 0）；**原 handler 零改锚**：`git diff <T1 的 commit hash>..HEAD -- client/src/state/store.ts` 空输出（clearFiles 在 store）+报告论证 onCancel/onCancelRecv/rotate 函数体 diff 零行。
 5. commit：`fix(UI-02): 三处危险动作二次确认接入（取消传输/全部清空/立即刷新废钥——UI-4；handler 链零改动）`，add 显式路径三文件。
 技能消费: [同 T1 三件]
 
@@ -104,6 +104,14 @@ coding-forge 路径；串行 T1→T2→T3（T2/T3 依赖 T1 组件仅 T2；T3 �
 | 弹窗与既有状态竞态 | busy 未接 | 连点双触发 | 可逆 | busy 沿既有 pending 形态 |
 | GUI 观感未验 | 无 GUI 门 | 弹窗/反馈观感未知 | 挂起 | 挂起项① |
 
-## 技能消费裁定
+## 技能消费裁定（工序 4 彩排回写，2026-10-02）
 
-（占位——工序 4 彩排后回写）
+| 任务 | 建议 | 裁定 | 理由 |
+|---|---|---|---|
+| T1-T3 | verification-before-completion | 采用（预绑定，零降档） | exit 0+grep 计数=evidence-before-claims；G6 收口门同构 |
+| T1-T3 | flash-model-code-discipline | 采用（预绑定，两步法注入 dispatch） | 纪律 1/4/5 全命中（JSX 属性级改/CSS 嵌套/style→className 替换） |
+| T1-T3 | test-driven-development | 降档采用（RED=锚基线实跑，GREEN=改后达标；**brief 显式声明禁新建测试文件**） | 前端零测试框架（G4）；防弱执行者机械建测试基建 |
+| T1-T3 | code-review | 非 skill 消费 | 审查席=caliber:code-reviewer subagent（Focus①-⑤ 输入） |
+| 编排层 | executing-plans | 弃用（配额降级 inline 时整卷启用；账本仍落 .caliber/exec/ 禁建 .superpowers/ 树） | 与 coding-forge 编排互斥 |
+
+彩排点位全处置：**④1**（T2 两屏确认后关窗拍补——包裹层达成 handler 零改）｜②6（danger-hover 取值=有意申报制（Focus⑤）/Description=普通 `<p>` 裁定/SessionCard open 表达式逐字/cwd=client/T1head=T1 hash 注明/双态按钮措辞修正）｜③0｜行号漂移 ±1-4 均在范围锚内。审计文件：本节内联。
