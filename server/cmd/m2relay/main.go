@@ -371,8 +371,8 @@ func (m *promMetrics) setBreakerGauge(open bool) {
 // breaker env 三件出厂默认（SEC-05 出厂值批：BYTES_PER_S 由默认 off 改默认开；显式 0=off 逃生口保留）
 const (
 	defaultBreakerBytesPerS int64 = 250000000 // 2Gbps：>单 IP 合法上界（32 连≈16 会话×12.5MB/s=200MB/s），正常负载不误触（SEC-S5）
-	defaultBreakerWindowS         = 10
-	defaultBreakerMinOpenS        = 30
+	defaultBreakerWindowS   int64 = 10
+	defaultBreakerMinOpenS  int64 = 30
 )
 
 // SEC-05 四件出厂默认（per-IP 并发闸 + 会话上报；同 breaker 常量块风格）

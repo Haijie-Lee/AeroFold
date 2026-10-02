@@ -12,8 +12,12 @@ import (
 
 func TestIPGateCapRelease(t *testing.T) {
 	g := newIPGate(2)
-	if !g.acquire("1.1.1.1") || !g.acquire("1.1.1.1") {
-		t.Fatal("first two acquires must pass under limit 2")
+	// 两次 acquire 语义有状态（各耗一格）但实参同文——SA4000 要求拆语句
+	if !g.acquire("1.1.1.1") {
+		t.Fatal("first acquire must pass under limit 2")
+	}
+	if !g.acquire("1.1.1.1") {
+		t.Fatal("second acquire must pass under limit 2")
 	}
 	if g.acquire("1.1.1.1") {
 		t.Fatal("third acquire over limit 2 must fail")

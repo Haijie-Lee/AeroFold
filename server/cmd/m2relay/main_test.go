@@ -369,8 +369,12 @@ func TestPairPerIPGate429(t *testing.T) {
 		r.Header.Set("X-Forwarded-For", "9.9.9.9")
 		return r
 	}
-	if !g.acquire("9.9.9.9") || !g.acquire("9.9.9.9") {
-		t.Fatal("placeholder acquires must pass under limit 2")
+	// 两次 acquire 语义有状态（各耗一格）但实参同文——SA4000 要求拆语句
+	if !g.acquire("9.9.9.9") {
+		t.Fatal("first placeholder acquire must pass under limit 2")
+	}
+	if !g.acquire("9.9.9.9") {
+		t.Fatal("second placeholder acquire must pass under limit 2")
 	}
 	rec := httptest.NewRecorder()
 	a.handlePair(rec, req())

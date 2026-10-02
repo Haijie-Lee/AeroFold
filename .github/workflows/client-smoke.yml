@@ -23,8 +23,21 @@ on:
 jobs:
   client-smoke:
     runs-on: ubuntu-latest
+    # CI 瘠身两件（2026-10-03 首跑实证：src-tauri Linux debug 构建吃穿 runner 磁盘，
+    # rustc-LLVM "No space left on device" 死于 gio/gtk-sys 编译）：
+    #   DEBUG=0 去 debuginfo + INCREMENTAL=0 去增量工件——target 体积砍半以上
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
+      # runner 预装大件回收（~25G：dotnet SDK/android SDK/ghc 等，本 job 全用不到）
+      - name: Reclaim runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af > /dev/null 2>&1 || true
+          df -h /
       - uses: dtolnay/rust-toolchain@stable
       # AC-03/08/09/11 probe 的 go 面需要工具链（integration 无 PG 环境按设计 SKIP→BLOCKED-ENV）
       - uses: actions/setup-go@v5
