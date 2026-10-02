@@ -13,7 +13,9 @@
     "windows": [
       { "label": "main", "title": "AeroFold", "width": 1200, "height": 800, "resizable": true }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost http: https: ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    }
   },
   "bundle": {
     "active": true,

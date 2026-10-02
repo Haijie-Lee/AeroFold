@@ -103,6 +103,11 @@ impl Identity {
 
     /// 持久化：dir 不存在则建；unix 0600（身份文件=私钥等价物）。Windows 注记：
     /// 无 chmod 等价面，0600 语义由用户目录默认 ACL 承担（C-10 注记位）。
+    /// SEC-C4 原子写（SEC-06）：tmp 同目录写 → 0600 落 tmp → rename 替换既有件
+    /// （同卷 rename 两平台原子，std rename 带 REPLACE 语义）——fs::write 直写的
+    /// 撕裂窗（读到半份 JSON → Corrupt → 禁重建 → 强制重注册失联）就此闭合。
+    /// 并发 save = 后写者整份胜出：单进程仅 token 域可变（rest.rs refresh），
+    /// 落败 token 是仍有效的 10min JWT，401 自愈刷新——无锁 RMW 裁定良性。
     pub fn save(&self, dir: &Path) -> Result<(), IdentityError> {
         fs::create_dir_all(dir)?;
         let file = IdentityFile {
@@ -115,12 +120,14 @@ impl Identity {
         };
         let json = serde_json::to_string_pretty(&file)?;
         let path = dir.join(IDENTITY_FILE);
-        fs::write(&path, json)?;
+        let tmp = dir.join(format!("{IDENTITY_FILE}.tmp"));
+        fs::write(&tmp, &json)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
         }
+        fs::rename(&tmp, &path)?;
         Ok(())
     }
 }
@@ -235,6 +242,25 @@ mod tests {
         assert_eq!(loaded.token, id.token);
         assert_eq!(loaded.server, id.server);
         assert_eq!(loaded.registered_at, id.registered_at);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ②b SEC-C4 原子写形态：save 后无 .tmp 残留（rename 消费）、双写幂等
+    /// （覆写既有件成功且终件可回读——并发 save 后写胜出面的最小钉）。
+    #[test]
+    fn save_atomic_no_tmp_residue_and_idempotent() {
+        let dir = temp_dir("atomic");
+        let id = sample_identity();
+        id.save(&dir).unwrap();
+        assert!(
+            !dir.join(format!("{IDENTITY_FILE}.tmp")).exists(),
+            "tmp 必须被 rename 消费，残留即撕裂窗复现面"
+        );
+        id.save(&dir).unwrap();
+        assert!(
+            load_or_none(&dir).unwrap().is_some(),
+            "覆写后终件必须可回读（后写整份胜出）"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
