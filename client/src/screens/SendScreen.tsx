@@ -435,11 +435,10 @@ export function SendScreen() {
             <div className="af-card-b">
               <div
                 data-demo="dropzone"
-                className="af-dropzone"
+                className={dragOver ? "af-dropzone is-dragover" : "af-dropzone"}
                 role="button"
                 tabIndex={0}
                 aria-label="拖拽或点击选择文件"
-                style={dragOver ? { borderColor: "var(--color-action-primary)" } : undefined}
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDragOver(true);

@@ -293,6 +293,10 @@
     color: var(--color-text-primary);
     background: var(--color-bg-surface);
   }
+  /* 拖拽悬停态：背景反馈而非 border 变色（border 零动避布局位移）；(0,2,0) 特异性覆盖基类 background */
+  .af-dropzone.is-dragover {
+    background: var(--color-dropzone-drag);
+  }
   .af-dropzone-big {
     font-family: var(--font-display);
     font-size: var(--fs-22);
