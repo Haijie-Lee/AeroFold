@@ -71,7 +71,7 @@
 画像: 性质=重构; 难度=机械大面积; 领域词=[token, spacing, var, 差集]
 
 1. design-tokens.css 刻度区补 9 行（--space-2/3/6/10/14/18/20/22/28: Npx 形态沿现刻度文风）；15 文件 139 行内联间距值替换 var(--space-N)（0/auto 不动；非间距 px 零触碰；已 var 15 行不动）。
-2. 验证：tsc/lint EXIT=0；`grep -rnE '(padding|margin|gap)(Top|Bottom|Left|Right|Block|Inline)?:' src --include='*.tsx' | grep -v 'var(' | wc -l` =**9**（基线 139；余 9=纯 0 值豁免行，D-E 清单）；`grep -rn 'var(--space' src --include='*.tsx' | wc -l` =**130**（基线 0；139−9 纯零行=130 替换行，shorthand 多值行计 1）；`grep -c '\-\-space' src/tokens/design-tokens.css` =基线+9（现跑记底）；prettier --check 15 文件净。
+2. 验证：tsc/lint EXIT=0；`grep -rnE '(padding|margin|gap)(Top|Bottom|Left|Right|Block|Inline)?:' src --include='*.tsx' | grep -v 'var(' | wc -l` =**11**（基线 139；余 11=纯 0 值豁免 9 行+`marginLeft: "auto"` 类 auto 行 2 行——**T3 实测口径修正**：原期望 9，prettier 拆行后 auto 独行入余量，D-E「auto 逐字保留」语义下 11 为真值）；`grep -rn 'var(--space' src --include='*.tsx' | wc -l` =**134**（基线 0；130 替换行经 prettier 拆行后 134 var 行——V6/G6 格式硬闸优先于行数锚）；`grep -c '\-\-space' src/tokens/design-tokens.css` =基线+9（现跑记底）；prettier --check 16 文件净。
 3. commit：`refactor(UI-05): 间距 token 化——差集 9 刻度入 design-tokens+139 行内联裸值全量替换 var(--space-N) 逐字等值（UI-13）`。
 
 ### T4 — af-brow 死 CSS 删+tauri minWidth 720
