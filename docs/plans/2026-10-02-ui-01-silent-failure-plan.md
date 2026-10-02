@@ -45,13 +45,14 @@
 
 | 契约 | 定义 | 消费 |
 |---|---|---|
-| `wsHealth: "connecting" \| "up" \| "down"` | store.ts useSessionStore 新字段（初值 "connecting"；set 形态沿 zustand 既有 `useSessionStore.setState`） | T5 产（store+ws.ts 上报）、ConnectionBanner+测试锚消费 |
-| `ConnectionBanner.tsx` | client/src/components/ui/ 新组件：直读 `useSessionStore((s) => s.wsHealth)`，仅 `=== "down"` 渲染；横幅文案「与服务器的连接已断开，正在重连…」；无 props | T5 产、App.tsx 挂载消费 |
-| errCode 局部态 | `const [errCode, setErrCode] = useState<string | null>(null)`（各组件局部；失败 set 错误串；成功/新操作 setErrCode(null)）；展示「（操作失败：${errCode}）」 | T1/T2/T3 各自局部，无跨文件共享 |
-| 三开关回滚形态 | setX(next) 乐观置位 → invoke → `.catch((e) => { setX(!next); setErrCode(String(e).slice(0, 80)) })` | T1 |
-| reject 留窗形态 | reject 失败：不清 incomingRequest、setRejectErr(错误串)、按钮回可点；仿 accept 臂 offerError 结构 | T3 |
-| null 三分支形态 | `paused === null ? "连接中 · 状态读取中" : paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"`（Settings 同构：null→「连接中」） | T1（Settings 半）/T4（Receive 半） |
-| 负锚清单（基线值） | `.catch(() => {})` in SettingsScreen = 3→0；`remind` in SendScreen+store.ts = 4→0 | T1/T6 |
+| `wsHealth: "connecting" \| "up" \| "down"` | store.ts useSessionStore 新字段（初值 "connecting"；**写法=消费侧 `useSessionStore.getState().set({ wsHealth: ... })`——仓库既有形态 store.ts:183，无具名 action**） | T5 产（store+ws.ts 上报）、ConnectionBanner+测试锚消费 |
+| ws.ts 上报点 | **"up"=onopen（:148 区，传输层语义与横幅文案一致——Ruling U4）**；"down"=既有三断线点 :212/:225/:241（receiverOnline=false 行同点同步，语义分离不动） | T5 |
+| `ConnectionBanner.tsx` | client/src/components/ui/ 新组件：直读 `useSessionStore((s) => s.wsHealth)`，仅 `=== "down"` 渲染；横幅文案「与服务器的连接已断开，正在重连…」；无 props；挂载点=App.tsx header 区 PresenceIndicator 邻域（**实读布局定形，报告申报**） | T5 产、App.tsx 挂载消费 |
+| errCode 局部态 | `const [errCode, setErrCode] = useState<string | null>(null)`（各组件局部）；**错误串转换沿目标文件既有形态（SessionCard 先例=toCmdError+maskSids 脱敏，禁 `String(e)` 直显——Ruling U3：仓库脱敏纪律压倒本 plan 原拟 slice(0,80)）**；成功/新操作清位 | T1/T2/T3 各自局部，无跨文件共享 |
+| 三开关回滚形态 | setX(next) 乐观置位 → invoke → `.catch` 内 `setX(!next)`+错误转换 setErrCode（转换形态见 errCode 行——U3） | T1 |
+| reject 留窗形态 | reject 失败：**不清 incomingRequest（留窗）；setPending(false) 复位（按钮回可点）**；setRejectErr(转换后错误串)；成功路径才清窗。仿 accept 臂 offerError 结构（Ruling：失败路径 pending 必复位——防卡死歧义） | T3 |
+| null 三分支形态 | `paused === null ? "连接中 · 状态读取中" : paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"`（Settings 同构：null→「连接中」，**StatusDot 用既有 "pending" 态——Ruling 采纳彩排 #6**） | T1（Settings 半）/T4（Receive 半） |
+| 负锚清单（基线值——彩排实跑修正） | `.catch(() => {})` in SettingsScreen：基线 **4**（:38 getServerBase 第四处，Ruling U1 划界不动）→ 目标 **1**；`remind` in client/src（case-sensitive）：基线 **SendScreen 2 行**（store.ts:186 无 ASCII remind，中文句）→ 目标 0 | T1/T6 |
 
 ## 任务块
 
@@ -59,9 +60,9 @@
 
 画像: 性质=修bug; 难度=机械; 领域词=[SettingsScreen, toggle, errCode, 回滚, null 态]
 
-1. SettingsScreen.tsx:48-63 toggleSwitch 三分支改造（契约矩阵「三开关回滚形态」逐字）：三处 `.catch(() => {})` → 回滚+setErrCode；组件头加 errCode 局部态；渲染面在开关组下方加一行 `{errCode !== null && <p>（操作失败：{errCode}）</p>}`（样式沿 PauseCardLive errCode 行的既有类——实读该行样式类名复用）。
-2. :109-110 online 三元改三分支（契约矩阵逐字）：null→「连接中」（StatusDot 用 offline 态样式即可——不加新视觉态）。
-3. 验证：`cd client && npx tsc --noEmit; echo EXIT=$?`（0）；`npm run lint`（0）；`grep -c '\.catch(() => {})' src/screens/SettingsScreen.tsx` = 0（基线 3 现跑）；`grep -c '读取中\|连接中' src/screens/SettingsScreen.tsx` ≥1（基线 0——若组件既有文案含此词先现跑基线并记录）。
+1. SettingsScreen.tsx:48-63 toggleSwitch 三分支改造（契约矩阵「三开关回滚形态」逐字）：三处 `.catch(() => {})`（:53/:57/:61）→ 回滚+错误转换 setErrCode；组件头加 errCode 局部态；错误展示行=**内嵌于开关组容器的既有 af-* span 或文本节点**（本屏无错误行先例——形态实读容器结构定形，报告申报；禁新造无先例样式）。**:38 getServerBase 第四处静默划界不动（Ruling U1——审计 UI-2 未列，非本单元范围）。**
+2. :109-110 online 三元改三分支（契约矩阵逐字）：null→「连接中」，StatusDot 用既有 **"pending"** 态（`state={online === null ? "pending" : online ? "online" : "offline"}`——实读 StatusDot 支持面，若无 pending 态则申报并退 offline）。
+3. 验证：`cd client && npx tsc --noEmit; echo EXIT=$?`（0）；`npm run lint`（0）；`grep -c '\.catch(() => {})' src/screens/SettingsScreen.tsx` = **1（基线 4 现跑；剩 1=:38 划界项）**；`grep -c '连接中' src/screens/SettingsScreen.tsx` ≥1（基线现跑记录）。
 4. commit：`fix(UI-01): 设置三开关失败回滚+行内错误短码+online null 态显连接中（UI-2/UI-7 半，审计静默失败清场）`，add 显式路径 client/src/screens/SettingsScreen.tsx。
 技能消费: [test-driven-development(降档=行为验收锚), verification-before-completion, flash-model-code-discipline]（工序 4 预绑定）
 
@@ -78,8 +79,8 @@
 
 画像: 性质=修bug; 难度=集成; 领域词=[AwaitingConsentDialog, sessionReject, 留窗, 重试]
 
-1. :137-148 reject 分支改造：catch 内不再只 console.error——`setRejectErr(String(e).slice(0, 80))` 且**不清 incomingRequest/setPending 复位**（留窗）；成功路径才清窗。rejectErr 局部态+渲染行（仿 accept 臂 offerError 的结构位形——实读 :179-184,274-278 对齐：错误行+「重试拒绝」按钮或复用既有拒绝按钮重试语义——**取复用既有按钮**：rejectErr 非空时按钮文案不变、pending 态防连点已有 setPending 形态沿用）。弹窗关闭前清 rejectErr（防跨请求残留）。
-2. 验证：tsc/lint；`grep -c 'rejectErr' src/components/session/AwaitingConsentDialog.tsx` ≥3（基线 0）；结构锚：`grep -n 'incomingRequest: null' src/components/session/AwaitingConsentDialog.tsx` 确认 reject 失败路径不可达该行（实现席报告中给行号证据）。
+1. :137-148 reject 分支改造：catch 内不再只 console.error——转换错误串 setRejectErr 且**不清 incomingRequest（留窗）；setPending(false) 复位**（契约矩阵 Ruling 形态）；成功路径才清窗。rejectErr 局部态+渲染行（仿 accept 臂 offerError 的结构位形——实读 :179-184,274-278 对齐，**复用既有拒绝按钮重试语义**——pending 态防连点已有 setPending 形态沿用）。弹窗 onOpenChange 关窗清 rejectErr（防跨请求残留）。
+2. 验证：tsc/lint；`grep -c 'rejectErr' src/components/session/AwaitingConsentDialog.tsx` ≥3（基线 0）；结构锚：`grep -n 'incomingRequest: null' src/components/session/AwaitingConsentDialog.tsx` **基线 3 处（:145/:172/:199 彩排实跑）**——报告论证 reject 失败路径不可达清位行（行号证据）。
 3. commit：`fix(UI-01): sessionReject 失败留窗可重试（UI-8，仿 accept 臂 offerError 形态）`。
 技能消费: [同 T1 三件]
 
@@ -88,8 +89,8 @@
 画像: 性质=修bug; 难度=机械; 领域词=[ReceiveScreen, PauseCardLive, null 态, 三分支]
 
 1. :1426-1427 三元改三分支（契约矩阵逐字）；:1367 toggle null 守卫保持。
-2. :1345 静态分支实读定夺（D-E 判据）：paused 可能未知的渲染帧→同改「连接中 · 状态读取中」；确证数据已到才渲染→保持原文案+一行注释「数据已到位后的静态帧，paused 已实证（plan UI-01 T4 裁定）」。
-3. 验证：tsc/lint；`grep -c '状态读取中' src/screens/ReceiveScreen.tsx` ≥1（基线 0）；「未暂停 · 正常待命中」可达性=仅 paused===false 分支（报告给行号证据）。
+2. :1345 静态帧处置（**Ruling U2——彩排实证 PauseCardStatic props 为非空布尔 :1296-1302，paused 已知；且 :1345 文案硬编码不读 switches.paused，连 paused=true 也显「未暂停」=伪装修正范围内的真缺陷**）：静态帧文案改条件化 `switches.paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"`——三分支不再需要（props 非空），D-E 判据据此裁决。
+3. 验证：tsc/lint；`grep -c '状态读取中' src/screens/ReceiveScreen.tsx` ≥1（基线 0）；**可达性条款（限定 PauseCardLive+静态帧合并面）**：「未暂停 · 正常待命中」仅在 paused/switches.paused===false 分支可达（报告给两处行号证据）。
 4. commit：`fix(UI-01): PauseCardLive null 态显读取中（UI-7 半，未知态不再伪装真值）`。
 技能消费: [同 T1 三件]
 
@@ -97,10 +98,10 @@
 
 画像: 性质=新增; 难度=集成; 领域词=[store, wsHealth, ws.ts, 横幅, zustand]
 
-1. store.ts useSessionStore 接口+初值加 `wsHealth: "connecting" | "up" | "down"`（初值 "connecting"，契约矩阵逐字）；setter 沿文件既有 set 形态（`setWsHealth` action 或直接 setState——实读既有 action 风格定形，报告申报）。
-2. ws.ts：连接建立/重连成功点→"up"；既有三断线点（:212/:225/:241 置 receiverOnline=false 处）同步→"down"（Review Focus⑤ 全覆盖）。**receiverOnline 语义零改**（业务位与连接位分离）。
-3. ConnectionBanner.tsx 新建（契约矩阵逐字；G7：静态横幅无变体需求，样式沿既有 af-* 静态类或 arbitrary utility）；App.tsx 页头下挂载（实读 App 布局定插点——PresenceIndicator 旁或其下，报告申报）。
-4. 验证：tsc/lint；`grep -c 'wsHealth' src/state/store.ts src/lib/api/ws.ts src/components/ui/ConnectionBanner.tsx` 三文件各 ≥2（基线全 0）；`grep -n 'wsHealth: "connecting"' src/state/store.ts` 恰 1（初值锚）；build 见 G6 收口。
+1. store.ts useSessionStore 接口+初值加 `wsHealth: "connecting" | "up" | "down"`（初值 "connecting"，契约矩阵逐字）；写法=消费侧 `getState().set({ wsHealth: ... })`（仓库形态 store.ts:183——无具名 action，报告申报落点）。
+2. ws.ts：**"up"=onopen 点（:148 区——U4）**；既有三断线点（:212/:225/:241 置 receiverOnline=false 处）同步→"down"。**receiverOnline 语义零改**（业务位与连接位分离）。
+3. ConnectionBanner.tsx 新建（契约矩阵逐字；G7：静态横幅无变体需求）；App.tsx header 区挂载（实读布局定插点，报告申报）。
+4. 验证：tsc/lint；`grep -c 'wsHealth' src/state/store.ts` ≥3（基线 0——接口+初值+类型引用；**禁用字面初值锚：`wsHealth: "connecting"` 与接口声明自碰天然 2 命中，彩排 #4**）；`grep -c '"down"' src/lib/api/ws.ts` ≥3（基线 0，三断线点全覆盖锚）；`grep -c 'wsHealth' src/components/ui/ConnectionBanner.tsx` ≥2（基线 0）；build 见 G6 收口。
 5. commit：`feat(UI-01): wsHealth 三态+全局断线横幅（UI-5，断线页头可见化；receiverOnline 业务位分离不动）`。
 技能消费: [同 T1 三件]
 
@@ -108,9 +109,9 @@
 
 画像: 性质=修bug+文档; 难度=机械; 领域词=[SendScreen, checkbox, 移除, known-issues]
 
-1. SendScreen.tsx:157 `remind` state 删；:685-692 checkbox JSX 块删（含标签文案「上线后自动提醒我」——整块删保持周边 JSX 结构完整）；store.ts:186 注释行删（「checkbox 上线提醒 = 组件 useState，不进 store」句——实读整段注释，仅删该句不伤邻句）。**负断言防自伤**：不留「已移除 remind」类注释。
+1. SendScreen.tsx:157 `remind` state 删；**checkbox 整块=〈label〉元素跨 :678-693（彩排实读修正——含 style 前缀/input/文案，非仅 :685-692；Edit 以 label 开闭标签为锚整删，禁按行号删防断裂）**；store.ts:186 注释句删（该行兼分节注释——实读整段，仅删「checkbox 上线提醒」句并保持行内其余文本合法，形态报告申报）。**负断言防自伤**：不留「已移除 remind」类注释。
 2. 收尾：docs/known-issues.md 若评估 loop 产生新 KI 则登记（预期零——六件全闭合；如有 GUI 验收挂起则记 TODO 行非 KI）。
-3. 验证：tsc/lint；`grep -rc 'remind' client/src/ | grep -v ':0'` 空输出（基线 SendScreen 3+store 1=现跑记录）；build 同 G6。
+3. 验证：tsc/lint；`grep -ric 'remind' client/src/ | grep -v ':0'` 空输出（**基线现跑记录——彩排实测 SendScreen 2 行 case-sensitive+大小写合计约 3，store.ts:186 为中文句不含 ASCII；以现跑值为准**）；build 同 G6。
 4. commit：`chore(UI-01): 死 checkbox 移除（审计 P3 项——state/JSX/注释三处同删）`。
 技能消费: [同 T1 三件]
 
@@ -129,6 +130,14 @@ coding-forge 路径；任务可两两并行度低（T1/T4 同屏不同文件、T
 | CRLF/缩进批量改伤 JSX | 脚本化编辑 | 屏文件结构性破坏 | 可逆 | G5 Edit 定点纪律 |
 | GUI 真人验收缺失 | 无测试框架+无 GUI 窗 | 行为面只有静态验证 | 挂起 | 挂起项①触发器=用户 GUI 窗口 |
 
-## 技能消费裁定
+## 技能消费裁定（工序 4 彩排回写，2026-10-02）
 
-（占位——工序 4 彩排后回写）
+| 任务 | 建议 | 裁定 | 理由 |
+|---|---|---|---|
+| T1-T6 | verification-before-completion | 采用（预绑定全任务） | 锚现跑读数+exit code 取证；彩排两条错基线正是「现跑」暴露 |
+| T1-T6 | flash-model-code-discipline | 采用（预绑定全任务） | Edit 前 Read±20 行/两层唯一上下文/失败重读/基线时效——G5 的 skill 化 |
+| T1-T6 | test-driven-development | **降档采用**（仅 RED-GREEN 时序：编辑前现跑 grep 锚记基线=看红，改后复跑达标=看绿；字面写测试文件豁免——D-A/G4 裁定覆盖其 Iron Law） | 前端零测试框架实证，G4 禁新依赖 |
+| 编排层 | executing-plans | 弃用主体（借 Ruling/ledger+pre-flight 两机制——主路径=brief+dispatch+审查门；仅配额降级 inline 时整体启用） | 与 coding-forge 编排冲突 |
+| T1-T6 | code-review | 非 skill 消费 | 审查席=caliber:code-reviewer subagent |
+
+彩排 16 点位全处置：**阻断 3**（#1 锚=1+U1 划界 :38/#4 锚改 wsHealth 计数+禁字面初值锚/#14 U2 静态帧条件化+条款限定）｜③轻 3（#5 错误行实读定形/#6 StatusDot pending 采纳/#7 getState().set 形态修正）｜②7（#8/#9/#13 实读定形显式授权/#10 U3 脱敏纪律压倒 slice/#11 pending 复位澄清/#12 U4 onopen）｜④2（#15 基线补值 3+3/#16 并入 U1 划界）｜#2/#3 基线与块范围修正（契约矩阵负锚清单/T6 步骤 1）。审计文件：本节内联（ML 级无独立 review-logs 轮次）。
