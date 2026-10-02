@@ -179,7 +179,12 @@ export function SettingsScreen() {
             {errCode !== null && (
               <span
                 className="af-mono"
-                style={{ display: "block", marginTop: "8px", fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+                style={{
+                  display: "block",
+                  marginTop: "8px",
+                  fontSize: "var(--fs-11)",
+                  color: "var(--color-state-danger)",
+                }}
               >
                 {errCode}
               </span>

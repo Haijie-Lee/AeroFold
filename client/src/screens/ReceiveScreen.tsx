@@ -1342,7 +1342,9 @@ function PauseCardStatic({
       >
         <i></i>
       </span>
-      <span className="af-tag">{switches.paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"}</span>
+      <span className="af-tag">
+        {switches.paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"}
+      </span>
     </div>
   );
 }
@@ -1423,7 +1425,11 @@ function PauseCardLive() {
         <i></i>
       </span>
       <span className="af-tag">
-        {paused === null ? "连接中 · 状态读取中" : paused ? "已暂停 · 全部密钥失效" : "未暂停 · 正常待命中"}
+        {paused === null
+          ? "连接中 · 状态读取中"
+          : paused
+            ? "已暂停 · 全部密钥失效"
+            : "未暂停 · 正常待命中"}
         {errCode !== null && `（操作失败：${errCode}）`}
       </span>
     </div>
