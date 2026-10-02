@@ -93,6 +93,8 @@ export default function SessionCard() {
   //（本屏无 toast 设施，沿 dirErr 行内短行形态；过 maskSids 截断 sid——G3）
   const [resuming, setResuming] = useState(false);
   const [resumeErr, setResumeErr] = useState<string | null>(null);
+  // 取消失败行内错误短码（UI-3）：沿 dirErr/resumeErr 行内形态；局部瞬态不落 store
+  const [cancelErr, setCancelErr] = useState<string | null>(null);
 
   /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
      确有会话被取消）；成功即整卡复位（idle 可重发）并清 relayOffer——防触发闸凭残票
@@ -101,6 +103,7 @@ export default function SessionCard() {
   const onCancel = () => {
     if (!sessionId || cancelling) return;
     setCancelling(true);
+    setCancelErr(null); // 新操作先清上一次失败短码
     void sendCancel(sessionId)
       .then((ok) => {
         if (ok) {
@@ -115,6 +118,11 @@ export default function SessionCard() {
             lastSendPaths: null, // cancelled 终态清 UC-04 快照（T4）
           });
         }
+      })
+      // 取消失败落卡头短码（UI-3）：toCmdError+maskSids 沿 resumeErr 先例，message 不直显
+      .catch((err) => {
+        const e = toCmdError(err);
+        setCancelErr(`${e.code}：${maskSids(e.message)}`);
       })
       .finally(() => setCancelling(false));
   };
@@ -161,6 +169,7 @@ export default function SessionCard() {
   const onCancelRecv = () => {
     if (!sessionId || cancelling) return;
     setCancelling(true);
+    setCancelErr(null); // 新操作先清上一次失败短码
     void answerCancel(sessionId)
       .then((ok) => {
         if (ok) {
@@ -173,6 +182,11 @@ export default function SessionCard() {
             lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
           });
         }
+      })
+      // 取消失败落卡头短码（UI-3）：toCmdError+maskSids 沿 resumeErr 先例，message 不直显
+      .catch((err) => {
+        const e = toCmdError(err);
+        setCancelErr(`${e.code}：${maskSids(e.message)}`);
       })
       .finally(() => setCancelling(false));
   };
@@ -215,6 +229,14 @@ export default function SessionCard() {
             >
               {cancelling ? "取消中…" : recvProgress ? "取消接收" : "取消发送"}
             </Button>
+            {cancelErr !== null && (
+              <span
+                className="af-mono"
+                style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+              >
+                {cancelErr}
+              </span>
+            )}
           </div>
         )}
       </div>
