@@ -982,3 +982,14 @@
     }
   }
 }
+
+/* ===== 减动偏好（UI-15）：系统开启时全局压过渡与动画时长（媒体查询形态，
+   plan D-E；含组件内联进度条——!important 压行内声明）===== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
