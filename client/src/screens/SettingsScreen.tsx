@@ -7,8 +7,10 @@ import {
   onPresenceStatus,
   presenceStatus,
   setSettings,
+  toCmdError,
   toggleAutostart,
 } from "../lib/api/invoke";
+import { maskSids } from "../lib/format";
 
 /* 设置屏 · 发送端（UR-03 T2 真化）：服务器卡=地址+在线两行真源；镜像缓存卡/传输
    参数卡无源整卡移除（D6：值不可证=不展示）；连接与路径卡保留 strictDirect/
@@ -19,6 +21,8 @@ export function SettingsScreen() {
   const [autoResume, setAutoResume] = useState(true);
   const [serverHost, setServerHost] = useState<string | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
+  // UI-01：开关乐观置位失败时的行内错误短码（null=无错；回滚语义见 plan UI-01）
+  const [errCode, setErrCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -46,19 +50,43 @@ export function SettingsScreen() {
   // F4（RB-02）：键联合扩三键——row→key 改显式传参（禁 label 字符串比对：
   // 新行漏配映射会落 else 臂误触 toggleAutostart=OS 自启注册，编译门抓不住）
   const toggleSwitch = (key: "strictDirect" | "autostart" | "autoResume") => {
+    // 新操作先清陈旧错误：错误短码只描述最近一次开关操作的结果
+    setErrCode(null);
     if (key === "strictDirect") {
       const next = !strictDirect;
       setStrictDirect(next);
       // 对象形（RB-02 F7）：只传本键，Rust 侧 None 不覆写其余字段
-      if (isTauri()) void setSettings({ strict_direct: next }).catch(() => {});
+      if (isTauri())
+        void setSettings({ strict_direct: next })
+          .then(() => setErrCode(null))
+          .catch((e) => {
+            // 失败回滚乐观置位 + 行内短码（转换沿 U3：toCmdError+maskSids，SessionCard 先例；回滚语义见 plan UI-01）
+            setStrictDirect(!next);
+            const err = toCmdError(e);
+            setErrCode(`${err.code}：${maskSids(err.message)}`);
+          });
     } else if (key === "autoResume") {
       const next = !autoResume;
       setAutoResume(next);
-      if (isTauri()) void setSettings({ auto_resume: next }).catch(() => {});
+      if (isTauri())
+        void setSettings({ auto_resume: next })
+          .then(() => setErrCode(null))
+          .catch((e) => {
+            setAutoResume(!next);
+            const err = toCmdError(e);
+            setErrCode(`${err.code}：${maskSids(err.message)}`);
+          });
     } else {
       const next = !autostart;
       setAutostart(next);
-      if (isTauri()) void toggleAutostart(next).catch(() => {});
+      if (isTauri())
+        void toggleAutostart(next)
+          .then(() => setErrCode(null))
+          .catch((e) => {
+            setAutostart(!next);
+            const err = toCmdError(e);
+            setErrCode(`${err.code}：${maskSids(err.message)}`);
+          });
     }
   };
 
@@ -106,8 +134,9 @@ export function SettingsScreen() {
               </dd>
               <dt>连通状态</dt>
               <dd className="inline-flex items-center gap-2">
-                <StatusDot state={online ? "online" : "offline"} />
-                {online === null ? "未连接" : online ? "已连接（心跳保活）" : "未连接"}
+                {/* null 三分支：presence 未回包=pending 半填充（勿与「未连接」失败态混淆） */}
+                <StatusDot state={online === null ? "pending" : online ? "online" : "offline"} />
+                {online === null ? "连接中" : online ? "已连接（心跳保活）" : "未连接"}
               </dd>
             </dl>
             <div className="af-annot" style={{ marginTop: "14px" }}>
@@ -147,6 +176,14 @@ export function SettingsScreen() {
                 </tbody>
               </table>
             </div>
+            {errCode !== null && (
+              <span
+                className="af-mono"
+                style={{ marginTop: "8px", fontSize: "var(--fs-11)", color: "var(--color-state-danger)" }}
+              >
+                {errCode}
+              </span>
+            )}
             <div className="af-annot">
               严格模式：禁用中继兜底，直连失败即停止（并给出原因与「可关闭严格模式」提示）。
             </div>
