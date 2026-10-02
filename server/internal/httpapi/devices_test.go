@@ -182,3 +182,26 @@ func TestRouterNilToleranceMounting(t *testing.T) {
 		t.Fatalf("health after nil config = %d, want 200 (现有零值用法不回归)", rec.Code)
 	}
 }
+
+// TestRegisterBodyTooLarge SEC-S3：JSON 体统一上限 1 MiB（MaxBytesReader），
+// 超限 = 413 PAYLOAD_TOO_LARGE（先于 pool 触碰——port-1 env 即 newDevicesTestEnv
+// 的 DSN 指向 127.0.0.1:1 不可达端口，任何 DB 触碰必 500：收 413/400 即证未达 DB）。
+func TestRegisterBodyTooLarge(t *testing.T) {
+	env := newDevicesTestEnv(t)
+	big := strings.Repeat("a", (1<<20)+1)
+	rec := postDeviceJSON(t, env.router, "/api/v1/devices/register",
+		`{"public_key":"`+big+`","platform":"windows","name":"n"}`)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (body head: %.80s)", rec.Code, rec.Body.String())
+	}
+	if code := errorCode(t, rec); code != "PAYLOAD_TOO_LARGE" {
+		t.Errorf("error = %q, want PAYLOAD_TOO_LARGE", code)
+	}
+	// 1MiB-ε 内的合法大体不过上限（走到 400 VALIDATION_FAILED 公钥校验）——防误伤近界
+	okBig := strings.Repeat("a", (1<<20)-512)
+	rec2 := postDeviceJSON(t, env.router, "/api/v1/devices/register",
+		`{"public_key":"`+okBig+`","platform":"windows","name":"n"}`)
+	if rec2.Code != http.StatusBadRequest || errorCode(t, rec2) != "VALIDATION_FAILED" {
+		t.Errorf("near-limit body: status=%d code=%q, want 400 VALIDATION_FAILED", rec2.Code, errorCode(t, rec2))
+	}
+}

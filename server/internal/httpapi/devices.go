@@ -68,9 +68,21 @@ type tokenResponse struct {
 	ExpiresAt   string `json:"expires_at"`
 }
 
-// decodeJSON 解码 JSON 请求体；失败即写 400 VALIDATION_FAILED 并返回 false。
+// maxJSONBodyBytes JSON 请求体统一上限 1 MiB（SEC-S3；idempotency 三端点同值先例
+// idemBodyMaxBytes——idempotency 中间件已重置体 ≤1MiB，本闸再包一层不截断）。
+const maxJSONBodyBytes = 1 << 20
+
+// decodeJSON 解码 JSON 请求体；体超 1 MiB → 413 PAYLOAD_TOO_LARGE（SEC-S3），
+// 其余解码失败 → 400 VALIDATION_FAILED 并返回 false。
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+				"request body exceeds 1 MiB", nil)
+			return false
+		}
 		writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request body is not valid JSON", nil)
 		return false
 	}

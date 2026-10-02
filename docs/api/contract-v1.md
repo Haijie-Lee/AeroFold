@@ -62,7 +62,7 @@
 | `RATE_LIMITED` | 429 | 触发限流（见 §2.3），附 `retry_after_seconds` | SRS §6.1.2 限流 |
 | `QUOTA_EXCEEDED` | 429 | 体检中继流量配额超限（D17/C10）或单设备中继流量配额超限（FR-8.11） | SRS §8.2 |
 | `UPLOAD_OFFSET_MISMATCH` | 409 | tus 续传偏移与服务端记录不一致 | SRS §6.5 tus |
-| `PAYLOAD_TOO_LARGE` | 413 | 超出接口声明的大小上限 | 通用 |
+| `PAYLOAD_TOO_LARGE` | 413 | 超出接口声明的大小上限；全 API JSON 请求体统一 1 MiB（SEC-02 起；tus PATCH 裸体流与 WS 帧流除外，各自上限见 §3） | 通用 |
 | `VALIDATION_FAILED` | 400 | 请求字段校验失败，`details.fields` 指明字段 | 通用 |
 | `INTERNAL_ERROR` | 500 | 服务端内部错误，附 `request_id` | 通用 |
 
