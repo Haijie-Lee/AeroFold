@@ -553,9 +553,9 @@ export default function App() {
   const nav = ENDS[end].nav;
 
   /* 首启仅弹一次：持久化键缺失（从未关闭过引导层）才初值 true。关闭路径统一落键
-     （下方 closeOnboarding）：Onboarding 无遮罩关闭路径，仅 onClose（稍后再说）与
-     onPick（连接成功）两条；header 重开按钮再关时重复写同值，幂等无害。裸用
-     localStorage 同 rest.ts 键先例，无 try/catch 包裹。 */
+     （下方 closeOnboarding）：均汇 onClose（稍后再说/Esc/遮罩点击——后两者经
+     Radix onOpenChange 漏斗）与 onPick（连接成功）两类；header 重开按钮再关时
+     重复写同值，幂等无害。裸用 localStorage 同 rest.ts 键先例，无 try/catch 包裹。 */
   const [obOpen, setObOpen] = useState(() => !localStorage.getItem("aerofold.onboarding.v1"));
   const closeOnboarding = () => {
     localStorage.setItem("aerofold.onboarding.v1", "1");

@@ -48,6 +48,9 @@ const contentStyle: React.CSSProperties = {
   left: "50%",
   transform: "translate(-50%, -50%)",
   width: "min(820px, calc(100vw - 48px))",
+  /* 与 Overlay 同级同值：Portal 下两者为兄弟节点，单侧携 z 值会让色罩绘于卡上
+     （T1 审查 F1）；同值时靠树序 Content 在 Overlay 之后 → 卡在罩上 */
+  zIndex: 100,
 };
 
 export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
