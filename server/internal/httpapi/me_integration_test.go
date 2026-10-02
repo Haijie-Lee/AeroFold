@@ -6,6 +6,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -206,8 +207,9 @@ func TestMeDeleteRevokesToken(t *testing.T) {
 	}
 }
 
-// TestMeDeleteReregisterSameDeviceID 步骤②-6：解绑→重注册完整闭环——同公钥
-// 重注册幂等回原 device_id（upsert revoked_at 置空），新 token 恢复可用。
+// TestMeDeleteReregisterSameDeviceID 步骤②-6（SEC-02 新语义）：解绑→重注册不复活——
+// 同公钥重注册 = 403 DEVICE_REVOKED（upsert 不再重置 revoked_at、不签发 nonce），
+// 行 device_id 不变、revoked_at 存续，challenge 被吊销拦截 401。
 func TestMeDeleteReregisterSameDeviceID(t *testing.T) {
 	ts, pool := newIntegrationServer(t)
 	key := newDeviceKey(t)
@@ -220,14 +222,27 @@ func TestMeDeleteReregisterSameDeviceID(t *testing.T) {
 	code, reg := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
 		"public_key": key.pubB64, "platform": "windows", "name": "rebind-loop",
 	})
-	expectCode(t, code, http.StatusOK, reg)
-	if reg["device_id"] != deviceID {
-		t.Fatalf("re-register device_id = %v, want original %v", reg["device_id"], deviceID)
+	expectCode(t, code, http.StatusForbidden, reg)
+	if reg["error"] != "DEVICE_REVOKED" {
+		t.Fatalf("re-register error = %v, want DEVICE_REVOKED", reg["error"])
 	}
 
-	// 闭环终点：全新 challenge/token 后 /me 恢复 200
-	_, newToken := registerAndGetToken(t, ts, key, "rebind-loop")
-	code, me := authedJSON(t, ts, http.MethodGet, "/api/v1/devices/me", newToken, "")
-	expectCode(t, code, http.StatusOK, me)
-	expectMeShape(t, me, deviceID, "rebind-loop", "windows", false)
+	// 行不变量：device_id 不变、revoked_at 存续（吊销不因重注册解除）
+	var revokedAt *time.Time
+	if err := pool.QueryRow(context.Background(),
+		`SELECT revoked_at FROM devices WHERE device_id = $1`, deviceID).Scan(&revokedAt); err != nil {
+		t.Fatalf("query revoked_at: %v", err)
+	}
+	if revokedAt == nil {
+		t.Fatal("revoked_at = NULL after re-register, want non-NULL")
+	}
+
+	// challenge 被吊销拦截：401 DEVICE_AUTH_FAILED（新语义闭环终点）
+	code, ch := postJSON(t, ts, "/api/v1/devices/auth/challenge", map[string]any{
+		"device_id": deviceID,
+	})
+	expectCode(t, code, http.StatusUnauthorized, ch)
+	if ch["error"] != "DEVICE_AUTH_FAILED" {
+		t.Fatalf("challenge error = %v, want DEVICE_AUTH_FAILED", ch["error"])
+	}
 }

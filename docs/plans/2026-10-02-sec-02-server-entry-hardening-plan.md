@@ -21,7 +21,7 @@ register 免鉴权面三缺口：①零限流（challenge/token 收 Limiter 唯�
 - D4 超时值 = server `ReadTimeout/WriteTimeout 5m + IdleTimeout 120s`（tus PATCH 64MiB@4Mbps≈134s 需 ≥3min 窗，5min=2.2× 裕度；WS 经 coder/websocket 在 h1.1 反代（Caddy 默认）下 hijack，超时不触及）；m2relay 主服 `ReadHeader 10s/Read 30s/Write 30s/Idle 120s`（/pair 即时 WS 升级无停靠等待，attach 后 hijack；REST 应答均瞬时）；m2relay metrics `ReadHeader 5s/Read 10s/Write 10s/Idle 60s`（本机 Prometheus 抓取面）。
 
 ### 挂起项（带触发器）
-- 集成测试红绿 CI-deferred：本地无 PG（netstat :5432=0）无 docker——revoked 不复活/429 两例只写测试不跑红绿，CI 首跑（随 TODO 41 push 通道恢复）或 ECS 验证窗口补证。触发器：CI integration job 首跑绿/红。
+- 集成测试红绿 CI-deferred：本地无 PG（netstat :5432=0）无 docker——revoked 不复活/429 两例只写测试不跑红绿，CI 首跑（随 TODO 41 push 通道恢复）或 ECS 验证窗口补证。触发器：CI integration job 首跑绿/红。me_integration 旧复活钉已随 c2-fix 改钉新语义（编排者 Ruling 扩面）。
 - WS over HTTP/2 流式形态（未启用）：若未来 Caddy→backend 开 h2c，coder/websocket 不 hijack、WriteTimeout 会杀长连接。触发器：反代协议变更时复核。
 - §2.3 限流表 20→200 契约漂移随 c2 同步（代码 2026-09-28 已放宽，契约页未跟）。
 
@@ -40,7 +40,7 @@ register 免鉴权面三缺口：①零限流（challenge/token 收 Limiter 唯�
 
 ## Global Constraints
 
-- G1 触碰面白名单（此外一律禁动）：`server/internal/httpapi/devices.go`、`server/internal/httpapi/devices_test.go`、`server/internal/httpapi/devices_integration_test.go`、`server/cmd/server/main.go`、`server/cmd/m2relay/main.go`、`docs/api/contract-v1.md`。**server/internal/relay/ 零改动**（数据面铁律，本单元 charter = 控制面与装配面）。
+- G1 触碰面白名单（此外一律禁动）：`server/internal/httpapi/devices.go`、`server/internal/httpapi/devices_test.go`、`server/internal/httpapi/devices_integration_test.go`、`server/internal/httpapi/me_integration_test.go`、`server/cmd/server/main.go`、`server/cmd/m2relay/main.go`、`docs/api/contract-v1.md`。**server/internal/relay/ 零改动**（数据面铁律，本单元 charter = 控制面与装配面）。
 - G2 TDD：单元面本地 RED→GREEN（1MiB 用例本地可跑）；集成面测试写全但红绿 CI-deferred（挂起项①，报告如实分层，禁虚称已跑）。**ledger** = `.caliber/exec/2026-10-02-sec-02-server-entry-hardening-plan/progress.md` 执行过程账（每任务即时追加；与收口证据文件是两物；两者皆永不入 git）。
 - G3 每任务恰一个 commit，显式路径暂存，禁 `git add -A`。
 - G4 零新增依赖：Go stdlib（http.MaxBytesReader/errors.As/time）+ 既有 pgx/chi；禁新 module。
