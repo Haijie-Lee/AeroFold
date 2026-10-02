@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   useSessionStore,
   type PrevPoint,
@@ -80,7 +81,21 @@ export default function SessionCard() {
     resumeHint,
     recvProgress,
     lastSendPaths,
-  } = useSessionStore();
+  } = useSessionStore(
+    useShallow((s) => ({
+      sessionId: s.sessionId,
+      state: s.state,
+      progress: s.progress,
+      prev: s.prev,
+      pathType: s.pathType,
+      lastReason: s.lastReason,
+      lastRetryAfter: s.lastRetryAfter,
+      lastLocalNetHint: s.lastLocalNetHint,
+      resumeHint: s.resumeHint,
+      recvProgress: s.recvProgress,
+      lastSendPaths: s.lastSendPaths,
+    })),
+  );
   const [cancelling, setCancelling] = useState(false);
   // 打开目录（U-R-03 T3/F9）：失败落 code 短行（message 可含路径——G4 面不入 UI 态）
   const [opening, setOpening] = useState(false);

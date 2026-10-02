@@ -44,6 +44,8 @@ let socket: WebSocket | null = null;
 let retries = 0;
 let disposed = false;
 let lastFrame: PrevPoint | null = null; // 上一 transfer.progress 帧基点（模块级，帧间隔期间驻留）
+let pendingProg: { bytes_sent: number; total_bytes: number } | null = null;
+let progressTimer: number | null = null; // 类型沿 :140 heartbeatTimer 先例（DOM number）
 
 function payloadStr(p: Record<string, unknown>, key: string): string {
   return typeof p[key] === "string" ? (p[key] as string) : "";
@@ -92,6 +94,10 @@ export function disconnectWS(): void {
   disposed = true;
   socket?.close();
   socket = null;
+  if (progressTimer !== null) {
+    clearTimeout(progressTimer);
+    progressTimer = null;
+  }
 }
 
 /* WS 基址双态（U-C-03 T2，plan C-4① 归一）：Tauri 形态 = invoke get_server_base 单源
@@ -204,6 +210,10 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     diagTrace(`[ws] close code=${e.code} retries=${retries}`);
     window.clearTimeout(authTimer);
     if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer); // 清点在守卫前：disposed 早退也不能漏
+    if (progressTimer !== null) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
     if (disposed || socket !== ws) return;
     socket = null;
     if (e.code === 4401) {
@@ -247,6 +257,20 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
       window.setTimeout(() => void connectWS(onEvent), SLOW_RETRY_INTERVAL_MS);
     }
   };
+}
+
+/* transfer.progress 合帧 flush（UI-05）：st 为 dispatchToStore 局部 const，模块外
+   取 store 沿 :214 getState().set 先例；prev=上一渲染帧基点，lastFrame 随迁更新。 */
+function flushProgress() {
+  progressTimer = null;
+  if (pendingProg === null) return;
+  const prev = lastFrame;
+  lastFrame = { bytes_sent: pendingProg.bytes_sent, ts: Date.now() };
+  useSessionStore.getState().set({
+    progress: { bytes_sent: pendingProg.bytes_sent, total_bytes: pendingProg.total_bytes },
+    prev,
+  });
+  pendingProg = null;
 }
 
 /* WS 事件→store 映射（mock 全 16 接 + 真事件 connect.session_offer；device.authed 不入 store） */
@@ -368,16 +392,15 @@ function dispatchToStore(ev: WSEvent): void {
       break;
     }
     case "transfer.progress": {
-      // prev 基点 = 上一帧（首帧无基点保持 null）；SessionCard 用 Δbytes/Δt 出 mbps
-      const prev = lastFrame;
-      lastFrame = { bytes_sent: payloadNum(p, "bytes_sent"), ts: Date.now() };
-      st.set({
-        progress: {
-          bytes_sent: payloadNum(p, "bytes_sent"),
-          total_bytes: payloadNum(p, "total_bytes"),
-        },
-        prev,
-      });
+      // 100ms 合帧（UI-05）：pending 覆写+timer 单飞；flush 时 prev=lastFrame、
+      // lastFrame=本帧——基点语义=上一渲染帧（mbps 窗口 ≥100ms 更稳）
+      pendingProg = {
+        bytes_sent: payloadNum(p, "bytes_sent"),
+        total_bytes: payloadNum(p, "total_bytes"),
+      };
+      if (progressTimer === null) {
+        progressTimer = setTimeout(flushProgress, 100);
+      }
       break;
     }
     case "transfer.paused":
