@@ -1,5 +1,5 @@
 # AeroFold 服务端单机部署拓扑（SRS §7.1 控制面主机；NFR-5.1 Docker Compose 一键起）
-# 环境变量全部带 :- 默认值：无 .env 也能起（CI 冒烟即无 .env 运行）。
+# 环境变量带 :- 默认值；机密两项（AUTH_PRIVKEY/KEY_PEPPER）SEC-03 起 base 不带默认——本地/CI 冒烟须叠加 compose.dev.yaml。
 # server 与 PG/Redis 的连线自 U-M1-02 起：DATABASE_URL 必填（默认指向同拓扑 postgres）。
 # SEC-03：本文件不带机密默认值——生产 .env 供值；本地/CI 冒烟叠加 compose.dev.yaml（显式 ALLOW=1）。8080 宿主绑定收 loopback（生产仅经 Caddy 对外；CI healthcheck 在容器内不受影响）。
 services:
