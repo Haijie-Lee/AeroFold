@@ -59,6 +59,13 @@
     background: var(--color-action-primary-hover);
     border-color: var(--color-action-primary-hover);
   }
+  .af-btn-danger {
+    background: var(--color-state-danger);
+    color: var(--color-text-inverse);
+  }
+  .af-btn-danger:hover {
+    background: var(--color-state-danger-hover);
+  }
   .af-btn-ghost {
     background: transparent;
     color: var(--color-action-primary);

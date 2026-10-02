@@ -27,6 +27,9 @@
   --color-focus-ring: var(--c-blue);
   --color-state-success: var(--c-green);
   --color-state-danger: var(--c-red);
+  /* hover 加深派生：--c-red 无 dark 原始先例（蓝系 --c-blue-dark 形态对齐），
+     color-mix 从 --c-red 组合生成（UI-02 T1 取值申报：85% 主体 + 15% black ≈ #b92318） */
+  --color-state-danger-hover: color-mix(in srgb, var(--c-red) 85%, black);
   --color-border: var(--c-border);
 
   /* ---------- Typography ---------- */
