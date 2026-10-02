@@ -24,7 +24,7 @@
 
 ### 前提清单（选材出处，全部亲核 2026-10-02）
 - hub.go:602-605 teardown 早退分支；:373-377 TOMBSTONE attach 双腿判据；:769-781 graceWatch→expireTombstone；:782-815 expireTombstone 全文（dead 置位/GONE/在途腿 4002/防御收编对齐）；:227/245 pairWaits 声明与初始化；:504-540 waitSessionLocked（返回时持 mu 契约——:511 解锁、:527 重锁、:540 return 持锁）。
-- teardown 调用面七个行号（:420/:825/:985/:989/:998/:1025/:1129）——其中 :420/:825 为 Gone 型（TOMBSTONE 态不可达），TOMBSTONE 态可达恰六路：腿断连四路（clean/peerGone/creditOverflow/keepaliveTimeout）+ pump 域两路（peerGone/slowConsumer）。
+- teardown 调用面七个行号（:420/:825/:985/:989/:998/:1025/:1129）——其中 :420/:825 为 Gone 型（TOMBSTONE 态不可达），TOMBSTONE 态可达七路：腿断连四路（clean/peerGone/creditOverflow/keepaliveTimeout）+ pump 域两路（peerGone/slowConsumer）+ **read 泵收 4002 后再入的陪葬路径（:996-999 邻域，R1 判别量的存在根因——旧腿 dead=true 早退保 grace）**。
 - 测试基建（hub_test.go 全部实名，现场零发明）：newHubFixture(nil)/fx.pair(t,sid,maxAttach)→(hostConn,guestConn)/fx.attach/fx.ticket(t,sid,role,maxAttach)/fx.met.activeCount()/fx.sessionCount()/fx.clk.Advance/schedWait（waitFor 时限常量）/testSID(n)/CodeSessionExpired=4003/res.OK（:746-813 用例 7/8/9 模板，:813 用例 9 即 fx.ticket+res.OK+awaitClose 全链形态）。
 - learnings：u-m2-08（计数判据/无锚括注）；P0-1/P0-2 并发不变量注释锚（hub.go:340/:391-396）。
 
@@ -40,7 +40,7 @@
 ## Review Focus（≤5）
 
 1. **正常重挂零误杀**：用例 7（既有）必须全绿——grace 内单腿重挂仍 TOMBSTONE、双腿到齐回 RELAYED、新管道可搬运（D1 修复不得触碰 Attach 路径语义）。
-2. **即刻 GC 的锁序**：teardown TOMBSTONE 分支在锁外调 expireTombstone（与 Attach:321-324 同构）；不得持 s.mu/h.mu 进入（expireTombstone 自取 s.mu）。
+2. **判别与锁序**：TOMBSTONE 分支 passive（cause.dead=true 陪葬）早退保 grace 窗——用例 7/9 零回归即证；非 passive 在锁外调 expireTombstone（与 Attach:321-324 同构）；不得持 s.mu/h.mu 进入（expireTombstone 自取 s.mu）。
 3. **pairWaits 契约保真**：上限分支 return nil 时持有 hub.mu（函数返回时持锁契约不破）；自摘/晚到信号路径零改动。
 4. **metrics 不重复**：TOMBSTONE 即刻 GC 不重复 SessionActiveDelta/SessionClosed（expireTombstone 头注口径）。
 5. **假腿 RELAYED 用例覆盖**：断→重挂→再断→对端重挂——修复后对端收 4003 SessionExpired（非假 RELAYED）。
@@ -87,12 +87,20 @@ func TestHubTombstoneReattachedLegBreakImmediateGC(t *testing.T) {
 	hc2.injectErr(errors.New("boom2"))
 	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
 
-	// 同票三挂：不是 4005 SLOT_CONFLICT（僵尸 slot），是 4003 未知会话
-	hc3 := newFakeConn("host3")
-	if res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleHost, 8), hc3); res.OK {
-		t.Fatal("已 GC 会话重挂不应成功")
+	// 同票三挂（裁定 R1：guest 角色——host-first 对未知 sid 无条件 newSession（:316-318
+	// §3.3 设计），4003 未知会话路径仅 guest 可达）：guest 停靠 GuestPairWait 窗，
+	// fake clock 须 Advance 放行
+	gc3 := newFakeConn("guest3")
+	done := make(chan bool, 1)
+	go func() {
+		res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 8), gc3)
+		done <- res.OK
+	}()
+	fx.clk.Advance(fx.hub.cfg.GuestPairWait)
+	if ok := <-done; ok {
+		t.Fatal("已 GC 会话 guest 重挂不应成功")
 	}
-	if rec := awaitClose(t, hc3, schedWait); rec.code != CodeSessionExpired {
+	if rec := awaitClose(t, gc3, schedWait); rec.code != CodeSessionExpired {
 		t.Fatalf("close code=%d，应为 4003 SESSION_EXPIRED（非 4005 僵尸 slot）", rec.code)
 	}
 }
@@ -104,11 +112,17 @@ func TestHubTombstoneReattachedLegBreakImmediateGC(t *testing.T) {
 ```go
 	if s.state == stateTombstone {
 		// SEC-S6（SEC-04）：半程重挂腿再断——旧早退分支不置 dead/不清 slot：同 role
-		// 重挂恒 4005、僵尸腿骗 attach 双腿判据假入 RELAYED。TOMBSTONE 至多一条活腿
-		// （双腿到齐即回 RELAYED），活腿断即全员亡——路由 expireTombstone 即刻 GC。
-		// 锁外触发（与 Attach:323 同序防锁序反转）；metrics 已在进 TOMBSTONE 时计过。
+		// 重挂恒 4005、僵尸腿骗 attach 双腿判据假入 RELAYED。判别（裁定 R1，实跑
+		// 证伪无差别路由后立）：cause.dead=true = 原 teardown 已置死的旧腿陪葬收尾
+		//（read 泵收 4002 后再入——grace 窗必须保住，用例 7 回归钉）；否则（新腿
+		// 真断 dead=false / cause=nil 防御路径 :1025）= 活腿全员亡——路由
+		// expireTombstone 即刻 GC。锁外触发（与 Attach:323 同序防锁序反转）；
+		// metrics 已在进 TOMBSTONE 时计过。
+		passive := cause != nil && cause.dead.Load()
 		s.mu.Unlock()
-		h.expireTombstone(s)
+		if !passive {
+			h.expireTombstone(s)
+		}
 		return
 	}
 ```
