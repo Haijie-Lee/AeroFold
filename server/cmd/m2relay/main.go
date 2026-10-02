@@ -166,7 +166,8 @@ func loadConfig() config {
 	c.breakerBytesPerS = envInt64("M2RELAY_BREAKER_BYTES_PER_S", defaultBreakerBytesPerS)
 	c.breakerWindowS = envInt64("M2RELAY_BREAKER_WINDOW_S", defaultBreakerWindowS)
 	c.breakerMinOpenS = envInt64("M2RELAY_BREAKER_MIN_OPEN_S", defaultBreakerMinOpenS)
-	// SEC-05 四件（plan T5）：空 token=上报关（LookupEnv 留「显式空串」语义，同 ADDR 先例）
+	// SEC-05 四件（plan T5）：空 token=上报关（REPORT_URL 显式空串回落出厂 URL——
+	// 与 ADDR 的保留语义不同，上报的关法在 token 不在 URL）
 	c.perIPConns = envInt64("M2RELAY_PER_IP_CONNS", defaultPerIPConns)
 	c.trustProxy = envBool("M2RELAY_TRUST_PROXY", true)
 	if v, ok := os.LookupEnv("M2RELAY_REPORT_URL"); ok && v != "" {

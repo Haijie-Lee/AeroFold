@@ -8,7 +8,7 @@ CREATE TABLE device_relay_usage (
 );
 CREATE TABLE relay_usage_events (
     session_id  TEXT NOT NULL,
-    reporter    TEXT NOT NULL,           -- 'host'|'guest'|'diag'（closed label 集）
+    reporter    TEXT NOT NULL,           -- 'host'|'guest'|'diag'|'relay'（closed label 集；'relay'=SEC-05 服务端权威上报）
     bytes       BIGINT NOT NULL,
     reported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (session_id, reporter)   -- 幂等键：同会话同报告方恰一次

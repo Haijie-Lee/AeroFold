@@ -433,7 +433,9 @@ func (h *Hub) flushGrants(pending []pendingGrant) {
 }
 
 // CloseAll 优雅停机广播（T5 消费）：全部在途腿（WAIT_PEER+RELAYED）收 code/REASON，
-// 会话即刻 GC——同 §3.3 干净关口径，不进 TOMBSTONE；TOMBSTONE 会话已收尾，不动。
+// 会话即刻 GC——同 §3.3 干净关口径，不进 TOMBSTONE。CloseAll 对 TOMBSTONE 态会话
+// 走 teardown 判别（SEC-04）：cause=nil→非 passive→即刻 GC；半程重挂腿收 close 码
+// 而非 4007——基线孤儿腿严格改善（KI-031 顺修）。
 func (h *Hub) CloseAll(code websocket.StatusCode, reason string) {
 	h.mu.Lock()
 	ss := make([]*session, 0, len(h.sessions))
@@ -550,9 +552,10 @@ func (h *Hub) waitSessionLocked(sid string) *session {
 	if len(h.pairWaits[sid]) >= maxPairWaitsPerSID {
 		// SEC-S5 后半（SEC-04）：同 sid 票重放造出的第 5+ 个停靠即时按未知 sid 处置
 		//（返回 nil → 调用方 Attach 走既有 4003 路径，与窗口超时同路径零新关码）。
-		// 形态 (a)：wt.Stop() 后持锁落 return h.sessions[sid]（超限时 sessions 无此
-		// sid 恒 nil）——「返回时持 mu」契约零改、不新增解锁点；显式解锁再返回会让
-		// 调用方随后的 h.mu.Unlock() 双解 panic。
+		// 形态 (a)：wt.Stop() 后持锁落 return h.sessions[sid]（超限时 sessions 通常
+		// 无此 sid；transient 窗——第 5 guest 读 nil 后 host 建会——可返回非 nil，
+		// 调用方 Attach 分流语义等价，返回真值即正确）——「返回时持 mu」契约零改、
+		// 不新增解锁点；显式解锁再返回会让调用方随后的 h.mu.Unlock() 双解 panic。
 		wt.Stop()
 		return h.sessions[sid]
 	}

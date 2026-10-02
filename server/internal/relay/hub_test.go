@@ -872,6 +872,37 @@ func TestHubPairWaitsPerSID_cap(t *testing.T) {
 	fx.clk.Advance(fx.hub.cfg.GuestPairWait)
 }
 
+// 用例 7d（KI-031 顺修，SEC-05 T6）：CloseAll×TOMBSTONE 半程重挂——终审 Q2 证实
+// plan 旧断言「CloseAll 调用点 TOMBSTONE 不可达」失实：停机广播对 TOMBSTONE 会话走
+// teardown 判别（cause=nil→非 passive）即刻 GC，重挂腿收广播码而非孤儿悬挂。
+// 回归锚：SEC-04 后行为已在（plan TDD 例外条款——预期直接绿）。
+func TestHubCloseAllTombstoneHalfReattach(t *testing.T) {
+	fx := newHubFixture(nil)
+	sid := testSID(73)
+	hc, _ := fx.pair(t, sid, 8)
+
+	hc.injectErr(errors.New("boom"))
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
+	if fx.sessionCount() != 1 {
+		t.Fatal("应先进 TOMBSTONE")
+	}
+
+	// 半程重挂（7b 同型：断腿同角色重挂，dead slot 可重挂；原对腿存活态不依赖——
+	// 广播关停覆盖在途腿全集，断言只锚重挂腿）
+	hc2 := newFakeConn("host2")
+	fx.attach(t, sid, relayticket.RoleHost, 8, hc2)
+
+	// 优雅停机广播（4007 同 m2relay gracefulShutdown 口径）：TOMBSTONE 会话经
+	// 判别即刻 GC；重挂腿收 4002 PEER_GONE 而非广播码 4007——KI-031 记载的关码
+	// 语义偏差（expireTombstone 终结在途腿走 4002，广播码仅达非 TOMBSTONE 态），
+	// 收敛正确：腿被即刻关闭收尾=非孤儿（基线=done 永不关）
+	fx.hub.CloseAll(websocket.StatusCode(4007), "server shutdown")
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
+	if rec := awaitClose(t, hc2, schedWait); rec.code != CodePeerGone {
+		t.Fatalf("close code=%d，应为 4002 PEER_GONE（KI-031：重挂腿即刻收尾非孤儿）", rec.code)
+	}
+}
+
 // 用例 8：grace 超时 → TOMBSTONE 会话 GC（fake clock）。
 func TestHubGraceTimeoutGC(t *testing.T) {
 	fx := newHubFixture(nil)
