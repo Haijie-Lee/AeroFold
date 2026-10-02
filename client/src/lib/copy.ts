@@ -1,0 +1,61 @@
+/** 中文集中映射单源（UI-03）：PHASE_TEXT/CODE_TEXT 两表 + phaseText/codeText 两函数。
+ *  未命中一律回退原串（?? 兜底）：新态/新码入库前显示不阻塞、不落空白。
+ *  G4 纪律：本表只映射 code 不及 message——message 面必须过 maskSids（lib/format.ts）。 */
+
+/** PHASE_TEXT：会话相位中文——11 相位 ∪ 服务端历史态（state.go:18-21 13 态，重合不重复）= 14 键。 */
+export const PHASE_TEXT: Record<string, string> = {
+  idle: "空闲",
+  pending: "等待对方确认", // SessionCard.tsx:34 既有逐字
+  connecting: "正在尝试直连…", // SessionCard.tsx:35 既有逐字
+  relay_verifying: "正在测速…", // SessionCard.tsx:36 既有逐字
+  awaiting_consent: "直连未达标，等待降级确认", // SessionCard.tsx:37 既有逐字
+  transferring: "传输中",
+  paused: "已暂停",
+  completed: "已完成",
+  rejected: "已拒绝",
+  failed: "已失败",
+  expired: "已过期",
+  // 历史态并入三值（state.go:18-21；11 相位未覆盖）
+  accepted: "已接受",
+  verifying: "校验中",
+  abandoned: "已废弃",
+};
+
+/** CODE_TEXT：错误码中文——commands/rest 10 + send_error 9 + recv_error 6 = 25 码闭集
+ *  （收发共享五码 Record 合键，去重后 20 键）；UNKNOWN 不入表（fallback 已盖）。 */
+export const CODE_TEXT: Record<string, string> = {
+  // commands/rest：commands.rs 字面量 6
+  INTERNAL_ERROR: "内部错误", // commands.rs:44/241
+  IDENTITY_CORRUPT: "设备身份损坏", // commands.rs:56
+  IDENTITY_MISSING: "设备未注册", // commands.rs:250
+  IDENTITY_MISMATCH: "设备身份不匹配", // commands.rs:726
+  RECV_DIR_MISSING: "接收目录不存在", // commands.rs:1382
+  RECV_DIR_NOT_DIR: "接收路径不是目录", // commands.rs:1389
+  // commands/rest：fallback_code 4（commands.rs:235-243 实读）
+  VALIDATION_FAILED: "参数校验失败", // commands.rs:237（400）
+  DEVICE_AUTH_FAILED: "设备认证失败", // commands.rs:238（401）
+  SESSION_NOT_FOUND: "会话不存在", // commands.rs:239（404）
+  RATE_LIMITED: "请求过于频繁", // commands.rs:240（429）
+  // send_error 9（send_engine.rs:150-163 变体名形态）——收发共享五码行尾双锚
+  Io: "文件读写失败", // send_engine.rs:152 + recv_answer.rs:123
+  Protocol: "协议错误", // send_engine.rs:153 + recv_answer.rs:124
+  Timeout: "操作超时", // send_engine.rs:154 + recv_answer.rs:125
+  RetriesExhausted: "重试次数用尽", // send_engine.rs:155
+  VerifyFailed: "校验失败", // send_engine.rs:156 + recv_answer.rs:126
+  SourceLost: "源文件丢失", // send_engine.rs:157
+  CacheLowSpace: "缓存空间不足", // send_engine.rs:158
+  CacheIo: "缓存读写失败", // send_engine.rs:159
+  StateCorrupt: "状态文件损坏", // send_engine.rs:160 + recv_answer.rs:128
+  // recv_error 独有（recv_answer.rs:121-131）
+  StoreError: "存储写入失败", // recv_answer.rs:127
+};
+
+/** phaseText：相位中文，未命中回退原串。 */
+export function phaseText(s: string): string {
+  return PHASE_TEXT[s] ?? s;
+}
+
+/** codeText：码中文，未命中回退原串。 */
+export function codeText(c: string): string {
+  return CODE_TEXT[c] ?? c;
+}
