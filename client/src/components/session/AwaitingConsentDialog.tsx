@@ -124,25 +124,42 @@ export default function AwaitingConsentDialog() {
   };
 
   // 真路径按钮状态：pending = accept/reject 或其后的 offer 等待/answerStart 链进行中
-  //（双击防抖）；offerError = 链失败提示（不清弹窗可重试——任务钉 15s 超时语义）
+  //（双击防抖）；offerError = accept 链失败提示（不清弹窗可重试——任务钉 15s 超时语义）；
+  // rejectErr = reject REST 失败提示（UI-8：失败留窗可重试，同 offerError 不清弹窗语义）
   const [pending, setPending] = useState(false);
   const [offerError, setOfferError] = useState<string | null>(null);
+  const [rejectErr, setRejectErr] = useState<string | null>(null);
   const decideReal = (accept: boolean) => {
     const req = incomingRequest;
     if (!req || pending) return;
     setPending(true);
     setOfferError(null);
+    // 新一次决定开始即清上次 reject 错：成功路径关窗是程序化清位不经 onOpenChange，
+    // 只靠关窗清则「失败→重试成功→下一请求」仍带旧错上屏（T2 Minor 同族残留）
+    setRejectErr(null);
     void (async () => {
       // 基址一次现取（壳内单源 get_server_base）；reject/accept 两腿同击共用
       const base = await getServerBase();
       if (!accept) {
-        // reject 分支（C-4 不变）：拒绝 REST 落账后弃请求关弹窗
+        // reject 分支（UI-8 重钉，原无条件清位 = 失败也关窗静默丢请求）：失败留窗可重试
         try {
           await sessionReject(base, req.session_id, REJECT_REASON);
+          // 成功路径才清位关弹窗（仿 accept 臂「全链成功尾清位」形态）；失败在 await
+          // 处抛出即跳 catch 永不达本行——失败路径结构性不可达任一清位
+          useSessionStore.getState().set({ incomingRequest: null });
         } catch (err) {
           console.error("[aerofold-consent] session reject 失败：", err);
+          // U3 同 accept 臂 offerError 转换形态：禁 err.message/String(e) 直显（报错
+          // 可含 session_id URL 路径/本机路径）——只取 err.code 短码，无 code 落
+          // INTERNAL_ERROR 兜底，原文只进 console 不上屏
+          setRejectErr(
+            typeof err === "object" && err !== null && "code" in err
+              ? String((err as { code: unknown }).code)
+              : "INTERNAL_ERROR",
+          );
+          // 不清 incomingRequest：弹窗保持，用户可重试拒绝
         }
-        useSessionStore.getState().set({ incomingRequest: null });
+        // 失败/成功两臂都复位 pending：留窗重试的另一半——按钮必须回可点（防卡死）
         setPending(false);
         return;
       }
@@ -196,7 +213,11 @@ export default function AwaitingConsentDialog() {
         if (mockOpen) decide("cancel");
         // 真路径 Esc/遮罩可关（P1）：关即弃请求清位；pending 期间忽略（链进行中禁弃，
         // 防 15s 等待窗内误关产生孤儿 answer 会话）
-        else if (realOpen && !pending) useSessionStore.getState().set({ incomingRequest: null });
+        else if (realOpen && !pending) {
+          useSessionStore.getState().set({ incomingRequest: null });
+          // 关窗同清 rejectErr（T2 Minor 同族预防：错误态不跨请求残留）
+          setRejectErr(null);
+        }
       }}
     >
       <Dialog.Portal>
@@ -274,6 +295,11 @@ export default function AwaitingConsentDialog() {
               {offerError && (
                 <div style={{ color: "var(--color-state-danger)" }}>
                   接收链未就绪（{offerError}）——可重试接受
+                </div>
+              )}
+              {rejectErr && (
+                <div style={{ color: "var(--color-state-danger)" }}>
+                  拒绝失败（{rejectErr}）——可重试拒绝
                 </div>
               )}
             </div>
