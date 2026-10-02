@@ -48,6 +48,9 @@ export const CODE_TEXT: Record<string, string> = {
   StateCorrupt: "状态文件损坏", // send_engine.rs:160 + recv_answer.rs:128
   // recv_error 独有（recv_answer.rs:121-131）
   StoreError: "存储写入失败", // recv_answer.rs:127
+  // 服务端信封透传码（rest.rs passthrough——契约码权威在服务端，用户可见面同 UI-10）
+  KEY_SLOT_LIMIT_REACHED: "密钥槽位已满", // keys.go:79 409（固定密钥第 6 把）
+  KEY_INVALID: "密钥无效或已过期", // keys.go:197 403（rotate 腿）
 };
 
 /** phaseText：相位中文，未命中回退原串。 */
