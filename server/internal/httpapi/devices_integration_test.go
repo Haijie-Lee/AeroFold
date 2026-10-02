@@ -306,7 +306,8 @@ func TestChallengeUnknownDevice(t *testing.T) {
 }
 
 // TestRegisterIdempotent 步骤⑤：同公钥重注册 → device_id 不变 + 拿到新 nonce 可换新 token
-// （幂等语义：revoked_at 置空 + platform/name 覆盖 + 新 nonce，端点表逐字）。
+// （幂等语义：platform/name 覆盖 + 新 nonce；SEC-02 起 revoked_at 不重置——
+// 吊销态重注册走 403，见 TestRegisterRevokedNotRevived）。
 func TestRegisterIdempotent(t *testing.T) {
 	ts, pool := newIntegrationServer(t)
 	key := newDeviceKey(t)
@@ -349,4 +350,107 @@ func TestRegisterIdempotent(t *testing.T) {
 		"device_id": deviceID, "nonce": nonce, "signature": key.signNonce(t, nonce),
 	})
 	expectCode(t, code, http.StatusOK, tok)
+}
+
+// TestRegisterRevokedNotRevived SEC-S2：DELETE /me 自吊销后同 key 重注册不复活——
+// 403 DEVICE_REVOKED、revoked_at 不重置、challenge 仍 401（吊销语义闭环）。
+// registerAndGetToken/authedJSON 为 me_integration_test.go 同包实名辅助
+// （register→challenge→token 全链前置通路 + Bearer 任意方法请求）。
+func TestRegisterRevokedNotRevived(t *testing.T) {
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+
+	// ①② 首次注册 + challenge 签名换发 → device_id 与有效 Bearer token
+	deviceID, token := registerAndGetToken(t, ts, key, "revoked-no-revive")
+	t.Cleanup(func() { cleanupDevice(t, pool, deviceID) })
+
+	// ③ DELETE /me 自吊销 → 200 {}（me.go writeJSON struct{}{} 实文钉死）
+	code, del := authedJSON(t, ts, http.MethodDelete, "/api/v1/devices/me", token, "")
+	expectCode(t, code, http.StatusOK, del)
+	if len(del) != 0 {
+		t.Errorf("DELETE body = %v, want empty object {}", del)
+	}
+
+	// ④ 同 key 再 register → 403 DEVICE_REVOKED（不复活、不签发 nonce）
+	code, body := postJSON(t, ts, "/api/v1/devices/register", map[string]any{
+		"public_key": key.pubB64, "platform": "windows", "name": "revoked-no-revive",
+	})
+	expectCode(t, code, http.StatusForbidden, body)
+	if body["error"] != "DEVICE_REVOKED" {
+		t.Errorf("re-register error = %v, want DEVICE_REVOKED", body["error"])
+	}
+
+	// ⑤ 直查 DB：revoked_at 不被重注册重置（upsert SET 已无 revoked_at = NULL）
+	var revokedAt *time.Time
+	if err := pool.QueryRow(context.Background(),
+		`SELECT revoked_at FROM devices WHERE device_id = $1`, deviceID).Scan(&revokedAt); err != nil {
+		t.Fatalf("device row: %v", err)
+	}
+	if revokedAt == nil {
+		t.Error("revoked_at is NULL after re-register, want non-NULL (revocation survives)")
+	}
+
+	// ⑥ challenge 该 device → 401 DEVICE_AUTH_FAILED（吊销语义闭环）
+	code, ch := postJSON(t, ts, "/api/v1/devices/auth/challenge", map[string]any{"device_id": deviceID})
+	expectCode(t, code, http.StatusUnauthorized, ch)
+	if ch["error"] != "DEVICE_AUTH_FAILED" {
+		t.Errorf("challenge error = %v, want DEVICE_AUTH_FAILED", ch["error"])
+	}
+}
+
+// TestRegisterRateLimited SEC-S2：同 IP 超 IPLimit(200)/60s → 429 RATE_LIMITED。
+// 形态=SQL 注入计数+单发验证+Cleanup 清账（对齐 pair_integration_test.go
+// injectReceiverAttempts 注入先例；禁 201 连发实打——回环桶会污染后续测试）。
+// 主体 = 无 XFF 直发时 clientIP(r) 的 RemoteAddr host（httptest 固定回环 127.0.0.1，
+// helpers.go 取法）；Check 拒绝路径无 Record 点，桶计数不因本请求变化。
+func TestRegisterRateLimited(t *testing.T) {
+	ts, pool := newIntegrationServer(t)
+	key := newDeviceKey(t)
+	const ip = "127.0.0.1"
+
+	// 回环桶是全进程共享主体（pair/ws 测试注释同警），跨运行残留一并清（对齐
+	// cleanupIPSubject 先例：auth_attempts/lockouts 均无外键）
+	t.Cleanup(func() { cleanupIPSubject(t, pool, ip) })
+
+	// ① 注入 IPLimit 行 ip/127.0.0.1（created_at=now-1s 恒在 60s 窗口内）
+	for i := 0; i < ratelimit.IPLimit; i++ {
+		if _, err := pool.Exec(context.Background(),
+			`INSERT INTO auth_attempts (subject_kind, subject, ok, created_at) VALUES ('ip', $1, true, $2)`,
+			ip, time.Now().UTC().Add(-time.Second)); err != nil {
+			t.Fatalf("inject attempt #%d: %v", i+1, err)
+		}
+	}
+
+	// ② 单发 register（合法体）→ 429 + RATE_LIMITED + details.retry_after_seconds ≥ 1
+	raw, err := json.Marshal(map[string]any{
+		"public_key": key.pubB64, "platform": "windows", "name": "register-rl",
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/devices/register", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// 刻意不设 X-Forwarded-For：限流主体必须经 clientIP 的 RemoteAddr 分支落到回环
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST register: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("register body not JSON: %v", err)
+	}
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("register status = %d, want 429 (body: %v)", resp.StatusCode, body)
+	}
+	if body["error"] != "RATE_LIMITED" {
+		t.Errorf("error = %v, want RATE_LIMITED", body["error"])
+	}
+	details, _ := body["details"].(map[string]any)
+	if secs, _ := details["retry_after_seconds"].(float64); secs < 1 {
+		t.Errorf("retry_after_seconds = %v, want >= 1", details["retry_after_seconds"])
+	}
 }

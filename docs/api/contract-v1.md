@@ -1,5 +1,6 @@
-# AeroFold API 契约 v1.4（定版）
+# AeroFold API 契约 v1.5（定版）
 
+> 版本：v1.5（2026-10-02，SEC-02：§2.2 PAYLOAD_TOO_LARGE 语义扩展与新增 DEVICE_REVOKED/§2.3 IP 限额同步 200/§3.2 register 吊销语义）
 > 版本：v1.4（2026-09-29，UR-05 MINOR：§3.6 completion 端点首载）
 > 版本：v1.3（2026-09-28，UR-01 REVISION/MINOR：§3.8 /history 响应 schema 首载）
 > 版本：v1.2（2026-09-26，U-C-01 REVISION/MINOR：§2.2 新增 IDEMPOTENCY_CONFLICT/§2.4 Idempotency-Key 实施状态翻正/§3 /sessions/{id}/path measured_mbps 上界）
@@ -60,6 +61,7 @@
 | `TICKET_EXPIRED` | 401 | 会话票据过期，需凭设备签名换新 | SRS §6.1.3 |
 | `DEVICE_AUTH_FAILED` | 401 | 设备签名校验失败 | §1 |
 | `RATE_LIMITED` | 429 | 触发限流（见 §2.3），附 `retry_after_seconds` | SRS §6.1.2 限流 |
+| `DEVICE_REVOKED` | 403 | 设备已吊销（DELETE /me 后同 key 重注册不复活，不签发 nonce） | SEC-02 |
 | `QUOTA_EXCEEDED` | 429 | 体检中继流量配额超限（D17/C10）或单设备中继流量配额超限（FR-8.11） | SRS §8.2 |
 | `UPLOAD_OFFSET_MISMATCH` | 409 | tus 续传偏移与服务端记录不一致 | SRS §6.5 tus |
 | `PAYLOAD_TOO_LARGE` | 413 | 超出接口声明的大小上限；全 API JSON 请求体统一 1 MiB（SEC-02 起；tus PATCH 裸体流与 WS 帧流除外，各自上限见 §3） | 通用 |
@@ -71,7 +73,7 @@
 | 维度 | 限额 |
 |---|---|
 | 单设备失败（密钥校验） | 60 s 内 ≤ 5 次，超出锁定 15 分钟 |
-| 单 IP | 60 s 内 ≤ 20 次尝试 |
+| 单 IP | 60 s 内 ≤ 200 次尝试（2026-09-28 放宽裁定，register 自 SEC-02 起计入） |
 | 单接收端 `device_id` | 60 s 内 ≤ 10 次 |
 | 连续失败退避 | 0 s → 2 s → 5 s → 15 s → 60 s |
 
@@ -99,7 +101,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/devices/register` | 免鉴权。提交 `{public_key(ed25519), platform, name}` → `{device_id, server_nonce}`；后续以设备签名换访问令牌 |
+| `POST` | `/devices/register` | 免鉴权。提交 `{public_key(ed25519), platform, name}` → `{device_id, server_nonce}`；已吊销设备同 key 重注册 → 403 DEVICE_REVOKED（吊销不因重注册解除） |
 | `GET` | `/devices/me` | 本设备信息与在线状态 |
 | `GET` | `/devices/{id}/presence` | 目标设备在线状态（发送端解锁/置灰「发送」按钮，FR-4.6b）→ `{device_id, online, last_seen_at}` |
 

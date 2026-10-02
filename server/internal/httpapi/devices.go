@@ -22,8 +22,8 @@ import (
 
 // 设备注册与挑战-响应鉴权端点（契约 §2.2/§2.3 + plan REVISION v1.1）。
 // 错误码字面值严格取契约（R-CONTRACT-1）：VALIDATION_FAILED/400、
-// DEVICE_AUTH_FAILED/401、RATE_LIMITED/429（Task 6 限流接线）、
-// INTERNAL_ERROR/500——本文件无私造码。
+// DEVICE_AUTH_FAILED/401、DEVICE_REVOKED/403（SEC-02 吊销不复活）、
+// RATE_LIMITED/429（Task 6 限流接线）、INTERNAL_ERROR/500——本文件无私造码。
 // 私钥边界（F8）：服务端只收公钥与签名，注册/验签全程不出现设备私钥。
 
 // deviceIDPrefix + 22 字符 base64url 随机 = device_id 形态（plan 常量单一出处）；
@@ -106,17 +106,32 @@ func fingerprintHex(pub []byte) string {
 }
 
 // registerHandler POST /api/v1/devices/register（免鉴权）。
-// 幂等 upsert by public_key（端点表逐字语义）：存在 → 复用 device_id + revoked_at
-// 置空 + platform/name 覆盖 + last_seen_at=now；不存在 → 新 device_id。
+// 幂等 upsert by public_key：存在 → 复用 device_id + platform/name 覆盖 + last_seen_at=now；
+// **revoked_at 不重置**（SEC-02：吊销态不随免鉴权 register 复活）——已吊销 → 403
+// DEVICE_REVOKED（fail-fast：不签发 nonce）。不存在 → 新 device_id（revoked_at 列默认 NULL）。
 // 单条 INSERT ... ON CONFLICT (public_key) DO UPDATE 实现，天然免并发注册竞态。
-func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc {
+// 限流（SEC-02 接线）：IP 维 Check 先于读体（超限 IP 不进入 JSON 解析——S2+S3 叠加面；
+// 与 challenge 的 decode-先序相反系有意：register 是唯一免鉴权写路径）；成功 Record(true)
+// 镜像 challenge、403 路径 Record(false)（KI-008 语义：可疑尝试计数）。
+func registerHandler(pool *store.Pool, nonces *auth.NonceStore, limiter *ratelimit.Limiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now().UTC()
+		if limiter != nil {
+			allowed, retryAfter, err := limiter.Check(r.Context(), ratelimit.KindIP, clientIP(r), now)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
+			if !allowed {
+				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
 		var req registerRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
 		pub, err := base64.StdEncoding.DecodeString(req.PublicKey)
-		// 必填字段非空（契约未标 optional，PATCH 的 ? 标记反证）；base64std 恰 32B
 		switch {
 		case err != nil || len(pub) != ed25519.PublicKeySize:
 			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "public_key must be base64std of 32-byte ed25519 public key", nil)
@@ -129,24 +144,35 @@ func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc
 			return
 		}
 
-		now := time.Now().UTC()
 		deviceID, err := newDeviceID()
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
 		}
-		// 冲突分支复用既有 device_id（RETURNING 取真实落库值）；EXCLUDED.* = 本次请求值，
-		// 即「覆盖 platform/name + revoked_at 置空 + last_seen_at=now」逐字语义
+		// 冲突分支复用既有 device_id（RETURNING 取真实落库值）；EXCLUDED.* = 本次请求值。
+		// SEC-02：SET 去 revoked_at=NULL——吊销态存续由 RETURNING revoked_at 判定收口
 		upsert := `INSERT INTO devices (device_id, public_key, fingerprint, platform, name, last_seen_at)
 		           VALUES ($1, $2, $3, $4, $5, $6)
 		           ON CONFLICT (public_key) DO UPDATE
-		             SET revoked_at = NULL, platform = EXCLUDED.platform,
+		             SET platform = EXCLUDED.platform,
 		                 name = EXCLUDED.name, last_seen_at = EXCLUDED.last_seen_at
-		           RETURNING device_id`
+		           RETURNING device_id, revoked_at`
+		var revokedAt *time.Time
 		err = pool.QueryRow(r.Context(), upsert,
-			deviceID, pub, fingerprintHex(pub), req.Platform, req.Name, now).Scan(&deviceID)
+			deviceID, pub, fingerprintHex(pub), req.Platform, req.Name, now).Scan(&deviceID, &revokedAt)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+			return
+		}
+		if revokedAt != nil {
+			// 吊销设备重注册：计 IP 维可疑尝试（KI-008 语义）后 403，不签发 nonce
+			if limiter != nil {
+				if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), false, now); err != nil {
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+					return
+				}
+			}
+			writeError(w, r, http.StatusForbidden, "DEVICE_REVOKED", "device is revoked", nil)
 			return
 		}
 
@@ -154,6 +180,12 @@ func registerHandler(pool *store.Pool, nonces *auth.NonceStore) http.HandlerFunc
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
+		}
+		if limiter != nil {
+			if err := limiter.Record(r.Context(), ratelimit.KindIP, clientIP(r), true, now); err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, registerResponse{DeviceID: deviceID, ServerNonce: nonce})
 	}
@@ -372,7 +404,7 @@ func tokenHandler(pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer
 // /me 子路由（Task 4）经 auth.Middleware 保护——
 // F6：中间件每请求实时校验 devices.revoked_at，DELETE me 后旧 token 即由它拦截为 401。
 func mountDevicesRoutes(r chi.Router, pool *store.Pool, nonces *auth.NonceStore, signer *auth.Signer, limiter *ratelimit.Limiter) {
-	r.Post("/register", registerHandler(pool, nonces))
+	r.Post("/register", registerHandler(pool, nonces, limiter))
 	r.Post("/auth/challenge", challengeHandler(pool, nonces, limiter))
 	r.Post("/auth/token", tokenHandler(pool, nonces, signer, limiter))
 	r.Group(func(mr chi.Router) {
