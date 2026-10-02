@@ -200,3 +200,59 @@ func TestQuotaEvaluateFailOpen(t *testing.T) {
 		t.Errorf("verdict.Left = %d, want MaxInt64（禁零值，R2-B1）", v.Left)
 	}
 }
+
+// TestQuotaRecordAuthoritativeReplacesSelfReport replace 语义两段钉死（SEC-05 T3
+// 步骤 5）：先 host 自报 500 入账 → 权威 490 修正（差额 -10 允许负值，账修回
+// 490——防双计核心）；权威重放 600 被 RowsAffected 门吸收，账仍 490。
+func TestQuotaRecordAuthoritativeReplacesSelfReport(t *testing.T) {
+	svc, pool := newQuota(t, 1000)
+	ctx := context.Background()
+	dev := qID(t, "dev_qit_")
+	sid := qID(t, "sess_qit_")
+	qCleanup(t, pool, dev, sid)
+
+	if recorded, err := svc.Record(ctx, dev, sid, "host", 500, qNow); err != nil || !recorded {
+		t.Fatalf("host Record = (%v, %v), want (true, nil)", recorded, err)
+	}
+	recorded, err := svc.RecordAuthoritative(ctx, dev, sid, 490, qNow)
+	if err != nil || !recorded {
+		t.Fatalf("authoritative Record = (%v, %v), want (true, nil)", recorded, err)
+	}
+	if u, l, unlim, rErr := svc.Remaining(ctx, dev, qNow); rErr != nil || unlim || u != 490 || l != 510 {
+		t.Fatalf("Remaining = (%d, %d, %v, %v), want (490, 510, false, nil)（replace 修回权威值）", u, l, unlim, rErr)
+	}
+	if got := qUsed(t, pool, dev, qNow); got != 490 {
+		t.Fatalf("bytes_used = %d, want 490（账面直读互证）", got)
+	}
+	// 权威重放：同 (session, 'relay') 幂等键二次插入 0 行 → (false, nil)，账不动
+	recorded, err = svc.RecordAuthoritative(ctx, dev, sid, 600, qNow)
+	if err != nil {
+		t.Fatalf("authoritative replay err: %v", err)
+	}
+	if recorded {
+		t.Fatal("authoritative replay recorded = true, want false（幂等吸收）")
+	}
+	if u, l, unlim, rErr := svc.Remaining(ctx, dev, qNow); rErr != nil || unlim || u != 490 || l != 510 {
+		t.Fatalf("Remaining after replay = (%d, %d, %v, %v), want (490, 510, false, nil)（重放账不增）", u, l, unlim, rErr)
+	}
+}
+
+// TestQuotaRecordAuthoritativeFresh 无自报直达权威（SEC-05 T3 步骤 5）：host 未
+// 自报 → hostBytes=0，权威全额入账（不依赖 host 事件先行存在）。
+func TestQuotaRecordAuthoritativeFresh(t *testing.T) {
+	svc, pool := newQuota(t, 1000)
+	ctx := context.Background()
+	dev := qID(t, "dev_qit_")
+	sid := qID(t, "sess_qit_")
+	qCleanup(t, pool, dev, sid)
+
+	if recorded, err := svc.RecordAuthoritative(ctx, dev, sid, 490, qNow); err != nil || !recorded {
+		t.Fatalf("fresh authoritative Record = (%v, %v), want (true, nil)", recorded, err)
+	}
+	if u, l, unlim, rErr := svc.Remaining(ctx, dev, qNow); rErr != nil || unlim || u != 490 || l != 510 {
+		t.Fatalf("Remaining = (%d, %d, %v, %v), want (490, 510, false, nil)（无自报全额入账）", u, l, unlim, rErr)
+	}
+	if got := qUsed(t, pool, dev, qNow); got != 490 {
+		t.Fatalf("bytes_used = %d, want 490（账面直读互证）", got)
+	}
+}

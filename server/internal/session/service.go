@@ -102,6 +102,18 @@ func (s *Service) Get(ctx context.Context, sessionID, deviceID string) (Record, 
 	return rec, nil
 }
 
+// GetParties 取会话双方设备 ID（SEC-05 Task 3 内部取数面，SEC-S5 srv 侧权威计量
+// 解析链消费）。与上方 Get 的鉴权形对照：Get 按当事方过滤且查无同归 ErrNotFound
+// （不泄露存在性），本方法无鉴权直查双方——内部面，服务间调用，禁暴露到客户端
+// 路由（路由面仍走 Get/Transition 的当事方门）。ErrNoRows 如实上抛（不映射
+// ErrNotFound），存在性语义由调用方定夺。
+func (s *Service) GetParties(ctx context.Context, sessionID string) (sender, receiver string, err error) {
+	err = s.DB.QueryRow(ctx,
+		`SELECT sender_device_id, receiver_device_id FROM sessions WHERE session_id = $1`,
+		sessionID).Scan(&sender, &receiver)
+	return sender, receiver, err
+}
+
 // Transition 先内存边校验（Can——非法 → ErrTransition，零 DB 往返），再条件 UPDATE
 // 乐观并发（WHERE state=$from；0 行 → 事务内重查定态：行消失 → ErrNotFound，
 // 已被并发迁移 → ErrConflict），同事务 INSERT transfer_events 成对落事件。

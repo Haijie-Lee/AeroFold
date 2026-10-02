@@ -3,6 +3,7 @@ package relayquota
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,26 @@ func TestEvaluate(t *testing.T) {
 	for _, tc := range cases {
 		if got := Evaluate(tc.v, tc.err); got != tc.want {
 			t.Errorf("%s: Evaluate(%+v, %v) = %+v, want %+v", tc.name, tc.v, tc.err, got, tc.want)
+		}
+	}
+}
+
+// TestRecordAuthoritativeSQLShape 纸面锚（SEC-05 T3 步骤 5）：断言 RecordAuthoritative
+// 三 SQL 常量包含关键形态，防模板漂移——G7 表别名限定勘误形态（CI 36131328971：
+// DO UPDATE 裸列名 42702/EXCLUDED 错列名 42703）逐字锚定。真库语义=CI 首跑闭合
+// （integration 家族 DATABASE_URL 门控，本地 skip——skip≠证据，CI-deferred）。
+func TestRecordAuthoritativeSQLShape(t *testing.T) {
+	cases := []struct {
+		name, sql, want string
+	}{
+		{"event idempotent key", recordAuthEventSQL, "ON CONFLICT (session_id, reporter) DO NOTHING"},
+		{"host delta base", recordAuthHostSQL, "reporter = 'host'"},
+		{"ledger alias qualified", recordAuthLedgerSQL, "AS dru"},
+		{"ledger delta expression", recordAuthLedgerSQL, "dru.bytes_used + EXCLUDED.bytes_used"},
+	}
+	for _, tc := range cases {
+		if !strings.Contains(tc.sql, tc.want) {
+			t.Errorf("%s: SQL 缺关键形态 %q（模板漂移）：%q", tc.name, tc.want, tc.sql)
 		}
 	}
 }

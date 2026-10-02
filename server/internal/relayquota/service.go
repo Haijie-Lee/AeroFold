@@ -77,6 +77,72 @@ func (s *Service) Record(ctx context.Context, deviceID, sessionID, reporter stri
 	return true, nil
 }
 
+// RecordAuthoritative 三段 SQL 常量（SEC-05 Task 3 彩排裁定：提取为包级常量，
+// 为 TestRecordAuthoritativeSQLShape 纸面锚提供稳定断言对象）。ledger 段照抄
+// Record :69-70 勘误形态——CI 36131328971 实证：DO UPDATE 一律表别名限定
+// （AS dru）+ 正确 EXCLUDED 列名 bytes_used（裸列名 42702/错列名 42703 禁复发）。
+const (
+	recordAuthEventSQL = `INSERT INTO relay_usage_events (session_id, reporter, bytes, reported_at) VALUES ($1, $2, $3, $4)
+	 ON CONFLICT (session_id, reporter) DO NOTHING`
+	recordAuthHostSQL   = `SELECT bytes FROM relay_usage_events WHERE session_id = $1 AND reporter = 'host'`
+	recordAuthLedgerSQL = `INSERT INTO device_relay_usage AS dru (device_id, month, bytes_used) VALUES ($1, $2, $3)
+	 ON CONFLICT (device_id, month) DO UPDATE SET bytes_used = dru.bytes_used + EXCLUDED.bytes_used, updated_at = now()`
+)
+
+// RecordAuthoritative 落权威计量事件（reporter='relay'）并 replace 修正月账
+// （SEC-05 Task 3，防双计核心）：先自报后权威——差额 bytes-hostBytes 可为负，
+// 负增量 upsert 把账修回真值；先权威后自报——host 自报在 T4 校验面被拦截不入账。
+func (s *Service) RecordAuthoritative(ctx context.Context, deviceID, sessionID string, bytes int64, now time.Time) (recorded bool, err error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, recordAuthEventSQL, sessionID, "relay", bytes, now)
+	if err != nil {
+		return false, err
+	}
+	// RowsAffected 门 = 幂等第二保险（镜像 Record）：重放连差额重查一并跳过，
+	// 账面不动（brief 事务体逐字：0 行 COMMIT 后 (false, nil)）
+	if tag.RowsAffected() == 0 {
+		if err := tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	// 差额基数 = host 自报事件（无则 0）：权威 < 自报时差额为负属合法修正——
+	// upsert 的 dru.bytes_used + EXCLUDED.bytes_used 直收负增量
+	var hostBytes int64
+	if err := tx.QueryRow(ctx, recordAuthHostSQL, sessionID).Scan(&hostBytes); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		hostBytes = 0
+	}
+	if _, err := tx.Exec(ctx, recordAuthLedgerSQL, deviceID, now.UTC().Format(monthLayout), bytes-hostBytes); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// AuthoritativeBytes 读权威事件字节（SEC-05 Task 3 契约）：无权威行 →
+// (0, false, nil)；其余 PG 错误如实上抛（查询路径不吞错，Remaining 同口径）。
+func (s *Service) AuthoritativeBytes(ctx context.Context, sessionID string) (bytes int64, exists bool, err error) {
+	err = s.DB.QueryRow(ctx,
+		`SELECT bytes FROM relay_usage_events WHERE session_id = $1 AND reporter = 'relay'`,
+		sessionID).Scan(&bytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return bytes, true, nil
+}
+
 // Remaining 月账余量（plan 矩阵逐字）：used=月账 bytes_used 原值直出（GET used 源
 // ——禁 quota-left 反推：unlimited 时 left=MaxInt64 反推必溢出，R1-F8）；
 // QuotaBytes<=0 → left=math.MaxInt64 + unlimited=true（off 语义；记账不受 off 影响，

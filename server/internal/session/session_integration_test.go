@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 	"github.com/Haijie-Lee/AeroFold/server/internal/store"
 )
@@ -346,6 +348,27 @@ func TestGetPartyScope(t *testing.T) {
 	}
 	if _, err := svc.Get(context.Background(), rec.ID, outsider); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("非当事方 err = %v, want ErrNotFound", err)
+	}
+}
+
+// TestGetParties 内部取数面（SEC-05 T3）：双方设备 ID 如实返回、无鉴权不过滤
+// （对照 TestGetPartyScope 的当事方过滤差异）；查无 ErrNoRows 如实上抛（不映射
+// ErrNotFound——内部面调用方自定语义；服务间调用，禁暴露到客户端路由）。
+func TestGetParties(t *testing.T) {
+	svc, pool := newService(t)
+	sender, receiver := itDevice(t, pool), itDevice(t, pool)
+	keyID := itKey(t, pool, receiver)
+	rec := mustCreate(t, svc, sender, receiver, keyID)
+
+	gotSender, gotReceiver, err := svc.GetParties(context.Background(), rec.ID)
+	if err != nil {
+		t.Fatalf("GetParties: %v", err)
+	}
+	if gotSender != sender || gotReceiver != receiver {
+		t.Fatalf("GetParties = (%q, %q), want (%q, %q)", gotSender, gotReceiver, sender, receiver)
+	}
+	if _, _, err := svc.GetParties(context.Background(), rec.ID+"_missing"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("查无 err = %v, want ErrNoRows 如实上抛（不映射 ErrNotFound）", err)
 	}
 }
 
