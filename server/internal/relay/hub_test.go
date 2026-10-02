@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1284,6 +1285,124 @@ func TestHubG5TailFlushOrderedBeforeCloseFrame(t *testing.T) {
 	if prev.kind != "write" || prev.n != 10 {
 		t.Fatalf("close 前一事件应 10B 残余 write，实得 %+v（全序 %v）", prev, evs)
 	}
+}
+
+// ---------- 会话终局回调（SEC-05：每会话 ingress 字节计量 + OnSessionEnd 恰一次） ----------
+
+// 用例 24（SEC-05/T2）：每会话 ingress 计量经 OnSessionEnd 上报。段 1 钉载荷正确性
+// （SID 对、HostIn=3×L 精确写出、GuestIn=0——guest 不写）；重挂累计段钉 session 级
+// 计数：host 断入 TOMBSTONE→同角色重挂（dead slot 可重挂语义，attachLocked slot 检查
+// 只挡活腿）→再写 2 条→再断→重挂腿再断即刻 GC（SEC-S6）→HostIn=5×L——per-leg 计数
+// 会把账劈成 3L/2L 两段，session 级累计不丢账。
+func TestHubSessionEndStats(t *testing.T) {
+	endCh := make(chan SessionEndStats, 4) // 缓冲=本测试会话数：多发的回调不被阻塞即暴露
+	fx := newHubFixture(func(c *Config) {
+		c.NewShaper = fastShaper
+		c.OnSessionEnd = func(st SessionEndStats) { endCh <- st }
+	})
+	const L = 64 // 每条注入消息字节长：ingress 计数=单条 len 精确累计（断言值随之精确写出）
+
+	// 段 1：host+guest 双腿挂载，host 写 3 条；断腿入 TOMBSTONE → grace GC 终局
+	sid1 := testSID(101)
+	hc1, _ := fx.pair(t, sid1, 4)
+	for i := 0; i < 3; i++ {
+		hc1.inject(bytes.Repeat([]byte{1}, L))
+	}
+	waitFor(t, schedWait, func() bool { return fx.met.bytesFor("host", DirIngress) == 3*L })
+	hc1.injectErr(errors.New("boom"))
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 }) // TOMBSTONE 已入
+	fx.clk.Advance(fx.hub.cfg.ResumeGrace)                                  // grace 超时 → 会话 GC → 终局
+	select {
+	case st := <-endCh:
+		if st.SID != sid1 || st.HostIn != 3*L || st.GuestIn != 0 {
+			t.Fatalf("段 1 终局统计不符： %+v（应 {SID 对, %d, 0}——guest 不写）", st, 3*L)
+		}
+	case <-time.After(schedWait):
+		t.Fatal("段 1：OnSessionEnd 未收到回调")
+	}
+
+	// 重挂累计段：host 写 3 条→断（TOMBSTONE）→同角色重挂→再写 2 条→再断→即刻 GC
+	sid2 := testSID(102)
+	hc2, _ := fx.pair(t, sid2, 4)
+	for i := 0; i < 3; i++ {
+		hc2.inject(bytes.Repeat([]byte{2}, L))
+	}
+	waitFor(t, schedWait, func() bool { return fx.met.bytesFor("host", DirIngress) == 6*L })
+	hc2.injectErr(errors.New("boom"))
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
+	hc2b := newFakeConn("host2")
+	fx.attach(t, sid2, relayticket.RoleHost, 4, hc2b) // dead slot 同角色重挂
+	for i := 0; i < 2; i++ {
+		hc2b.inject(bytes.Repeat([]byte{3}, L))
+	}
+	// 重挂腿的 ingress 仍入同一会话账（8L=段 1 的 3L+本段 3L+重挂 2L），再断收尾
+	waitFor(t, schedWait, func() bool { return fx.met.bytesFor("host", DirIngress) == 8*L })
+	hc2b.injectErr(errors.New("boom2"))
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 }) // SEC-S6：重挂腿再断即刻 GC
+	select {
+	case st := <-endCh:
+		if st.SID != sid2 || st.HostIn != 5*L || st.GuestIn != 0 {
+			t.Fatalf("重挂累计段终局统计不符： %+v（应 {SID 对, %d, 0}——session 级累计）", st, 5*L)
+		}
+	case <-time.After(schedWait):
+		t.Fatal("重挂累计段：OnSessionEnd 未收到回调")
+	}
+	select { // 恰两会话各一次：第三枚回调即多余（非阻塞清点）
+	case st := <-endCh:
+		t.Fatalf("存在多余回调： %+v（应恰 2 次）", st)
+	default:
+	}
+}
+
+// 用例 25（SEC-05/T2）：CloseAll 与 expireTombstone 竞态（TOMBSTONE 会话上两 goroutine
+// 起跑屏障并发触发）——OnSessionEnd 恰被调 1 次（首删方唯一 + endFired 兜底）。
+func TestHubSessionEndExactlyOnce(t *testing.T) {
+	var calls atomic.Int64
+	fx := newHubFixture(func(c *Config) {
+		c.NewShaper = fastShaper
+		c.OnSessionEnd = func(SessionEndStats) { calls.Add(1) }
+	})
+	sid := testSID(103)
+	hc, _ := fx.pair(t, sid, 4)
+	hc.injectErr(errors.New("boom"))
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 }) // TOMBSTONE（CloseAll 经 teardown 路由 expireTombstone，非旁路）
+	s := fx.session(sid)
+	if s == nil {
+		t.Fatal("会话应仍在表（TOMBSTONE 未 GC）")
+	}
+
+	barrier := make(chan struct{})
+	done := make(chan struct{}, 2)
+	go func() { <-barrier; fx.hub.CloseAll(CodeServerShutdown, ReasonServerShutdown); done <- struct{}{} }()
+	go func() { <-barrier; fx.hub.expireTombstone(s); done <- struct{}{} }()
+	close(barrier)
+	<-done
+	<-done
+
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("OnSessionEnd 被调 %d 次，应恰 1 次", n)
+	}
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
+}
+
+// 用例 26（SEC-05/T2 回归保底）：OnSessionEnd=nil（零值）全流程无 panic——覆盖
+// removeSession 两个调用面：干净关即刻 GC（teardown 面）与 TOMBSTONE grace GC
+// （expireTombstone 面）。
+func TestHubSessionEndNilConfig(t *testing.T) {
+	fx := newHubFixture(nil) // OnSessionEnd 零值 nil=不回调
+	sid := testSID(104)
+	hc, _ := fx.pair(t, sid, 4)
+	hc.inject(bytes.Repeat([]byte{1}, 64))
+	waitFor(t, schedWait, func() bool { return fx.met.bytesFor("host", DirIngress) == 64 })
+	hc.closeFromPeer(websocket.StatusNormalClosure) // 干净关即刻 GC
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
+
+	sid2 := testSID(105)
+	hc2, _ := fx.pair(t, sid2, 4)
+	hc2.injectErr(errors.New("boom")) // TOMBSTONE
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
+	fx.clk.Advance(fx.hub.cfg.ResumeGrace) // grace GC
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
 }
 
 // ---------- 向量双吃（V1：Go 侧消费 T1 wire/vectors） ----------

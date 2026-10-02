@@ -173,6 +173,14 @@ func (noopMetrics) LegBytes(string, string, int64) {}
 func (noopMetrics) ShaperWait(time.Duration)       {}
 func (noopMetrics) CreditOverflow()                {}
 
+// SessionEndStats 会话终局统计快照（SEC-05，Config.OnSessionEnd 载荷）：HostIn/GuestIn
+// 为该会话全部腿的 ingress 字节累计（session 级：tombstone 重挂换腿累计不丢账）。
+type SessionEndStats struct {
+	SID     string
+	HostIn  int64
+	GuestIn int64
+}
+
 // Config Hub 装配参数（§3.7 env 解析归 T5；默认值出厂 G9）。
 type Config struct {
 	TicketKey   []byte // HS256 验票 key（G4：不入日志/git）
@@ -193,6 +201,10 @@ type Config struct {
 	Clock         clock
 	Metrics       Metrics
 	Logf          func(format string, args ...any)
+	// OnSessionEnd 会话终局回调（SEC-05）：会话被首删方从表移除后、hub.mu/s.mu 均已
+	// 释放的收尾路径上恰一次调用；nil=不回调（NewHub 构造链零改，零值即 nil）。
+	// 回调内禁再入 Hub 方法——收尾链被回调内的 Hub 调用阻塞即全链自锁死（P0-2 同型）。
+	OnSessionEnd func(SessionEndStats)
 }
 
 // DefaultConfig §3.7 出厂默认：WAIT_PEER=120s、GRACE=60s、STALL=15s、POOL_CAP=2MiB、
@@ -256,12 +268,20 @@ func (h *Hub) logf(format string, args ...any) {
 	}
 }
 
-func (h *Hub) removeSession(s *session) {
+// removeSession 删表并收集会话终局统计（SEC-05）。cur==s 判首删方：仅首次删除方返回
+// 非 nil 快照（nil=会话已不在表——重复收尾，或 sid 已被换新会话占用）。G5 约束：返回
+// 时 hub.mu 已释放，OnSessionEnd 只得由调用方在此后触发，且回调内禁再入 Hub 方法
+// （锁外副作用位置模式，同 Attach 的 flushGrants）。
+func (h *Hub) removeSession(s *session) *SessionEndStats {
 	h.mu.Lock()
-	if cur, ok := h.sessions[s.sid]; ok && cur == s {
+	var st *SessionEndStats
+	if cur, ok := h.sessions[s.sid]; ok && cur == s && !s.endFired {
 		delete(h.sessions, s.sid)
+		s.endFired = true
+		st = &SessionEndStats{SID: s.sid, HostIn: s.hostIn.Load(), GuestIn: s.guestIn.Load()}
 	}
 	h.mu.Unlock()
+	return st
 }
 
 // AttachResult 受理结果。OK=false 时 Hub 已对 conn 发送对应 close 并完成收尾；
@@ -487,6 +507,14 @@ type session struct {
 	guestAttaches int
 	waitPeerTimer timer
 	graceTimer    timer
+
+	// SEC-05 每会话 ingress 字节计量：session 级而非 per-leg——tombstone 重挂换新腿
+	// 会丢每腿账（彩排裁定）。读泵各 goroutine 并发 Add，removeSession 快照读，atomic 免锁。
+	hostIn  atomic.Int64
+	guestIn atomic.Int64
+	// endFired 恰一次兜底位：map 首删（cur==s）已保证唯一删除方，此位为第二道保险；
+	// 只在 removeSession 的 hub.mu 临界区内读写（hub.mu 即其守卫锁）。
+	endFired bool
 }
 
 func (h *Hub) newSession(sid string) *session {
@@ -729,7 +757,11 @@ func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket
 	h.cfg.Metrics.SessionClosed(reason)
 	h.logf("session sid=%.8s closed reason=%s", s.sid, reason)
 	if gone {
-		h.removeSession(s)
+		// OnSessionEnd 锁外触发：此刻 s.mu（上方收编段末已释）与 hub.mu（removeSession
+		// 内自持自放）均已释放——G5；st=nil（非首删方）不回调
+		if st := h.removeSession(s); st != nil && h.cfg.OnSessionEnd != nil {
+			h.cfg.OnSessionEnd(*st)
+		}
 	}
 	if grace != nil {
 		go h.graceWatch(s, grace)
@@ -839,7 +871,10 @@ func (h *Hub) expireTombstone(s *session) bool {
 	}
 	s.stopTimersLocked()
 	s.mu.Unlock()
-	h.removeSession(s)
+	// OnSessionEnd 锁外触发：s.mu 已于上方释放、hub.mu 随 removeSession 自持自放——G5
+	if st := h.removeSession(s); st != nil && h.cfg.OnSessionEnd != nil {
+		h.cfg.OnSessionEnd(*st)
+	}
 	go h.finalizeLegs(s, true, legs, closings)
 	return true
 }
@@ -1032,6 +1067,14 @@ func (h *Hub) legReadPump(lg *leg) {
 			return // 池已关：会话收尾中
 		}
 		h.cfg.Metrics.LegBytes(lg.role, DirIngress, n)
+		// SEC-S5 权威计量口径=每腿 ingress 求和（U-M2-08 密文域实证）；n 与上行 LegBytes
+		// 同一次 Len 口径（密文字节）。session 级计数：tombstone 重挂累计不丢账；nil 腿/
+		// 单腿会话另一侧恒零值，无特判。
+		if lg.role == relayticket.RoleHost {
+			lg.sess.hostIn.Add(n)
+		} else {
+			lg.sess.guestIn.Add(n)
+		}
 	}
 }
 
