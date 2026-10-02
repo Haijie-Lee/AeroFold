@@ -101,6 +101,7 @@ export function SettingsScreen() {
         <span
           className={on ? "af-switch af-switch-on" : "af-switch"}
           role="switch"
+          aria-label={label}
           aria-checked={on ? "true" : "false"}
           tabIndex={0}
           onKeyDown={(e) => {

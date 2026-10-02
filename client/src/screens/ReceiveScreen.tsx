@@ -116,6 +116,7 @@ export function ReceiveScreen() {
                         <span
                           className={switches.slot1 ? "af-switch af-switch-on" : "af-switch"}
                           role="switch"
+                          aria-label="密钥槽位 1 开关"
                           aria-checked={switches.slot1 ? "true" : "false"}
                           tabIndex={0}
                           onKeyDown={(e) => {
@@ -150,6 +151,7 @@ export function ReceiveScreen() {
                         <span
                           className={switches.slot2 ? "af-switch af-switch-on" : "af-switch"}
                           role="switch"
+                          aria-label="密钥槽位 2 开关"
                           aria-checked={switches.slot2 ? "true" : "false"}
                           tabIndex={0}
                           onKeyDown={(e) => {
@@ -187,6 +189,7 @@ export function ReceiveScreen() {
                         <span
                           className={switches.slot3 ? "af-switch af-switch-on" : "af-switch"}
                           role="switch"
+                          aria-label="密钥槽位 3 开关"
                           aria-checked={switches.slot3 ? "true" : "false"}
                           tabIndex={0}
                           onKeyDown={(e) => {
@@ -219,6 +222,7 @@ export function ReceiveScreen() {
                         <span
                           className={switches.slot4 ? "af-switch af-switch-on" : "af-switch"}
                           role="switch"
+                          aria-label="密钥槽位 4 开关"
                           aria-checked={switches.slot4 ? "true" : "false"}
                           tabIndex={0}
                           onKeyDown={(e) => {
@@ -251,6 +255,7 @@ export function ReceiveScreen() {
                         <span
                           className={switches.slot5 ? "af-switch af-switch-on" : "af-switch"}
                           role="switch"
+                          aria-label="密钥槽位 5 开关"
                           aria-checked={switches.slot5 ? "true" : "false"}
                           tabIndex={0}
                           onKeyDown={(e) => {
@@ -805,6 +810,7 @@ function TempKeyCardStatic({
           <span
             className={switches.autoRefresh ? "af-switch af-switch-on" : "af-switch"}
             role="switch"
+            aria-label="自动刷新密钥开关"
             aria-checked={switches.autoRefresh ? "true" : "false"}
             tabIndex={0}
             onKeyDown={(e) => {
@@ -1354,6 +1360,7 @@ function PauseCardStatic({
       <span
         className={switches.paused ? "af-switch af-switch-on" : "af-switch"}
         role="switch"
+        aria-label="暂停接收开关"
         aria-checked={switches.paused ? "true" : "false"}
         tabIndex={0}
         onKeyDown={(e) => {
@@ -1435,6 +1442,7 @@ function PauseCardLive() {
       <span
         className={paused ? "af-switch af-switch-on" : "af-switch"}
         role="switch"
+        aria-label="暂停接收开关"
         aria-checked={paused ? "true" : "false"}
         tabIndex={0}
         onClick={toggle}
