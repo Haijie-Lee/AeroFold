@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -339,5 +340,129 @@ func TestLoadConfigEnv(t *testing.T) {
 	}
 	if hc := c.hubConfig(nil); hc.GuestPairWait != 2*time.Second {
 		t.Fatalf("guestPairWaitS<=0 must normalize to 2s in hubConfig (NewHub parity), got %v", hc.GuestPairWait)
+	}
+	// SEC-05 四件覆盖链（plan T5）：显式值生效
+	t.Setenv("M2RELAY_PER_IP_CONNS", "8")
+	t.Setenv("M2RELAY_TRUST_PROXY", "false")
+	t.Setenv("M2RELAY_REPORT_URL", "http://127.0.0.1:1/usage")
+	t.Setenv("M2RELAY_REPORT_TOKEN", "rtp")
+	if c = loadConfig(); c.perIPConns != 8 || c.trustProxy || c.reportURL != "http://127.0.0.1:1/usage" || c.reportToken != "rtp" {
+		t.Fatalf("SEC-05 env overrides not applied: %+v", c)
+	}
+	// SEC-05 四件出厂默认（32=闸开 / true=信任代理 / 出厂上报 URL / 空 token=上报关）
+	t.Setenv("M2RELAY_PER_IP_CONNS", "")
+	t.Setenv("M2RELAY_TRUST_PROXY", "")
+	t.Setenv("M2RELAY_REPORT_URL", "")
+	t.Setenv("M2RELAY_REPORT_TOKEN", "")
+	if c = loadConfig(); c.perIPConns != defaultPerIPConns || !c.trustProxy || c.reportURL != defaultReportURL || c.reportToken != "" {
+		t.Fatalf("SEC-05 env defaults not applied: %+v", c)
+	}
+}
+
+func TestPairPerIPGate429(t *testing.T) {
+	// 闸面单测=handlePair 前置段直测，不经票据升级链
+	a := &app{cfg: testConfig("test-ticket-key"), ipGate: newIPGate(2)}
+	g := a.ipGate
+	req := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, pathPair+"?ticket=x", nil)
+		// XFF 钉死闸键（trustProxy 出厂 true），三请求同键
+		r.Header.Set("X-Forwarded-For", "9.9.9.9")
+		return r
+	}
+	if !g.acquire("9.9.9.9") || !g.acquire("9.9.9.9") {
+		t.Fatal("placeholder acquires must pass under limit 2")
+	}
+	rec := httptest.NewRecorder()
+	a.handlePair(rec, req())
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over-limit /pair: got %d want 429", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+	if !strings.Contains(rec.Body.String(), "too many connections") {
+		t.Fatalf("429 body = %q, want text `too many connections`", rec.Body.String())
+	}
+}
+
+// TestEmptyTokenNoSessionEndCallbackE2E 空 token 端到端取证（G2）：REPORT_TOKEN="" →
+// newReporter nil → OnSessionEnd 保持 nil（接线形态 if rep != nil）→ 会话终局零回调。
+// 两段式：先阳性对照（token 在位，同流程回调恰一次到达 fake srv，校准流程确实走到
+// 回调点），再空 token 复跑同流程断言计数不增——负样本只有被阳性校准后才是证据。
+func TestEmptyTokenNoSessionEndCallbackE2E(t *testing.T) {
+	var hits atomic.Int64
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fake.Close()
+
+	// runFlow 起真实 WS 面挂一条 host 腿（WAIT_PEER 会话）后正常关闭：会话被首删方
+	// 移除即触发 OnSessionEnd（hub.go 收尾路径，单腿即达）。readCredit 先例同步
+	// Attach 落定（newPairFixture 同款）。返回 app 与腿落定信号。sid 形态钉 32 小写 hex
+	// （relayticket sidRe），两段式用不同 sid 防会话表串扰。
+	runFlow := func(cfg config, sid string) (*app, chan struct{}) {
+		a := newApp(cfg)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		pairDone := make(chan struct{}, 1)
+		root := a.handler()
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == pathPair {
+				defer func() { pairDone <- struct{}{} }()
+			}
+			root.ServeHTTP(w, r)
+		})}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		hostTok := mustMint(t, a.cfg.ticketKey, sid, relayticket.RoleHost)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ws, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+pathPair+"?ticket="+hostTok, nil)
+		if err != nil {
+			t.Fatalf("dial host leg: %v", err)
+		}
+		_, data, err := ws.Read(ctx)
+		if err != nil || len(data) != 8 {
+			t.Fatalf("first frame not 8B CREDIT (err=%v len=%d)", err, len(data))
+		}
+		_ = ws.Close(websocket.StatusNormalClosure, "e2e")
+		return a, pairDone
+	}
+	waitLeg := func(pairDone chan struct{}, name string) {
+		select {
+		case <-pairDone:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s leg did not return within 2s", name)
+		}
+	}
+
+	// 阳性对照：token 在位 → 回调链通到 fake srv
+	posCfg := testConfig("test-ticket-key")
+	posCfg.reportURL = fake.URL + "/api/v1/internal/relay-usage"
+	posCfg.reportToken = "tok"
+	a, posDone := runFlow(posCfg, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if a.rep == nil {
+		t.Fatal("positive control: reporter must be wired when token present")
+	}
+	waitLeg(posDone, "positive control")
+	if !waitFor(func() bool { return hits.Load() == 1 }, 2*time.Second) {
+		t.Fatalf("positive control: fake srv hits = %d, want 1 (flow must reach OnSessionEnd)", hits.Load())
+	}
+
+	// 空 token 复跑（出厂默认=关，URL 指向同一 fake srv）：零回调取证
+	negCfg := testConfig("test-ticket-key")
+	negCfg.reportURL = fake.URL + "/api/v1/internal/relay-usage"
+	negCfg.reportToken = "" // 显式空=关，钉住被测前提
+	a, negDone := runFlow(negCfg, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	if a.rep != nil {
+		t.Fatal("empty token must leave reporter nil")
+	}
+	waitLeg(negDone, "empty-token")
+	time.Sleep(300 * time.Millisecond) // 收尾回调落定窗（阳性对照实测 <2s；此处只等不喂）
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("empty token must not report: fake srv hits = %d, want 1 (positive control only)", got)
 	}
 }

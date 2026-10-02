@@ -113,6 +113,12 @@ type config struct {
 	breakerBytesPerS int64 // 成本熔断阈值 B/s（M2RELAY_BREAKER_BYTES_PER_S；≤0=off）
 	breakerWindowS   int64 // 滑窗秒数（M2RELAY_BREAKER_WINDOW_S；<1 装配时钳 1）
 	breakerMinOpenS  int64 // 最小 open 时长秒（M2RELAY_BREAKER_MIN_OPEN_S；<0 装配时钳 0）
+
+	// SEC-05 四件（plan T5）：per-IP 并发闸 + 会话终局上报
+	perIPConns  int64  // 单 IP 并发腿上界（M2RELAY_PER_IP_CONNS；0=闸关）
+	trustProxy  bool   // 信任 X-Forwarded-For 末跳为闸键（M2RELAY_TRUST_PROXY）
+	reportURL   string // 会话终局上报端点（M2RELAY_REPORT_URL）
+	reportToken string // 上报 Bearer token（M2RELAY_REPORT_TOKEN；空=上报关）
 }
 
 func defaultConfig() config {
@@ -129,6 +135,10 @@ func defaultConfig() config {
 		resumeGraceS:   defaultResumeGraceS,
 		guestPairWaitS: defaultGuestPairWaitS,
 		metricsAddr:    "127.0.0.1:9094",
+		perIPConns:     defaultPerIPConns,
+		trustProxy:     true,
+		reportURL:      defaultReportURL,
+		// reportToken 零值即默认：空=上报关（G1 同款「空 token = 特性关」语义）
 	}
 }
 
@@ -156,6 +166,13 @@ func loadConfig() config {
 	c.breakerBytesPerS = envInt64("M2RELAY_BREAKER_BYTES_PER_S", defaultBreakerBytesPerS)
 	c.breakerWindowS = envInt64("M2RELAY_BREAKER_WINDOW_S", defaultBreakerWindowS)
 	c.breakerMinOpenS = envInt64("M2RELAY_BREAKER_MIN_OPEN_S", defaultBreakerMinOpenS)
+	// SEC-05 四件（plan T5）：空 token=上报关（LookupEnv 留「显式空串」语义，同 ADDR 先例）
+	c.perIPConns = envInt64("M2RELAY_PER_IP_CONNS", defaultPerIPConns)
+	c.trustProxy = envBool("M2RELAY_TRUST_PROXY", true)
+	if v, ok := os.LookupEnv("M2RELAY_REPORT_URL"); ok && v != "" {
+		c.reportURL = v
+	}
+	c.reportToken = os.Getenv("M2RELAY_REPORT_TOKEN")
 	if v, ok := os.LookupEnv("M2RELAY_METRICS_ADDR"); ok {
 		c.metricsAddr = v
 	}
@@ -357,6 +374,12 @@ const (
 	defaultBreakerMinOpenS        = 30
 )
 
+// SEC-05 四件出厂默认（per-IP 并发闸 + 会话上报；同 breaker 常量块风格）
+const (
+	defaultPerIPConns int64 = 32 // 单 IP 并发腿上界：每会话 2 腿 → ≈16 会话；与 breaker 阈值注释同口径（SEC-S5）
+	defaultReportURL        = "http://server:8080/api/v1/internal/relay-usage"
+)
+
 // breaker 中继带宽成本熔断：环形秒桶滑窗聚合 + 503 滞回熔断，纯进程内
 // （单实例拓扑=进程内计数即全局；WS 升级前拒绝，不进 close code 注册表）。
 type breaker struct {
@@ -498,6 +521,9 @@ type app struct {
 	hub *relay.Hub
 	brk *breaker // 带宽成本熔断（off=nil；handlePair 升级前判定）
 
+	ipGate *ipGate   // per-IP 并发闸（limit 0=闸关恒放行；handlePair 升级前判定，先于 ticket 解析）
+	rep    *reporter // 会话终局上报（空 token=nil=关；OnSessionEnd 消费面，G5 只 enqueue）
+
 	srv        *http.Server
 	metricsSrv *http.Server
 
@@ -518,8 +544,16 @@ func newApp(cfg config) *app {
 	hc.Logf = func(format string, args ...any) {
 		fmt.Printf("[m2relay] hub "+format+"\n", args...)
 	}
+	// SEC-S4 上报接线（彩排一类② 形态）：rep=nil（空 token=特性关）时禁构造方法值——
+	// 直接赋 hc.OnSessionEnd = rep.Report 在 rep 为 nil 时也产出非 nil 方法值，令 hub
+	// 的 nil 检查恒真、每会话白调一次 nil 接收者；if 包裹保住「空 token → 零回调」链路
+	rep := newReporter(cfg.reportURL, cfg.reportToken)
+	if rep != nil {
+		hc.OnSessionEnd = rep.Report
+	}
 	return &app{
 		cfg: cfg, reg: reg, m: m, brk: b, hub: relay.NewHub(hc),
+		ipGate: newIPGate(cfg.perIPConns), rep: rep,
 		pumpStop: make(chan struct{}), pumpDone: make(chan struct{}),
 	}
 }
@@ -586,6 +620,14 @@ func (a *app) handlePair(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	ip := clientIP(r, a.cfg.trustProxy)
+	if !a.ipGate.acquire(ip) {
+		// per-IP 并发闸（矩阵：breaker admit 之后、ticket 解析之前；Retry-After 先例同上）
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many connections", http.StatusTooManyRequests)
+		return
+	}
+	defer a.ipGate.release(ip) // 仅占位成功路径登记退位；拒绝路径未占位不退位
 	ticket := r.URL.Query().Get("ticket")
 	if ticket == "" {
 		http.Error(w, "missing ticket", http.StatusBadRequest)
@@ -669,6 +711,12 @@ func (a *app) gracefulShutdown(drain time.Duration) {
 	if a.pumpStarted.Load() {
 		close(a.pumpStop)
 		<-a.pumpDone
+	}
+	// SEC-S4 上报器收尾：排空在途 POST（上限 7s=5s HTTP 超时+2s 退避），超时放弃
+	// 剩余队列退出；stop 通道形态下与在途腿的并发 Report 安全（收队后 Report 仍可
+	// 安全入队/丢弃）。挂泵收尾之后：CloseAll 触发的会话终局上报先入队再排空
+	if a.rep != nil {
+		a.rep.Close()
 	}
 }
 
