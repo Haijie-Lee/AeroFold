@@ -772,19 +772,6 @@
   /* ===== 首次引导层（hifi.html:232-258 逐字移植；hifi 的 seed 原始族与 disp、radius
      token 按 plan T2 映射表换成语义 token，值经 reviewer 逐一等值核对；640px 为
      hifi 第三段 @media，随块同搬）===== */
-  .af-onboarding-mask {
-    position: fixed;
-    inset: 0;
-    z-index: 100;
-    background: color-mix(in srgb, var(--color-text-primary) 50%, transparent);
-    display: none;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-  .af-onboarding-mask.af-onboarding-mask-on {
-    display: flex;
-  }
   .af-onboarding {
     background: var(--color-bg-surface);
     border: 1px solid var(--color-border);

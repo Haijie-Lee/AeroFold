@@ -564,6 +564,10 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      /* UI-14 守卫：引导层开启期数字键静默（遮罩下底层视图不可操作）；obOpen 必须随行
+         入 deps——closeOnboarding 只 setObOpen(false)，漏补则闭包滞留旧值、关窗后
+         1-5 永久静默（eslint 无 react-hooks 插件不报，人工锚核对兜底） */
+      if (obOpen) return;
       /* 数字键 1-5 切视图为 React 侧新增（hifi 无键盘导航）；输入焦点与修饰键组合
          必须放行，否则在密钥/路径输入框里敲数字会整页切走（2026-09-25 实证 bug） */
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -581,7 +585,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [nav, setView]);
+  }, [nav, setView, obOpen]);
 
   return (
     <div>
