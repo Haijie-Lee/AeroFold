@@ -897,3 +897,49 @@ async fn control_frame_jumps_bulk_backlog() {
         assert_eq!(m, SMALL_BULK, "其后应全为排队 bulk 帧依序补排");
     }
 }
+
+/// 用例 15（A/B 审查 Important 1 熔断回归锚）：ControlWriter 在连接存活期 drop（共享
+/// 管道 tx_open 单向置关）后，writer 不得忙旋——cframe 臂首见 None 即熔断（臂 future
+/// 永久 Pending），biased 序让位，bulk 依序续排。忙旋形态下本用例整个运行时挂死
+/// （current_thread 调度者被饿死，测试任务不可运行），故无运行期 RED 可取——熔断为
+/// 审查裁定的结构修复，本用例于修复后落地，永久锚定「ctrl 面 drop 不饿死 bulk」。
+#[tokio::test(flavor = "current_thread")]
+async fn ctrl_writer_drop_does_not_starve_bulk() {
+    let plain_log = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![],
+        record: None,
+        record_plain: Some(Arc::clone(&plain_log)),
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+
+    // 连接存活期 drop：conn 自持的 ctrl_frame_tx 克隆不保管道开放（tx_open 无引用计数）
+    drop(conn.control_writer().expect("生产装配=Some"));
+
+    // 熔断失效（忙旋）时 write_rx 臂饿死，下述字节永不到达对端
+    conn.write_all(&[0x5A; 1000])
+        .await
+        .expect("write after ctrl drop");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let n: usize = plain_log.lock().unwrap().iter().map(|m| m.len()).sum();
+        if n >= 1000 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bulk 在 ctrl 面 drop 后停滞=忙旋回归"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        plain_log.lock().unwrap().clone(),
+        vec![vec![0x5Au8; 1000]],
+        "恰一条依序到达，无重复/失序"
+    );
+}

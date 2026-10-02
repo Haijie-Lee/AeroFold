@@ -627,6 +627,8 @@ async fn writer_task(
     let mut flush_tick = tokio::time::interval(KEEPALIVE_FLUSH_TICK);
     flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     flush_tick.tick().await; // 消费立即触发的首 tick
+    // cframe 熔断闩：ctrl 面入队口关闭后本臂永久退出选择（见下方臂注释）
+    let mut cframe_closed = false;
 
     'outer: loop {
         if shared.is_aborted() {
@@ -659,7 +661,19 @@ async fn writer_task(
             // （aerofold-send maybe_complete_file C-7/C-8）后发出，故其后排队的 bulk
             // 必属其他文件；recv 侧 per-file 终局处理互不依赖（session.rs 方向/时序外
             // 帧注记）。若未来引擎放宽此不变量，本优先通道必须同步收紧。
-            chunk = cframe_rx.recv() => match chunk {
+            //
+            // 熔断即结构保证（A/B 审查 Important 1 根治）：pipe 的 tx_open 为单向闩且
+            // 无引用计数——ControlWriter 在连接存活期 drop/shutdown 即永久关共享管道，
+            // cframe_rx.recv() 此后常时 Ready(None)；裸 continue 会忙旋并经 biased 序
+            // 饿死 write_rx/flush_tick。首见 None 置闩后本臂 future 永久 Pending：
+            // 「忽略该面、不终结连接」语义不变，但臂不再 Ready，biased 序自动让位。
+            chunk = async {
+                if cframe_closed {
+                    std::future::pending::<Option<Vec<u8>>>().await
+                } else {
+                    cframe_rx.recv().await
+                }
+            } => match chunk {
                 Some(chunk) => {
                     // 臂体与 bulk 臂同体（send_chunk 单源，plan-reviewer P3 收拢纪律）
                     send_chunk(&mut sink, &noise, &shared, chunk, &params).await;
@@ -669,9 +683,12 @@ async fn writer_task(
                 }
                 // ctrl 面 Option 语义：None=控制面入队口关闭（ControlWriter shutdown/drop），
                 // 仅忽略该面、不终结连接——与 write_rx None→break（数据面 EOF=连接终结）
-                // 刻意不同。生产中入队口随 RelayConn 存活，None 与 abort 同窗时由 biased
-                // 首臂（abort）优先退场，不空转。
-                None => continue,
+                // 刻意不同。熔断后本臂不可二次进入 None（结构不可能，非约定）；入队口
+                // 存续纪律归消费方：ControlWriter 须持会话全生命周期（T2b 装配纪律）。
+                None => {
+                    cframe_closed = true;
+                    continue;
+                }
             },
             chunk = write_rx.recv() => match chunk {
                 Some(chunk) => {
