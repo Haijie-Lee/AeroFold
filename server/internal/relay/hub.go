@@ -599,6 +599,21 @@ type legClose struct {
 // （stall 双腿 4001 / 停机双腿 4007）；cause!=nil 时 code=0 表示该腿 conn 已死不发送。
 func (h *Hub) teardown(s *session, kind teardownKind, cause *leg, code websocket.StatusCode, reason string) {
 	s.mu.Lock()
+	if s.state == stateTombstone {
+		// SEC-S6（SEC-04）：半程重挂腿再断——旧早退分支不置 dead/不清 slot：同 role
+		// 重挂恒 4005、僵尸腿骗 attach 双腿判据假入 RELAYED。判别（裁定 R1，实跑
+		// 证伪无差别路由后立）：cause.dead=true = 原 teardown 已置死的旧腿陪葬收尾
+		//（read 泵收 4002 后再入——grace 窗必须保住，用例 7 回归钉）；否则（新腿
+		// 真断 dead=false / cause=nil 防御路径 :1025）= 活腿全员亡——路由
+		// expireTombstone 即刻 GC。锁外触发（与 Attach:323 同序防锁序反转）；
+		// metrics 已在进 TOMBSTONE 时计过。
+		passive := cause != nil && cause.dead.Load()
+		s.mu.Unlock()
+		if !passive {
+			h.expireTombstone(s)
+		}
+		return
+	}
 	if s.state != stateWaitPeer && s.state != stateRelayed {
 		s.mu.Unlock()
 		return

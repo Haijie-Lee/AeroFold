@@ -792,6 +792,48 @@ func TestHubAbnormalDeathTombstone4002AndReattach(t *testing.T) {
 	})
 }
 
+// 用例 7b（SEC-04/S6）：半程重挂腿再断——旧码 teardown 对 TOMBSTONE 早退（不置
+// dead/不清 slot）：会话滞留满 grace、同 role 重挂恒 4005。修复语义：TOMBSTONE
+// 至多一条活腿，断即全员亡 → 即刻 GC；后续重挂按未知 sid 收 4003（客户端重取票）。
+func TestHubTombstoneReattachedLegBreakImmediateGC(t *testing.T) {
+	fx := newHubFixture(nil)
+	sid := testSID(71)
+	hc, _ := fx.pair(t, sid, 8)
+
+	hc.injectErr(errors.New("boom"))
+	waitFor(t, schedWait, func() bool { return fx.met.activeCount() == 0 })
+	if fx.sessionCount() != 1 {
+		t.Fatal("应先进 TOMBSTONE")
+	}
+
+	// host 半程重挂（仍 TOMBSTONE 等对腿）
+	hc2 := newFakeConn("host2")
+	fx.attach(t, sid, relayticket.RoleHost, 8, hc2)
+
+	// 重挂腿再断（grace 未到——fake clock 不推进）→ 修复后期望即刻 GC
+	hc2.injectErr(errors.New("boom2"))
+	waitFor(t, schedWait, func() bool { return fx.sessionCount() == 0 })
+
+	// 同票三挂（裁定 R1：guest 角色——host-first 对未知 sid 无条件 newSession（:316-318
+	// §3.3 设计），4003 未知会话路径仅 guest 可达）：guest 停靠 GuestPairWait 窗，
+	// fake clock 须 Advance 放行
+	gc3 := newFakeConn("guest3")
+	done := make(chan bool, 1)
+	go func() {
+		res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 8), gc3)
+		done <- res.OK
+	}()
+	// 停靠就位再推钟（用例 2/3 同型）：Advance 早于建窗 → 迟到定时器永不到期 → 停靠永挂
+	waitFor(t, schedWait, func() bool { return fx.pairWaitCount(sid) == 1 })
+	fx.clk.Advance(fx.hub.cfg.GuestPairWait)
+	if ok := <-done; ok {
+		t.Fatal("已 GC 会话 guest 重挂不应成功")
+	}
+	if rec := awaitClose(t, gc3, schedWait); rec.code != CodeSessionExpired {
+		t.Fatalf("close code=%d，应为 4003 SESSION_EXPIRED（非 4005 僵尸 slot）", rec.code)
+	}
+}
+
 // 用例 8：grace 超时 → TOMBSTONE 会话 GC（fake clock）。
 func TestHubGraceTimeoutGC(t *testing.T) {
 	fx := newHubFixture(nil)
