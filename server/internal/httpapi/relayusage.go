@@ -17,6 +17,8 @@ package httpapi
 // 落 503，客户端可重试（幂等重放吸收）。鉴权由路由装配处 auth.Middleware 承载。
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -79,6 +81,25 @@ func relayUsageReportHandler(d sessionDeps) http.HandlerFunc {
 			return
 		}
 		now := time.Now().UTC()
+		// 权威计量取代闸（SEC-05 Task 4；SEC-S4 防双计核心）：权威事件已在 →
+		// 自报不入账（权威值取代非叠加），月账不变。响应形状零变更（recorded/left
+		// 两键恒在，仅取值路径——brief 步骤 2 逐字）。查询错误走原 Record 路径
+		//（fail-open 同包纪律：查询错不吞自报——fail-open 只保护判定路径，此处
+		// 是记账前置查询）
+		if ab, exists, err := d.RelayQuota.AuthoritativeBytes(r.Context(), rec.ID); err == nil && exists {
+			// rec.ID 截 8 = G3 脱敏纪律（键名 sid 沿 brief 消息字面，值挂会话 id
+			// ——本面仅见会话 id，sid 从未到达客户端上报面）
+			slog.Warn(fmt.Sprintf("relay usage superseded sid=%.8s reported=%d authoritative=%d", rec.ID, req.Bytes, ab))
+			_, left, _, rErr := d.RelayQuota.Remaining(r.Context(), deviceID, now)
+			if rErr != nil {
+				// 账未被写而余量读失败：与主路径同款 503 单一错误出口（重试安全
+				// ——重放仍命中取代闸）
+				writeError(w, r, http.StatusServiceUnavailable, "INTERNAL_ERROR", "relay usage ledger unavailable", nil)
+				return
+			}
+			writeJSON(w, http.StatusOK, relayUsageReportResponse{Recorded: false, Left: left})
+			return
+		}
 		recorded, err := d.RelayQuota.Record(r.Context(), deviceID, rec.ID, req.Reporter, req.Bytes, now)
 		if err != nil {
 			// 上报路径如实 503（账未落，客户端可重试——fail-open 只保护判定路径）

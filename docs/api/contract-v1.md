@@ -1,5 +1,6 @@
-# AeroFold API 契约 v1.5（定版）
+# AeroFold API 契约 v1.6（定版）
 
+> 版本：v1.6（2026-10-02，SEC-05 MINOR：§2.2 新增 AUTH_FAILED（服务间内部面）/§3.6 relay-usage recorded=false 权威取代行为注/新增 §3.10 internal relay-usage（服务间内部面，非客户端契约））
 > 版本：v1.5（2026-10-02，SEC-02：§2.2 PAYLOAD_TOO_LARGE 语义扩展与新增 DEVICE_REVOKED/§2.3 IP 限额同步 200/§3.2 register 吊销语义）
 > 版本：v1.4（2026-09-29，UR-05 MINOR：§3.6 completion 端点首载）
 > 版本：v1.3（2026-09-28，UR-01 REVISION/MINOR：§3.8 /history 响应 schema 首载）
@@ -60,6 +61,7 @@
 | `IDEMPOTENCY_CONFLICT` | 409 | 同 Idempotency-Key 异请求体重放，或同 key 请求在途并发 | 通用（U-C-01） |
 | `TICKET_EXPIRED` | 401 | 会话票据过期，需凭设备签名换新 | SRS §6.1.3 |
 | `DEVICE_AUTH_FAILED` | 401 | 设备签名校验失败 | §1 |
+| `AUTH_FAILED` | 401 | 服务间内部面鉴权失败（relay 权威计量上报 Bearer token 缺失/不匹配，SEC-05；该面不挂设备 JWT） | SEC-05 |
 | `RATE_LIMITED` | 429 | 触发限流（见 §2.3），附 `retry_after_seconds` | SRS §6.1.2 限流 |
 | `DEVICE_REVOKED` | 403 | 设备已吊销（DELETE /me 后同 key 重注册不复活，不签发 nonce） | SEC-02 |
 | `QUOTA_EXCEEDED` | 429 | 体检中继流量配额超限（D17/C10）或单设备中继流量配额超限（FR-8.11） | SRS §8.2 |
@@ -145,7 +147,7 @@
 | `POST` | `/sessions/{id}/files` | 声明文件元数据 `{rel_path, size, hash}`；直连路径仅控制面登记，数据不经此接口 |
 | `POST` | `/sessions/{id}/completion` | 完成上报（当事方皆可，幂等）：`{"transferred_bytes": ≥0 整数}` → `200` 会话记录（同 GET 形）；活态（accepted/connecting/transferring/verifying）直迁 completed 并落 ended_at/transferred_bytes；pending/paused/awaiting_consent/relay_verifying 及终态 `409 SESSION_STATE_CONFLICT`；非当事方 `404`；body 缺/负/非整数 `400` |
 | `GET` | `/stun/credentials` | （可选）自建 STUN 临时凭据；STUN 本身走标准协议不经业务网关 |
-| `POST` | `/sessions/{id}/relay-usage` | 上报本端中继用量（FR-8.11，U-M2-06）：`{reporter:"host"\|"guest", bytes:<int64>0}`；`reporter` 为闭集且必须与调用方会话角色一致（sender 只能报 `host`，receiver 只能报 `guest`，防代报多算）。→ `200 {recorded:true, left:<int64>}`；同会话同报告方重放 = 幂等吸收 `200 {recorded:false, left:<int64>}`（left 与成功态对称恒返回——终审 Minor 处置）（上报语义是「通知」非「创建资源」，故 200 非 409）。错误：404 非当事方/会话不存在；400 `VALIDATION_FAILED`（`reporter` 闭集外/角色不匹配/`bytes`≤0）；503 `INTERNAL_ERROR`（PG 不可用，账未落，客户端可重试——上报路径不做 fail-open） |
+| `POST` | `/sessions/{id}/relay-usage` | 上报本端中继用量（FR-8.11，U-M2-06）：`{reporter:"host"\|"guest", bytes:<int64>0}`；`reporter` 为闭集且必须与调用方会话角色一致（sender 只能报 `host`，receiver 只能报 `guest`，防代报多算）。→ `200 {recorded:true, left:<int64>}`；同会话同报告方重放 = 幂等吸收 `200 {recorded:false, left:<int64>}`（left 与成功态对称恒返回——终审 Minor 处置）（上报语义是「通知」非「创建资源」，故 200 非 409）；`recorded:false` 亦可 = 已被服务端权威计量取代（m2relay 上报，非客户端可观测错误，SEC-05）。错误：404 非当事方/会话不存在；400 `VALIDATION_FAILED`（`reporter` 闭集外/角色不匹配/`bytes`≤0）；503 `INTERNAL_ERROR`（PG 不可用，账未落，客户端可重试——上报路径不做 fail-open） |
 | `GET` | `/sessions/{id}/relay-usage` | 当事方中继配额余量查询（FR-8.11，U-M2-06）→ `200 {quota_bytes:<int64>, used:<int64>, left:<int64>, unlimited:<bool>}`；`used` 为当月账面直出、`quota_bytes` 为配置值直出（禁 used+left 反推）；配额未配置（quota=0）→ `unlimited:true`。错误：404 非当事方/会话不存在；503 `INTERNAL_ERROR`（PG 不可用——查询路径如实错误面，不做 fail-open 假 200） |
 
 ### 3.7 降级上传/下载（tus 兼容，仅降级路径）
@@ -175,6 +177,14 @@
 
 > 请求体含 `peer_device_id`（string，对端设备 ID，必填——缺失 400 VALIDATION_FAILED，实测锚=TODO 2026-09-25 行）。
 > 体检分层进度、单路径结果与失败归因走 WS `diag.*` 事件（§4），REST 只做发起与查询——与 SRS「WS 以事件推送为主」形态一致。
+
+### 3.10 internal relay-usage（服务间内部面，【新增·SEC-05】）
+
+> **本节为服务间内部面（m2relay → srv），非客户端契约**：客户端不经此端点，设备 JWT `auth.Middleware` 不覆盖本面。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/internal/relay-usage` | 中继会话权威计量上报（SEC-S4 权威计量通道 srv 侧收口，防双计）：Bearer `AEROFOLD_RELAY_REPORT_TOKEN`（恒时比较防时序侧信道）；请求体 `{"sid":string, "bytes_total":<int64>0}`。→ `200 {"recorded":<bool>}`（`recorded:false` = 权威事件幂等吸收；上报语义是「通知」非「创建资源」，故 200 非 409）。错误：401 `AUTH_FAILED`（token 缺失/不匹配）；400 `VALIDATION_FAILED`（body 畸形/`bytes_total`≤0）；404 `SESSION_NOT_FOUND`（sid 反查无映射或会话行不存在）。**报告 token env 未配置时路由不注册，同路径恒 404**——端点存在性即密钥配置状态（负空间语义） |
 
 ## 4. WebSocket 协议
 
@@ -266,3 +276,5 @@
 > 2026-09-28 UR-01（REVISION/MINOR）：§3.8 `/history` 响应 schema 首次入契（11 字段行+role 双向+keyset 分页语义+错误码面）；服务端实现同批落地（internal/history 包+integration 六场景）。版本 v1.2→v1.3。
 
 > 2026-09-29 UR-05（REVISION/MINOR）：§3.6 新增 POST `/sessions/{id}/completion` 完成上报端点（当事方皆可、语义幂等：活态 accepted/connecting/transferring/verifying 直迁 completed 并落 ended_at/transferred_bytes，门槛外态 409，非当事方 404，body 缺/负/非整数 400）；§3.8 history 行补 completed 落账语义；§6 追溯矩阵加行；服务端实现同批落地（state 三直迁边+Service.Complete+integration 五场景）。版本 v1.3→v1.4。
+
+> 2026-10-02 SEC-05（REVISION/MINOR）：§2.2 新增 `AUTH_FAILED` 401（服务间内部面鉴权失败）；§3.6 relay-usage 行补 `recorded:false` 权威取代行为注；新增 §3.10 internal relay-usage（m2relay→srv 权威计量上报，服务间内部面非客户端契约，报告 token env 未配置=路由不注册恒 404）；服务端实现同批落地（httpapi/internal_relayusage.go+路由装配 token 门控+自报校验面 superseded 分支+offer 面 sid_map 落库）。版本 v1.5→v1.6。

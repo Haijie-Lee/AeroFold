@@ -6,6 +6,9 @@ package httpapi
 //   - GET /api/v1/sessions/{id}/relay-offer 兜底拉取同形载荷（确定性派生使重铸
 //     同 sid，仅 jti/exp 漂移）——relayOfferHandler。
 //
+// SEC-S5：sid↔session 映射落库点（Pair 面唯一）——relayOfferHandler 拿到 Pair 产物
+// sid 后落 relay_sid_map（srv 侧权威计量上报的唯一 sid→session 解析素材）。
+//
 // 错误面（端点表逐字，无私造码）：非当事方 404（partyOr404 不泄露存在性口径）、
 // pending/终态 409 SESSION_STATE_CONFLICT、key 未配 503 文本
 // `ticket key not configured`（同 m2relay handlePair 字面）。鉴权由路由装配处
@@ -168,6 +171,13 @@ func relayOfferHandler(d sessionDeps) http.HandlerFunc {
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
+		}
+		// SEC-S5 落库（Pair 面唯一）：hub 不回传 session_id，srv 侧权威上报仅凭
+		// sid 反查（internal relay-usage 的 LookupSIDMap 消费本行）。失败不阻断
+		// offer 主面——降级 = 该会话权威上报 404→m2relay drop→自报兜底（brief
+		// 步骤 3 逐字）；重挂/GET 重铸同 sid 由 ON CONFLICT (sid) DO NOTHING 幂等吸收
+		if err := d.Pool.InsertSIDMap(r.Context(), p.SID, rec.ID); err != nil {
+			slog.Warn("relay sid map insert failed", "session_id", rec.ID, "err", err)
 		}
 		obs.CountRelayOffer("minted")
 		// rate_hint 策略填充（U-M2-06 T3 矩阵②逐字：Payload 之后、响应写出之前）。

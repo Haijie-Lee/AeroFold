@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -350,6 +351,20 @@ func NewRouter(cfg Config) (http.Handler, error) {
 			dr.Get("/checks/{id}", getDiagCheckHandler(dd))
 			dr.Get("/policy", getDiagPolicyHandler(dd))
 		})
+	}
+
+	// internal relay-usage（SEC-05 Task 4；SEC-S4 权威计量通道，契约 §3.10）：
+	// m2relay → srv 服务间内部面，不挂 auth.Middleware（Bearer 报告 token 鉴权在
+	// handler 内恒时比较）。token 空 = 不注册 = 同路径恒 404（端点存在性即密钥配置
+	// 状态，负空间语义）；依赖缺席不挂（缺一不挂口径，sessions 组判例）。env 直读
+	// 装配位 = 本函数（main.go 零改动——brief 步骤 4 逐字）。
+	if token := os.Getenv("AEROFOLD_RELAY_REPORT_TOKEN"); token != "" &&
+		cfg.Pool != nil && cfg.Sessions != nil && cfg.RelayQuota != nil {
+		r.Post("/api/v1/internal/relay-usage", internalRelayUsageHandler(sessionDeps{
+			Pool:       cfg.Pool,
+			Sessions:   cfg.Sessions,
+			RelayQuota: cfg.RelayQuota,
+		}, token))
 	}
 
 	return r, nil

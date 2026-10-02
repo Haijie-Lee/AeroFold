@@ -12,6 +12,9 @@ import (
 	"math"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
 )
 
 // newSessFixtureQuota 配额注入变体（U-M2-06 T1 litmus-C2）：quotaBytes 由用例直传
@@ -179,5 +182,112 @@ func TestQuotaRemainingUnlimitedWhenZero(t *testing.T) {
 	}
 	if q.QuotaBytes != 0 || q.Used != 123 || q.Left != math.MaxInt64 || !q.Unlimited {
 		t.Fatalf("get = %+v, want quota_bytes=0 used=123 left=MaxInt64 unlimited=true（字段直出）", q)
+	}
+}
+
+// usageCleanupSIDMap relay_sid_map 行自清（裁定 3 申报：不扩 usageCleanupRelayLedger
+// ——其名/契约锁账两表；0006 两列裸 TEXT 无 FK，session 行随 fixture 级联删、映射行
+// 不随，须显式清防跨运行死数据）。
+func usageCleanupSIDMap(t *testing.T, fx *sessFixture, sessionID string) {
+	t.Helper()
+	ctx := context.Background()
+	t.Cleanup(func() {
+		if _, err := fx.pool.Exec(ctx, `DELETE FROM relay_sid_map WHERE session_id = $1`, sessionID); err != nil {
+			t.Errorf("cleanup relay_sid_map: %v", err)
+		}
+	})
+}
+
+// TestInternalRelayUsageEndToEnd internal 端点全链（SEC-05 Task 4，契约 §3.10）：
+// 报告 token 对 + InsertSIDMap 先行 + 会话行在场 → 200 recorded:true，且 Remaining
+// 反映 RecordAuthoritative 记账（host 未自报 → 月账增量 = 权威全值）。
+func TestInternalRelayUsageEndToEnd(t *testing.T) {
+	reportToken := "it-relay-report-token"
+	// env 须先于 fixture 构造设置——NewRouter 在装配期读 env 定注册（空=不注册）
+	t.Setenv("AEROFOLD_RELAY_REPORT_TOKEN", reportToken)
+	fx := newSessFixtureQuota(t, 1000)
+	sender := fx.register("iru-e2e-sender")
+	receiver := fx.register("iru-e2e-receiver")
+	plain, _ := fx.sessCreateKey(receiver)
+	fx.sessConnect(receiver)
+	sessionID := fx.sessPairPending(sender, plain)
+	usageCleanupRelayLedger(t, fx, sender.id, sessionID)
+	usageCleanupSIDMap(t, fx, sessionID)
+
+	relaySID := "it-relay-sid-" + sessionID
+	if err := fx.pool.InsertSIDMap(context.Background(), relaySID, sessionID); err != nil {
+		t.Fatalf("InsertSIDMap: %v", err)
+	}
+
+	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/internal/relay-usage", reportToken,
+		map[string]any{"sid": relaySID, "bytes_total": 500})
+	if code != http.StatusOK {
+		t.Fatalf("post = %d (%s), want 200", code, raw)
+	}
+	var rep struct {
+		Recorded bool `json:"recorded"`
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatalf("post body: %v (%s)", err, raw)
+	}
+	if !rep.Recorded {
+		t.Fatalf("recorded = false, want true（首笔权威计量）")
+	}
+
+	// Remaining 反映记账：GET used 账面直出（host 未自报 → 增量 = 500 全值）
+	code, raw = fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sessionID+"/relay-usage", sender.token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get = %d (%s)", code, raw)
+	}
+	var q struct {
+		Used int64 `json:"used"`
+	}
+	if err := json.Unmarshal(raw, &q); err != nil {
+		t.Fatalf("get body: %v (%s)", err, raw)
+	}
+	if q.Used != 500 {
+		t.Fatalf("used = %d, want 500（RecordAuthoritative replace 语义·首报全增量）", q.Used)
+	}
+}
+
+// TestUsageReportSupersededByAuthoritative 权威先行 → 自报被取代（SEC-05 Task 4
+// 自报校验面）：POST 自报 200 recorded:false + 月账不变——权威值取代非叠加（防双计
+// 核心），客户端只见 recorded:false（非可观测错误，契约 §3.6 行为注）。
+func TestUsageReportSupersededByAuthoritative(t *testing.T) {
+	fx := newSessFixtureQuota(t, 1000)
+	sender := fx.register("iru-sup-sender")
+	receiver := fx.register("iru-sup-receiver")
+	plain, _ := fx.sessCreateKey(receiver)
+	fx.sessConnect(receiver)
+	sessionID := fx.sessPairPending(sender, plain)
+	usageCleanupRelayLedger(t, fx, sender.id, sessionID)
+
+	// 权威事件先行（直调 Service——与 m2relay 上报同语义；500 记账后月账 = 500）
+	q := relayquota.NewService(fx.pool, 1000)
+	recorded, err := q.RecordAuthoritative(context.Background(), sender.id, sessionID, 500, time.Now().UTC())
+	if err != nil || !recorded {
+		t.Fatalf("RecordAuthoritative = (%v, %v), want (true, nil)", recorded, err)
+	}
+
+	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sessionID+"/relay-usage", sender.token,
+		map[string]any{"reporter": "host", "bytes": 800})
+	if code != http.StatusOK {
+		t.Fatalf("post = %d (%s), want 200", code, raw)
+	}
+	m := sessDecode(t, raw)
+	if m["recorded"] != false {
+		t.Fatalf("recorded = %v, want false（被权威计量取代，自报不入账）", m["recorded"])
+	}
+	if m["left"] != float64(500) {
+		t.Fatalf("left = %v, want 500（quota 1000 − 权威 500；自报 800 未入账）", m["left"])
+	}
+
+	// 月账不变：GET used 仍权威值 500（自报 800 未叠加）
+	code, raw = fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sessionID+"/relay-usage", sender.token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get = %d (%s)", code, raw)
+	}
+	if used := sessDecode(t, raw)["used"]; used != float64(500) {
+		t.Fatalf("used = %v, want 500（月账不变——权威取代非叠加）", used)
 	}
 }

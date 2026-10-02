@@ -9,3 +9,10 @@ services:
       AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-LS8+/OhaqHvpoRSpUhRzTRDwappYF15RGibnSd1isqQ=}
       AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-AZ9x23RhQGUdFSnl2p+MfeOr+oGdlnoH2M+g1m5Miys=}
       AEROFOLD_ALLOW_INSECURE_DEFAULTS: "1"
+      # SEC-05 服务间报告 token（与下方 m2relay 同值——契约 §3.10；SEC-03 纪律：
+      # token 只进 dev 层，base compose.yaml 零真实机密不加）
+      AEROFOLD_RELAY_REPORT_TOKEN: dev-only-relay-report-token
+  # m2relay 覆盖块：profiles 未激活时不启动，合并安全（基座 compose.yaml :113 结构已核）
+  m2relay:
+    environment:
+      M2RELAY_REPORT_TOKEN: dev-only-relay-report-token
