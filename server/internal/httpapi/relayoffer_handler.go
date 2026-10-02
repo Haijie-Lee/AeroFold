@@ -6,8 +6,9 @@ package httpapi
 //   - GET /api/v1/sessions/{id}/relay-offer 兜底拉取同形载荷（确定性派生使重铸
 //     同 sid，仅 jti/exp 漂移）——relayOfferHandler。
 //
-// SEC-S5：sid↔session 映射落库点（Pair 面唯一）——relayOfferHandler 拿到 Pair 产物
-// sid 后落 relay_sid_map（srv 侧权威计量上报的唯一 sid→session 解析素材）。
+// SEC-S5：sid↔session 映射落库点（Pair 面：GET+push 双点落库，幂等重铸由 ON
+// CONFLICT 吸收）——Payload 产出 sid 后落 relay_sid_map（srv 侧权威计量上报的
+// 唯一 sid→session 解析素材）。
 //
 // 错误面（端点表逐字，无私造码）：非当事方 404（partyOr404 不泄露存在性口径）、
 // pending/终态 409 SESSION_STATE_CONFLICT、key 未配 503 文本
@@ -96,6 +97,17 @@ func pushSessionOffers(ctx context.Context, d sessionDeps, rec session.Record) {
 			slog.Warn("session offer assemble failed", "session_id", rec.ID, "err", err)
 			continue
 		}
+		// SEC-S5 落库（push 点，R3 补）：accept 常态推送路径与 GET 兜底双点同形
+		// ——漏本点则仅收推送未 GET 的会话无 sid_map 行，权威上报 404→m2relay
+		// drop→自报兜底，权威计量通道对常态会话失效（审查 Important-1）。Pool
+		// 缺席跳过（nil 容忍判例——push 单测 fixture 无 DB 形态）；失败 warn 不
+		// 阻断推送主面（降级语义同 GET 面）；双方各调一次同 sid，重放由
+		// ON CONFLICT (sid) DO NOTHING 幂等吸收
+		if d.Pool != nil {
+			if insertErr := d.Pool.InsertSIDMap(ctx, p.SID, rec.ID); insertErr != nil {
+				slog.Warn("relay sid map insert failed", "session_id", rec.ID, "err", insertErr)
+			}
+		}
 		// rate_hint 策略填充（U-M2-08 T7）：三短路与 GET 面逐字同款（Degraded /
 		// nil quota / nil Hint → 保持 Payload 字面 0）；入参 = verdict 透传，
 		// 禁二次查账（R1-F3 同源）
@@ -172,7 +184,8 @@ func relayOfferHandler(d sessionDeps) http.HandlerFunc {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
 		}
-		// SEC-S5 落库（Pair 面唯一）：hub 不回传 session_id，srv 侧权威上报仅凭
+		// SEC-S5 落库（GET 兜底点；push 面同形落库，双点幂等由 ON CONFLICT 吸收）：
+		// hub 不回传 session_id，srv 侧权威上报仅凭
 		// sid 反查（internal relay-usage 的 LookupSIDMap 消费本行）。失败不阻断
 		// offer 主面——降级 = 该会话权威上报 404→m2relay drop→自报兜底（brief
 		// 步骤 3 逐字）；重挂/GET 重铸同 sid 由 ON CONFLICT (sid) DO NOTHING 幂等吸收
