@@ -8,7 +8,7 @@ import {
   type HistoryItem,
 } from "../lib/api/invoke";
 import { formatBytes, formatTime, shortId } from "../lib/format";
-import { phaseText } from "../lib/copy";
+import { codeText, phaseText } from "../lib/copy";
 
 /* 接收历史屏：真数据（UR-02）——同源 /history，客户端过滤 role==="receiver"（D4，
    契约无 role 参数）；分片残件卡无真数据源已清场（D5），其能力归 UR-04 之后的规划。 */
@@ -95,7 +95,7 @@ export function ReceiverHistoryScreen() {
             fontSize: "var(--fs-12)",
           }}
         >
-          {moreError.code}：{moreError.message}
+          {codeText(moreError.code)}：{moreError.message}
           <Button
             size="sm"
             variant="ghost"
@@ -134,7 +134,7 @@ export function ReceiverHistoryScreen() {
         <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
           {error ? (
             <div className="af-annot" role="alert">
-              <b>加载失败</b>（{error.code}）：{error.message}
+              <b>加载失败</b>（{codeText(error.code)}）：{error.message}
               <Button size="sm" style={{ marginLeft: "12px" }} onClick={() => void load()}>
                 重试
               </Button>
