@@ -13,30 +13,11 @@ import {
   toCmdError,
   type HistoryItem,
 } from "../lib/api/invoke";
-import { formatBytes, formatTime, shortId } from "../lib/format";
+import { formatBytes, formatTime, pathTypeLabel, shortId } from "../lib/format";
 import { codeText, phaseText } from "../lib/copy";
 
 /* 传输历史屏：真数据（UR-02）——GET /api/v1/history 经 invoke，401 重签内建；
    空态/分页加载/错误态三面；静态假数据（会话常量/过滤标签/详情卡）已清场（D5/D6）。 */
-
-function pathTypeLabel(p: string | null): string {
-  switch (p) {
-    case null:
-      return "—";
-    case "relay":
-      return "中继";
-    case "lan":
-      return "局域网";
-    case "ipv4_punch":
-      return "IPv4 打洞";
-    case "tcp_punch":
-      return "TCP 打洞";
-    case "ipv6":
-      return "IPv6";
-    default:
-      return p;
-  }
-}
 
 const PAGE_LIMIT = 50;
 

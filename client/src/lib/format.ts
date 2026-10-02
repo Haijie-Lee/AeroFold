@@ -33,3 +33,22 @@ export function shortId(id: string): string {
 export function maskSids(msg: string): string {
   return msg.replace(/[A-Za-z0-9_-]{16,}/g, (t) => `${t.slice(0, 8)}…`);
 }
+
+export function pathTypeLabel(p: string | null): string {
+  switch (p) {
+    case null:
+      return "—";
+    case "relay":
+      return "中继";
+    case "lan":
+      return "局域网";
+    case "ipv4_punch":
+      return "IPv4 打洞";
+    case "tcp_punch":
+      return "TCP 打洞";
+    case "ipv6":
+      return "IPv6";
+    default:
+      return p;
+  }
+}

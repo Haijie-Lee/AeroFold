@@ -17,6 +17,7 @@ import {
   type FileStat,
   type PairReceiverIdent,
 } from "../lib/api/invoke";
+import { formatBytes } from "../lib/format";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 // 静态导入同 ReceiverSettingsScreen 判例（open 仅调用时过 invoke 桥，浏览器形态安全）
 import { open } from "@tauri-apps/plugin-dialog";
@@ -32,13 +33,6 @@ const MSG_DIR = "暂不支持文件夹，请按文件选择";
 type FsEntry = { isDirectory: boolean; file: (cb: (f: File) => void) => void };
 function entryOf(item: DataTransferItem): FsEntry | null {
   return (item as unknown as { webkitGetAsEntry: () => FsEntry | null }).webkitGetAsEntry();
-}
-
-function fmtSize(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
 }
 
 function typeTag(name: string): string {
@@ -503,7 +497,7 @@ export function SendScreen() {
                           <td>
                             <b>{f.rel_path}</b>
                           </td>
-                          <td className="af-num">{fmtSize(f.size)}</td>
+                          <td className="af-num">{formatBytes(f.size)}</td>
                           <td>
                             <span className="af-tag">{typeTag(f.rel_path)}</span>
                           </td>
@@ -535,7 +529,7 @@ export function SendScreen() {
                 <span>
                   共{" "}
                   <b style={{ color: "var(--color-text-primary)" }}>
-                    {files.length} 个文件 · {fmtSize(totalSize)}
+                    {files.length} 个文件 · {formatBytes(totalSize)}
                   </b>
                 </span>
                 <span>重名策略：自动重命名</span>
@@ -696,7 +690,7 @@ export function SendScreen() {
               {sending
                 ? "发起中…"
                 : files.length > 0
-                  ? `发送（${fmtSize(totalSize)} → ${peer?.name || "接收端"}）`
+                  ? `发送（${formatBytes(totalSize)} → ${peer?.name || "接收端"}）`
                   : "发送"}
             </Button>
             <span style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}>

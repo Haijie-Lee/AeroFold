@@ -7,30 +7,11 @@ import {
   toCmdError,
   type HistoryItem,
 } from "../lib/api/invoke";
-import { formatBytes, formatTime, shortId } from "../lib/format";
+import { formatBytes, formatTime, pathTypeLabel, shortId } from "../lib/format";
 import { codeText, phaseText } from "../lib/copy";
 
 /* 接收历史屏：真数据（UR-02）——同源 /history，客户端过滤 role==="receiver"（D4，
    契约无 role 参数）；分片残件卡无真数据源已清场（D5），其能力归 UR-04 之后的规划。 */
-
-function pathTypeLabel(p: string | null): string {
-  switch (p) {
-    case null:
-      return "—";
-    case "relay":
-      return "中继";
-    case "lan":
-      return "局域网";
-    case "ipv4_punch":
-      return "IPv4 打洞";
-    case "tcp_punch":
-      return "TCP 打洞";
-    case "ipv6":
-      return "IPv6";
-    default:
-      return p;
-  }
-}
 
 const PAGE_LIMIT = 50;
 

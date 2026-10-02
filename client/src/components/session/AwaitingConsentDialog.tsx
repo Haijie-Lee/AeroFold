@@ -11,6 +11,7 @@ import {
   sessionReject,
   diagTrace,
 } from "../../lib/api/invoke";
+import { formatBytes } from "../../lib/format";
 
 /* 同意弹窗 — Radix 受控，双开窗路径：
    mock 路径 = state==awaiting_consent（fallback.verdict below_floor 推入）+ MOCK 闸，
@@ -234,7 +235,7 @@ export default function AwaitingConsentDialog() {
               </div>
               <div>
                 预计耗时：约 <b className="af-num">{etaSec.toFixed(1)} 秒</b>（
-                {fmtBytes(totalBytes)} @ {awaiting.measured_mbps.toFixed(1)} Mbps）
+                {formatBytes(totalBytes)} @ {awaiting.measured_mbps.toFixed(1)} Mbps）
               </div>
               <div style={{ color: "var(--color-state-danger)" }}>
                 注意：中继兜底将占用服务端带宽，速率受中继节点限制。
@@ -249,7 +250,7 @@ export default function AwaitingConsentDialog() {
               </div>
               <div>
                 <b className="af-num">{incomingRequest.files.length}</b> 个文件 · 共{" "}
-                <b className="af-num">{fmtBytes(incomingRequest.total_bytes)}</b> · 来源 IP{" "}
+                <b className="af-num">{formatBytes(incomingRequest.total_bytes)}</b> · 来源 IP{" "}
                 <b className="af-num">{incomingRequest.ip || "未知"}</b>
               </div>
               {/* FR-5.2 四要素核对（U-R-03 T4/C-6）：设备名/IP/总大小三要素已在上方两行；
@@ -286,7 +287,7 @@ export default function AwaitingConsentDialog() {
                           color: "var(--color-text-secondary)",
                         }}
                       >
-                        {fmtBytes(f.size)}
+                        {formatBytes(f.size)}
                       </span>
                     </div>
                   ))}
@@ -346,11 +347,4 @@ export default function AwaitingConsentDialog() {
       </Dialog.Portal>
     </Dialog.Root>
   );
-}
-
-function fmtBytes(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
 }

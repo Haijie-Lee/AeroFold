@@ -19,7 +19,7 @@ import {
   sendStart,
   toCmdError,
 } from "../../lib/api/invoke";
-import { maskSids } from "../../lib/format";
+import { formatBytes, maskSids } from "../../lib/format";
 // 仅导 codeText：phaseText 禁连带——:219 局部 const phaseText 同名遮罩（UI-03 T2 import 限定）
 import { codeText } from "../../lib/copy";
 
@@ -49,13 +49,6 @@ const STRICT_CODE_TEXT: Record<string, string> = {
   udp_blocked: "UDP 被网络拦截",
   punch_timeout: "打洞超时（对端无响应）",
 };
-
-function fmtSize(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
 
 /* 速率差分（契约 §2.4 十进制兆比特）：Δbytes 来自相邻 progress 帧，Δt 用本地时钟。
    示例锚：Δbytes=1,048,576 跨 1000ms → 8.389 mbps */
@@ -266,7 +259,7 @@ export default function SessionCard() {
               style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--fs-13)" }}
             >
               <span>
-                <b>{fmtSize(progress.bytes_sent)}</b> / {fmtSize(progress.total_bytes)}
+                <b>{formatBytes(progress.bytes_sent)}</b> / {formatBytes(progress.total_bytes)}
               </span>
               <span className="af-num">
                 {mbps !== null ? `${mbps.toFixed(1)} Mbps` : "测速中…"}
@@ -334,8 +327,8 @@ export default function SessionCard() {
                     根因）；引擎无源（0）隐藏字节数，禁伪造 0B（G 纪律）。发送线不变。 */}
                 传输完成
                 {recvProgress
-                  ? recvProgress.bytes_total > 0 && ` · 共 ${fmtSize(recvProgress.bytes_total)}`
-                  : ` · 共 ${fmtSize(progress.total_bytes)}`}
+                  ? recvProgress.bytes_total > 0 && ` · 共 ${formatBytes(recvProgress.bytes_total)}`
+                  : ` · 共 ${formatBytes(progress.total_bytes)}`}
               </b>
             ) : (
               <b style={{ color: "var(--color-state-danger)" }}>
