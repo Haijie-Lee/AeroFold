@@ -39,6 +39,7 @@ import { SenderHistoryScreen } from "./screens/SenderHistoryScreen";
 import { ReceiverHistoryScreen } from "./screens/ReceiverHistoryScreen";
 import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { InboxScreen } from "./screens/InboxScreen";
+import ConnectionBanner from "./components/ui/ConnectionBanner";
 import Onboarding from "./components/ui/Onboarding";
 import AwaitingConsentDialog from "./components/session/AwaitingConsentDialog";
 import PresenceIndicator from "./components/ui/PresenceIndicator";
@@ -621,6 +622,10 @@ export default function App() {
           </button>
         </div>
       </header>
+      {/* UI-01 UI-5 断线横幅：header 下沿通栏插点（af-header 为 64px 定高 flex 条，横幅
+          作 flex 项会挤压 wordmark/nav/presence 行；贴 header 下沿 = PresenceIndicator
+          同区页头可见化，断线即整幅现身） */}
+      <ConnectionBanner />
 
       <div className="af-page">
         <div className="af-shell">

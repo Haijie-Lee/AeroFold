@@ -147,6 +147,8 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
 
   ws.onopen = () => {
     diagTrace("[ws] open");
+    // U4 传输层语义：握手完成即 "up"（鉴权成败另算——4401 自愈链断线点会再翻 down）
+    useSessionStore.getState().set({ wsHealth: "up" });
     void (async () => {
       if (isTauri()) {
         // 真服务端（§9-2 裁定①）：扁平三键帧 + 成功=静默无确认帧——心跳即起
@@ -209,7 +211,7 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
         // Tauri 形态 4401 = 壳内身份无效/被吊销（presence.rs 同判 fatal：吊销身份重试
         // 无意义）；TS localStorage 自愈链（forgetDevice/ensureDevice）不适用 Rust
         // identity——降级 REST 轮询兜底，不自动重注册
-        useSessionStore.getState().set({ receiverOnline: false });
+        useSessionStore.getState().set({ receiverOnline: false, wsHealth: "down" });
         console.error("[aerofold-ws] Tauri 4401（设备鉴权失败），不自动重试");
         return;
       }
@@ -222,7 +224,7 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
         await connectWS(onEvent);
       })().catch((err) => {
         console.error("[aerofold-ws] 4401 自愈失败：", err);
-        useSessionStore.getState().set({ receiverOnline: false });
+        useSessionStore.getState().set({ receiverOnline: false, wsHealth: "down" });
       });
       return;
     }
@@ -238,7 +240,7 @@ export async function connectWS(onEvent?: (ev: WSEvent) => void): Promise<void> 
     } else {
       if (retries === MAX_RETRIES) {
         // 首转只报一次：30s 周期逐轮 error 会刷屏
-        useSessionStore.getState().set({ receiverOnline: false });
+        useSessionStore.getState().set({ receiverOnline: false, wsHealth: "down" });
         console.error("[aerofold-ws] 快速重连窗耗尽，转 30s 周期无限重试（REST 轮询兜底）");
       }
       retries += 1;

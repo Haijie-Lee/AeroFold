@@ -145,6 +145,9 @@ interface SessionStore {
   narrative: Narrative | null;
   resumeHint: string | null;
   receiverOnline: boolean;
+  // UI-01 UI-5 传输层健康三态 wsHealth（connecting/up/down）：与 receiverOnline 业务位
+  // 分离——receiverOnline=presence 业务真值（语义零改），wsHealth 只随 WS 传输腿存亡
+  wsHealth: "connecting" | "up" | "down";
   lastReason: string | null;
   // 批 0 T2（C-12）：429 信封 retry_after_seconds（秒）——SendBridge/handleResume
   // catch 透传入位；终态清除与 lastReason 同点。null = 无重试间隔面
@@ -176,6 +179,8 @@ export const useSessionStore = create<SessionStore>((set) => ({
   resumeHint: null,
   lastSendPaths: null,
   receiverOnline: false,
+  // 初值 "connecting" 非 "down"：防首连前横幅闪现（UI-5 契约）；ws.ts onopen 翻 up、断线翻 down
+  wsHealth: "connecting",
   lastReason: null,
   lastRetryAfter: null,
   lastLocalNetHint: false,
