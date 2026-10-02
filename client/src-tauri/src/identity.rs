@@ -127,14 +127,16 @@ impl Identity {
         #[cfg(unix)]
         let opts = {
             use std::os::unix::fs::OpenOptionsExt as _;
-            OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
+            let mut o = OpenOptions::new();
+            o.write(true).create(true).truncate(true).mode(0o600);
+            o
         };
         #[cfg(not(unix))]
-        let opts = OpenOptions::new().write(true).create(true).truncate(true);
+        let opts = {
+            let mut o = OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            o
+        };
         let mut f = opts.open(&tmp)?;
         f.write_all(json.as_bytes())?;
         f.sync_all()?;
