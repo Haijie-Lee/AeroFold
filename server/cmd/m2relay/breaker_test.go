@@ -1,9 +1,9 @@
 // breaker_test.go 承载 m2relay 带宽成本熔断具名测试（U-M2-06 plan T4，六具名全名锚定）：
-//   - breaker_off_by_default：env 缺 → off，任意流量不 503
+//   - breaker_on_by_default：env 缺 → 250MB/s 出厂默认开；显式 BYTES_PER_S=0 逃生口（off）
 //   - breaker_opens_over_threshold：真实数据腿推流越阈 → 503+Retry-After+计数+gauge=1
 //   - breaker_hysteresis_no_flap：超阈开 → 同窗速率 < open×0.5 持续窗长 → 恢复；开窗期内瞬时低速率不恢复
 //   - breaker_min_open_time：降流即刻仍 open 直至 minOpen
-//   - breaker_env_invalid_falls_back：坏值 → warn+default（off）
+//   - breaker_env_invalid_falls_back：坏值 → warn+default（出厂默认）
 //   - breaker_shaper_untouched：熔断开期间既有腿 CREDIT 授予序列不变（shaper 回归锚）
 //
 // 时间轴纪律（litmus-C3）：M2RELAY_BREAKER_WINDOW_S/MIN_OPEN_S 经 env 调小（1/1、1/2）压缩，
@@ -180,19 +180,24 @@ func readTickerCredit(t *testing.T, ws *websocket.Conn, name string) {
 	}
 }
 
-// breaker_off_by_default：env 缺 → bytesPerS=0 → breaker 不装配（nil），任意流量不 503。
-func TestBreakerOffByDefault(t *testing.T) {
-	a := newApp(testConfig("test-ticket-key"))
-	if a.brk != nil {
-		t.Fatalf("breaker must be nil by default (off), got %+v", a.brk)
+// breaker_on_by_default：env 缺 → bytesPerS=250000000（2Gbps 出厂默认开，>单 IP 合法上界
+// 200MB/s 不误触，SEC-S5）→ breaker 装配非 nil；显式 BYTES_PER_S=0 逃生口保留 → nil（off）。
+func TestBreakerOnByDefault(t *testing.T) {
+	c := loadConfig() // 无 env：出厂默认开
+	if c.breakerBytesPerS != 250_000_000 {
+		t.Fatalf("default bytesPerS = %d, want 250000000 (2Gbps factory default)", c.breakerBytesPerS)
 	}
-	a.m.LegBytes("host", relay.DirIngress, 1<<30) // 任意流量：off 时聚合判空直通
-	rec := breakerAttempt(a)
-	if rec.Code == http.StatusServiceUnavailable {
-		t.Fatalf("off breaker must never 503, got %d", rec.Code)
+	if b := newBreaker(c, func(bool) {}); b == nil {
+		t.Fatal("breaker must be assembled by default (on), got nil")
 	}
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("off breaker flow-through: got %d, want 400 missing ticket", rec.Code)
+	// 逃生口：显式 0=off（envInt64 原样透传 0 → newBreaker nil）
+	t.Setenv("M2RELAY_BREAKER_BYTES_PER_S", "0")
+	c = loadConfig()
+	if c.breakerBytesPerS != 0 {
+		t.Fatalf("explicit 0 must stay 0 (off), got %d", c.breakerBytesPerS)
+	}
+	if b := newBreaker(c, func(bool) {}); b != nil {
+		t.Fatalf("explicit BYTES_PER_S=0 must keep breaker nil (escape hatch), got %+v", b)
 	}
 }
 
@@ -294,7 +299,7 @@ func TestBreakerMinOpenTime(t *testing.T) {
 	}
 }
 
-// breaker_env_invalid_falls_back：坏值 → warn+default（off）；语义坏值窗长钳 1。
+// breaker_env_invalid_falls_back：坏值 → warn+default（出厂默认开）；语义坏值窗长钳 1。
 func TestBreakerEnvInvalidFallsBack(t *testing.T) {
 	t.Setenv("M2RELAY_TICKET_KEY", "test-ticket-key") // 判定点在 key 检查之后：key 空会先 503 掩盖判别
 	t.Setenv("M2RELAY_BREAKER_BYTES_PER_S", "abc")
@@ -307,20 +312,20 @@ func TestBreakerEnvInvalidFallsBack(t *testing.T) {
 			t.Fatalf("missing warn for %s, stderr:\n%s", key, warn)
 		}
 	}
-	if c.breakerBytesPerS != 0 {
-		t.Fatalf("bad bytes-per-s must fall back to 0 (off), got %d", c.breakerBytesPerS)
+	if c.breakerBytesPerS != defaultBreakerBytesPerS {
+		t.Fatalf("bad bytes-per-s must fall back to factory default %d, got %d", defaultBreakerBytesPerS, c.breakerBytesPerS)
 	}
 	if c.breakerWindowS != defaultBreakerWindowS || c.breakerMinOpenS != defaultBreakerMinOpenS {
 		t.Fatalf("bad window/min-open must fall back to defaults (%d/%d), got %d/%d",
 			defaultBreakerWindowS, defaultBreakerMinOpenS, c.breakerWindowS, c.breakerMinOpenS)
 	}
 	a := newApp(c)
-	if a.brk != nil {
-		t.Fatalf("invalid env must fall back to off (nil breaker), got %+v", a.brk)
+	if a.brk == nil {
+		t.Fatalf("invalid env must fall back to factory default (breaker on), got nil breaker")
 	}
-	a.m.LegBytes("host", relay.DirIngress, 1<<30)
+	a.m.LegBytes("host", relay.DirIngress, 1<<30) // 1GiB/10s 窗 ≈107MB/s < 250MB/s：默认开不误触
 	if rec := breakerAttempt(a); rec.Code == http.StatusServiceUnavailable {
-		t.Fatalf("invalid env fallback must never 503, got %d", rec.Code)
+		t.Fatalf("fallback default must admit under-threshold load, got %d", rec.Code)
 	}
 
 	// 语义坏值：窗 <1 会除零/窗口退化，装配钳 1s（配置事故放大器同款归一）

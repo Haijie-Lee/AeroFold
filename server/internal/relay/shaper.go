@@ -17,7 +17,7 @@ const (
 	DefaultR0Mbps       = 6    // M2RELAY_SHAPER_R0_MBPS：6Mbps=750,000 B/s
 	DefaultRampKbpsPerS = 1000 // M2RELAY_SHAPER_RAMP_KBPS_PER_S：1000 千比特/秒²=125,000 B/s²
 	DefaultBurstKB      = 4096 // M2RELAY_SHAPER_BURST_KB：4096KiB=4,194,304 B（§3.4 4MiB 同口径）
-	DefaultMaxMbps      = 0    // M2RELAY_SHAPER_MAX_MBPS：0=不限
+	DefaultMaxMbps      = 100  // M2RELAY_SHAPER_MAX_MBPS：100=出厂封顶（12.5MB/s，SEC-S5 成本上界）；0=显式不限
 )
 
 // maxWait 单次建议等待上界：速率单调不减、并发取水方随时出现，睡满长估计无益；
@@ -66,7 +66,7 @@ func DefaultShaper(now time.Time) *Shaper {
 		DefaultR0Mbps*1_000_000/8,  // 750,000 B/s
 		DefaultRampKbpsPerS*1000/8, // 125,000 B/s²
 		DefaultBurstKB*1024,        // 4,194,304 B
-		DefaultMaxMbps*1_000_000/8, // 0=不限
+		DefaultMaxMbps*1_000_000/8, // 12,500,000 B/s（100Mbps 封顶；0=显式不限）
 		now,
 	)
 }

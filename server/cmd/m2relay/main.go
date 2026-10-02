@@ -109,7 +109,7 @@ type config struct {
 	guestPairWaitS int64 // 配对窗口秒数（M2RELAY_GUEST_PAIR_WAIT；≤0 回落 2，见 hubConfig）
 	metricsAddr    string
 
-	// breaker env 三件（U-M2-06 矩阵）：默认 0=off（把误伤形状设计性消除）
+	// breaker env 三件（U-M2-06 矩阵）：BYTES_PER_S 出厂默认 250000000=开（SEC-S5 成本闸）；显式 0=off 逃生口
 	breakerBytesPerS int64 // 成本熔断阈值 B/s（M2RELAY_BREAKER_BYTES_PER_S；≤0=off）
 	breakerWindowS   int64 // 滑窗秒数（M2RELAY_BREAKER_WINDOW_S；<1 装配时钳 1）
 	breakerMinOpenS  int64 // 最小 open 时长秒（M2RELAY_BREAKER_MIN_OPEN_S；<0 装配时钳 0）
@@ -153,7 +153,7 @@ func loadConfig() config {
 	c.resumeGraceS = envInt64("M2RELAY_RESUME_GRACE_S", c.resumeGraceS)
 	c.guestPairWaitS = envInt64("M2RELAY_GUEST_PAIR_WAIT", c.guestPairWaitS)
 	// breaker env 三件（U-M2-06）：坏值 warn+default（envInt64 先例形态）
-	c.breakerBytesPerS = envInt64("M2RELAY_BREAKER_BYTES_PER_S", 0)
+	c.breakerBytesPerS = envInt64("M2RELAY_BREAKER_BYTES_PER_S", defaultBreakerBytesPerS)
 	c.breakerWindowS = envInt64("M2RELAY_BREAKER_WINDOW_S", defaultBreakerWindowS)
 	c.breakerMinOpenS = envInt64("M2RELAY_BREAKER_MIN_OPEN_S", defaultBreakerMinOpenS)
 	if v, ok := os.LookupEnv("M2RELAY_METRICS_ADDR"); ok {
@@ -350,11 +350,11 @@ func (m *promMetrics) setBreakerGauge(open bool) {
 
 // ---------- 带宽成本熔断（U-M2-06 矩阵「m2relay breaker」节；hub/shaper 零触碰） ----------
 
-// breaker 出厂窗长与最小 open 时长（env 三件之二；BYTES_PER_S 默认 0=off 不设常量——
-// off 是把误伤形状设计性消除的默认态）
+// breaker env 三件出厂默认（SEC-05 出厂值批：BYTES_PER_S 由默认 off 改默认开；显式 0=off 逃生口保留）
 const (
-	defaultBreakerWindowS  = 10
-	defaultBreakerMinOpenS = 30
+	defaultBreakerBytesPerS int64 = 250000000 // 2Gbps：>单 IP 合法上界（32 连≈16 会话×12.5MB/s=200MB/s），正常负载不误触（SEC-S5）
+	defaultBreakerWindowS         = 10
+	defaultBreakerMinOpenS        = 30
 )
 
 // breaker 中继带宽成本熔断：环形秒桶滑窗聚合 + 503 滞回熔断，纯进程内

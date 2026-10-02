@@ -52,8 +52,8 @@ func TestShaperRampCumulativeAt1200ms(t *testing.T) {
 	}
 }
 
-// 用例③：速率单调不减（R2-RC10）——Max=0 时速率(t) 随 t 线性上升，逐秒排空取样，
-// 相邻窗口注入量 ∫_{k-1}^k(750,000+125,000t)dt 必须不减。
+// 用例③：速率单调不减（R2-RC10）——出厂 Max 触顶需 94s（(12.5M-750k)/125k），用例窗 ≤5s
+// 全程线性，逐秒排空取样，相邻窗口注入量 ∫_{k-1}^k(750,000+125,000t)dt 必须不减。
 func TestShaperRateMonotonicNonDecreasing(t *testing.T) {
 	s := DefaultShaper(t0)
 	s.Take(1<<30, t0) // 排空初始水位，从第 1 秒起纯看注入
@@ -183,7 +183,8 @@ func TestShaperWaitCancelReturns(t *testing.T) {
 }
 
 // 用例⑧（出厂默认守卫）：§3.6 默认值字节域换算唯一出处（G9/litmus#4）——
-// 6Mbps=750,000B/s、1000kbps/s=125,000B/s²（千比特勿读千字节）、4096KB=4,194,304B、Max=0 不限。
+// 6Mbps=750,000B/s、1000kbps/s=125,000B/s²（千比特勿读千字节）、4096KB=4,194,304B、
+// Max=100Mbps=12,500,000B/s（SEC-S5 成本上界；断言域=字节，DefaultShaper 已换算 Mbps→Bps）。
 func TestShaperDefaultConfigUnitContract(t *testing.T) {
 	s := DefaultShaper(t0)
 	switch {
@@ -193,7 +194,7 @@ func TestShaperDefaultConfigUnitContract(t *testing.T) {
 		t.Fatalf("Ramp=%d，应为 125_000（1000kbps/s÷8，litmus#4）", s.Ramp)
 	case s.Burst != 4_194_304:
 		t.Fatalf("Burst=%d，应为 4_194_304（4096KiB，§3.4 4MiB 同口径）", s.Burst)
-	case s.Max != 0:
-		t.Fatalf("Max=%d，应为 0（不限）", s.Max)
+	case s.Max != 12_500_000:
+		t.Fatalf("Max=%d，应为 12_500_000（100Mbps÷8，SEC-S5 成本上界）", s.Max)
 	}
 }

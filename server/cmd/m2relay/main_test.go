@@ -309,6 +309,7 @@ func TestLoadConfigEnv(t *testing.T) {
 	t.Setenv("M2RELAY_ADDR", ":9999")
 	t.Setenv("M2RELAY_E4_PATHS", "true")
 	t.Setenv("M2RELAY_SHAPER_R0_MBPS", "12")
+	t.Setenv("M2RELAY_SHAPER_MAX_MBPS", "7")  // env 覆盖链不因默认变化断（SEC-05 出厂值批）
 	t.Setenv("M2RELAY_STALL_S", "notanumber") // 解析失败回落缺省并告警
 	t.Setenv("M2RELAY_GUEST_PAIR_WAIT", "7")  // 配对窗口 env 覆盖（G9）
 	c := loadConfig()
@@ -323,6 +324,9 @@ func TestLoadConfigEnv(t *testing.T) {
 	}
 	if c.guestPairWaitS != 7 {
 		t.Fatalf("env override M2RELAY_GUEST_PAIR_WAIT not applied: %+v", c)
+	}
+	if c.maxMbps != 7 {
+		t.Fatalf("env override M2RELAY_SHAPER_MAX_MBPS not applied: %+v", c)
 	}
 	// 坏值两路回落：非整数 → envInt64 缺省；≤0 整数 → hubConfig 归一 2s（NewHub 同口径）
 	t.Setenv("M2RELAY_GUEST_PAIR_WAIT", "notanumber")
