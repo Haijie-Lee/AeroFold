@@ -154,7 +154,6 @@ export function SendScreen() {
   const [dragOver, setDragOver] = useState(false);
   const [rejectMsg, setRejectMsg] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [remind, setRemind] = useState(false); // 上线提醒 checkbox 纯组件态（挂起①，无通知实现）
   const [peer, setPeer] = useState<PairReceiverIdent | null>(null); // prepare 解析出的对端真值
   const [keyErr, setKeyErr] = useState<{ title: string; hint: string | null } | null>(null); // prepare 失败分类面（区别于离线）
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -675,22 +674,6 @@ export function SendScreen() {
                       <StatusDot state="offline" />
                       离线：接收端不在线，发送已锁定；对端上线后自动解锁
                     </span>
-                    <label
-                      style={{
-                        fontSize: "var(--fs-13)",
-                        color: "var(--color-text-primary)",
-                        display: "flex",
-                        gap: "8px",
-                        alignItems: "center",
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={remind}
-                        onChange={(e) => setRemind(e.target.checked)}
-                      />
-                      上线后自动提醒我
-                    </label>
                   </div>
                 </div>
               )}

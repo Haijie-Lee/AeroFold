@@ -188,7 +188,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   set: (patch) => set(patch),
 }));
 
-/* ---- senderStore（发送屏清单/密钥；checkbox 上线提醒 = 组件 useState，不进 store） ---- */
+/* ---- senderStore（发送屏清单/密钥） ---- */
 
 export interface SenderFile {
   rel_path: string;

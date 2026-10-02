@@ -42,3 +42,4 @@
 | KI-032 | 2026-10-02 | SEC-05/plan 风险登记 | relay_sid_map 无 GC——每 relay 会话一行（一人规模日增百行量级）；查询走 sid PK 无性能面，仅存储增长 | 存储增长 | 表行数 >10 万或清理单元立项 | open |
 | KI-033 | 2026-10-02 | SEC-05/D-E 部署前提 | M2RELAY_TRUST_PROXY=true 且 m2relay 直连暴露（绕过 Caddy）时客户端可自设 XFF 影响闸键归属（末跳取值已防前段伪冒；直连暴露=违部署前提——base 部署恒经 Caddy 反代） | 部署前提 | m2relay 宿主端口发布需求出现时重议（trust=false+RemoteAddr 或 rightmost-non-trusted 链） | open |
 | KI-034 | 2026-10-02 | SEC-05/T3 审查席 Observation | relayquota RecordAuthoritative 跨月会话边缘：host 自报落在 M 月、权威事件 M+1 月到达时，负增量记入 M+1 月账（M 月不动）——总量守恒但月窗视图可短暂为负（Remaining 轻微超授），Evaluate 对负 used 无崩溃路径 | 配额精度 | 权威计量启用后观测到月窗负值影响放行决策，或 relayquota 下次重构 | open |
+| KI-035 | 2026-10-02 | UI-01 评估 loop（T2/T3 审查同族并案） | SessionCard 三 err 态（cancelErr/dirErr/resumeErr）跨会话残留+AwaitingConsentDialog offerError 无关窗清——会话 A 错误短码可在会话 B 或次请求开窗时复现（纯装饰性不阻塞操作）；同族四点宜统一治理（sessionId 变更 effect 清零模式） | UI 状态残留 | 下次触及 SessionCard/AwaitingConsentDialog 错误面的单元同窗顺修 | open |
