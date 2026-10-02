@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
 import SessionCard from "../components/session/SessionCard";
 import AwaitingConsentDialog from "../components/session/AwaitingConsentDialog";
 import { useSenderStore, useSessionStore } from "../state/store";
@@ -156,6 +157,8 @@ export function SendScreen() {
   const [sending, setSending] = useState(false);
   const [peer, setPeer] = useState<PairReceiverIdent | null>(null); // prepare 解析出的对端真值
   const [keyErr, setKeyErr] = useState<{ title: string; hint: string | null } | null>(null); // prepare 失败分类面（区别于离线）
+  // 全部清空二次确认（UI-02 T2/UI-4）：弹窗开关闭环在包裹层，clearFiles 函数体零改动
+  const [clearOpen, setClearOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   /* WS 连接职责已上移 App 层 WsBridge 常驻桥（2026-09-28 热修）：本屏不再 connectWS/
@@ -422,7 +425,7 @@ export function SendScreen() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={clearFiles}
+                  onClick={() => setClearOpen(true)}
                   disabled={files.length === 0}
                 >
                   全部清空
@@ -747,6 +750,19 @@ export function SendScreen() {
           </div>
         </aside>
       </div>
+      {/* 全部清空二次确认（UI-02 T2/UI-4）：同步 store 操作，busy 不接（契约明示） */}
+      <ConfirmDialog
+        open={clearOpen}
+        onOpenChange={(o) => !o && setClearOpen(false)}
+        title="全部清空文件清单？"
+        description="将清空文件清单中的全部条目。"
+        confirmLabel="全部清空"
+        cancelLabel="取消"
+        onConfirm={() => {
+          setClearOpen(false);
+          clearFiles();
+        }}
+      />
     </section>
   );
 }

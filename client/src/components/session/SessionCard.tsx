@@ -7,6 +7,7 @@ import {
 } from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
 import Button from "../ui/Button";
+import ConfirmDialog from "../ui/ConfirmDialog";
 import {
   isTauri,
   sendCancel,
@@ -95,6 +96,9 @@ export default function SessionCard() {
   const [resumeErr, setResumeErr] = useState<string | null>(null);
   // 取消失败行内错误短码（UI-3）：沿 dirErr/resumeErr 行内形态；局部瞬态不落 store
   const [cancelErr, setCancelErr] = useState<string | null>(null);
+  // 危险动作二次确认（UI-02 T2/UI-4）："send"/"recv" 记录待确认臂，null=弹窗关；
+  // 确认分发在弹窗包裹层，onCancel/onCancelRecv 函数体零改动（UI-01 catch 链保持）
+  const [confirmAction, setConfirmAction] = useState<"send" | "recv" | null>(null);
 
   /* 取消与复位（U-C-03 T3）：isTauri 且 transferring 态接 sendCancel（幂等，返回是否
      确有会话被取消）；成功即整卡复位（idle 可重发）并清 relayOffer——防触发闸凭残票
@@ -225,7 +229,7 @@ export default function SessionCard() {
               variant="ghost"
               size="sm"
               disabled={cancelling}
-              onClick={recvProgress ? onCancelRecv : onCancel}
+              onClick={() => setConfirmAction(recvProgress ? "recv" : "send")}
             >
               {cancelling ? "取消中…" : recvProgress ? "取消接收" : "取消发送"}
             </Button>
@@ -398,6 +402,23 @@ export default function SessionCard() {
           </div>
         )}
       </div>
+      {/* 危险动作二次确认（UI-02 T2/UI-4）：彩排④——onConfirm 内先关窗再分发，
+          handler 在包裹层拍板后才执行，原函数体不感知弹窗 */}
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(o) => !o && setConfirmAction(null)}
+        title="取消传输？"
+        description="将中止当前会话的在途传输。"
+        confirmLabel="确认取消"
+        cancelLabel="继续传输"
+        busy={cancelling}
+        onConfirm={() => {
+          const a = confirmAction;
+          setConfirmAction(null);
+          if (a === "send") onCancel();
+          else if (a === "recv") onCancelRecv();
+        }}
+      />
     </div>
   );
 }

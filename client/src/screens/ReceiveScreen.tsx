@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
 import {
   allowlistAdd,
   allowlistDelete,
@@ -840,6 +841,8 @@ function TempKeyCardLive() {
   const [now, setNow] = useState(Date.now());
   const [hint, setHint] = useState<string | null>(null);
   const [rotating, setRotating] = useState(false);
+  // 立即刷新二次确认（UI-02 T2/UI-4）：包裹层确认后才调 rotate，rotate 函数体零改动
+  const [rotateOpen, setRotateOpen] = useState(false);
   // 轮换暂停展示（FR-3.6b 真实投影）：判定源与 KeyringPauseBridge 同式
   const paused = useSessionStore((s) => s.incomingRequest !== null || s.state === "transferring");
 
@@ -1011,7 +1014,12 @@ function TempKeyCardLive() {
               <Button variant="default" size="sm" onClick={copy}>
                 复制密钥
               </Button>
-              <Button variant="default" size="sm" disabled={rotating} onClick={rotate}>
+              <Button
+                variant="default"
+                size="sm"
+                disabled={rotating}
+                onClick={() => setRotateOpen(true)}
+              >
                 {rotating ? "刷新中…" : "立即刷新（旧密钥立即失效）"}
               </Button>
             </div>
@@ -1065,6 +1073,20 @@ function TempKeyCardLive() {
           </div>
         )}
       </div>
+      {/* 立即刷新二次确认（UI-02 T2/UI-4）：busy=rotating 防确认中重复触发 */}
+      <ConfirmDialog
+        open={rotateOpen}
+        onOpenChange={(o) => !o && setRotateOpen(false)}
+        title="立即刷新密钥？"
+        description="旧密钥将立即失效，接收方需重新获取新密钥。"
+        confirmLabel="立即刷新"
+        cancelLabel="暂不刷新"
+        busy={rotating}
+        onConfirm={() => {
+          setRotateOpen(false);
+          rotate();
+        }}
+      />
     </div>
   );
 }
