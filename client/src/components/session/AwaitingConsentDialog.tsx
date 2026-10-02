@@ -73,7 +73,7 @@ const btnRow: React.CSSProperties = {
 
 /* guest offer 到达等待（C-4/F1 重钉）：accept 后 server 双推 connect.session_offer
    （ws.ts 写 store.relayOffer），按 session_id+role 双匹配轮询消费；deadline 尽做
-   一次 GET relay-offer 兜底（server 确定性重取面——晚建连/推送丢达同形重铸；
+   GET relay-offer 兜底（server 确定性重取面——晚建连/推送丢达同形重铸；
    十段起走壳内 invoke fetch_relay_offer——本函数只在真路径可达=纯壳内面），
    仍败则 reject 归 offerError（弹窗保持可重试）。 */
 async function waitForGuestOffer(sessionId: string): Promise<RelayOffer> {
@@ -84,7 +84,24 @@ async function waitForGuestOffer(sessionId: string): Promise<RelayOffer> {
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, OFFER_POLL_MS));
   }
-  return getServerBase().then((base) => fetchRelayOffer(base, sessionId));
+  // FI-6（GUI 验收）：原兜底为 deadline 后单发 fetch——撞瞬态错（推送晚到/建连竞态）
+  // 即整链 INTERNAL_ERROR、二击才过。改短窗重试（OFFER_WAIT_MS/2），终局码照抛不吞。
+  const fallbackDeadline = Date.now() + OFFER_WAIT_MS / 2;
+  for (;;) {
+    try {
+      const base = await getServerBase();
+      return await fetchRelayOffer(base, sessionId);
+    } catch (e) {
+      const code =
+        typeof e === "object" && e !== null && "code" in e
+          ? String((e as { code: unknown }).code)
+          : "";
+      diagTrace(`[accept] offer fallback err code=${code}`);
+      if (code === "KEY_INVALID" || code === "SESSION_NOT_FOUND") throw e;
+      if (Date.now() >= fallbackDeadline) throw e;
+      await new Promise((r) => setTimeout(r, OFFER_POLL_MS));
+    }
+  }
 }
 
 export default function AwaitingConsentDialog() {

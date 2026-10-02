@@ -291,9 +291,11 @@ function dispatchToStore(ev: WSEvent): void {
       // 终审 Fix-2：过期会话若正挂着同意弹窗（incomingRequest 同 session），一并清位
       // 关窗——防幽灵弹窗（会话已 expired 仍可点接受，accept 必吃 409）。载荷恰 1 键
       // session_id（sweeper.go pairTimeoutEvent 实文）；不匹配（他窗会话）不动本窗。
+      // FI-2（GUI 验收）：else 臂原无条件翻 expired——发送端二次发起后废弃孪生会话的
+      // timeout 会打翻已完成当前会话的显示；收窄为仅本会话过期才落位。
       if (st.incomingRequest?.session_id === payloadStr(p, "session_id")) {
         st.set({ state: "expired", incomingRequest: null });
-      } else {
+      } else if (st.sessionId === payloadStr(p, "session_id")) {
         st.set({ state: "expired" });
       }
       break;

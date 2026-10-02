@@ -22,6 +22,8 @@ import {
   onRecvEvent,
   onPresenceStatus,
   presenceStatus,
+  presenceStart,
+  deviceIdGet,
   diagTrace,
   pendingFlashSet,
   sessionComplete,
@@ -544,6 +546,26 @@ function WsBridge(): null {
   return null;
 }
 
+function PresenceAutoStart(): null {
+  useEffect(() => {
+    // FI-1（GUI 验收）：presence_start 唯一调用点原在 Onboarding 连接流；UI-03 首启
+    // 持久化后重启路径无人调用 → presence 恒离线、header/侧栏「未连接服务器」与实际
+    // 连接状态不符。启动自愈：身份+基址在档即补启——presence_start 同 server 幂等
+    // 短路（commands.rs），Onboarding 重连异 server 仍由其换连接，语义零改。
+    if (!isTauri()) return;
+    void (async () => {
+      try {
+        const [base, deviceId] = await Promise.all([getServerBase(), deviceIdGet()]);
+        if (!base || !deviceId) return;
+        await presenceStart(base);
+      } catch {
+        /* 未注册（IDENTITY_MISSING）/未配置：引导层首跑路径承接，此处零噪声 */
+      }
+    })();
+  }, []);
+  return null;
+}
+
 export default function App() {
   const end = useAppStore((s) => s.end);
   const view = useAppStore((s) => s.view);
@@ -600,6 +622,7 @@ export default function App() {
       {/* U-R-03 漏挂（2026-09-29 真人验收实证）：弹窗本体承接口头注在（:446「此桥只发通知」）但组件从未入树——incomingRequest 就位而窗不现。diag 日志 [dialog] 无反应行即此因 */}
       <AwaitingConsentDialog />
       <WsBridge />
+      <PresenceAutoStart />
       <header className="af-header">
         <div className="af-wordmark">AeroFold</div>
         <nav className="af-endtabs" aria-label="端切换">

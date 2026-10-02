@@ -83,6 +83,11 @@ function keyErrorFace(err: unknown): { title: string; hint: string | null } {
       hint: "请检查密钥是否正确，或让接收端重新生成",
     };
   }
+  if (code === "KEY_ALREADY_USED") {
+    // FI-4（GUI 验收）：临时密钥单次有效，消耗后预检原走 errText 落服务端 message
+    // 裸英文（key already used）——码面入映射
+    return { title: "密钥已被使用", hint: "临时密钥单次有效，请让接收端重新生成" };
+  }
   if (code === "DEVICE_AUTH_FAILED") {
     return { title: "设备鉴权失败，请重启应用重试", hint: null };
   }
