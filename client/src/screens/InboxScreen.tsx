@@ -15,6 +15,7 @@ import {
 import { resumeOneRecv } from "../lib/autoResume";
 import { useSessionStore } from "../state/store";
 import { formatBytes, formatTime, maskSids, shortId } from "../lib/format";
+import { codeText, phaseText } from "../lib/copy";
 
 /* 收件箱（client-021 UC-01 真化重建；UC-04 A 档 T3/U1+C4 待续收升动作面）：
    待确认（incomingRequest，动作面在全局弹窗 D2）/接收中（recvProgress→SessionCard
@@ -190,7 +191,7 @@ export function InboxScreen() {
         setRowTip({ id: row.session_id, text: "已挂起等待发送端" });
       } catch (err) {
         const e = toCmdError(err);
-        setRowTip({ id: row.session_id, text: `${e.code}：${maskSids(e.message)}` });
+        setRowTip({ id: row.session_id, text: `${codeText(e.code)}：${maskSids(e.message)}` });
       } finally {
         setResumingId(null);
       }
@@ -203,7 +204,7 @@ export function InboxScreen() {
     setDirErr(null);
     void openRecvDir()
       .catch((e) => {
-        setDirErr(toCmdError(e).code);
+        setDirErr(codeText(toCmdError(e).code));
       })
       .finally(() => setOpening(false));
   };
@@ -322,7 +323,7 @@ export function InboxScreen() {
                             {shortId(row.peer_device_id)}
                           </td>
                           <td>
-                            <span className="af-statechip">{row.state}</span>
+                            <span className="af-statechip">{phaseText(row.state)}</span>
                           </td>
                           <td className="af-num">
                             {formatBytes(row.transferred)} / {formatBytes(row.total)}
@@ -422,7 +423,7 @@ export function InboxScreen() {
                             {shortId(s.peer_device_id)}
                           </td>
                           <td>
-                            <span className="af-statechip">{s.state}</span>
+                            <span className="af-statechip">{phaseText(s.state)}</span>
                           </td>
                           <td className="af-num">
                             {formatBytes(s.transferred_bytes)} / {formatBytes(s.total_bytes)}

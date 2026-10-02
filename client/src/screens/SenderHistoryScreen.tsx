@@ -14,6 +14,7 @@ import {
   type HistoryItem,
 } from "../lib/api/invoke";
 import { formatBytes, formatTime, shortId } from "../lib/format";
+import { codeText, phaseText } from "../lib/copy";
 
 /* 传输历史屏：真数据（UR-02）——GET /api/v1/history 经 invoke，401 重签内建；
    空态/分页加载/错误态三面；静态假数据（会话常量/过滤标签/详情卡）已清场（D5/D6）。 */
@@ -110,7 +111,7 @@ export function SenderHistoryScreen() {
             fontSize: "var(--fs-12)",
           }}
         >
-          {moreError.code}：{moreError.message}
+          {codeText(moreError.code)}：{moreError.message}
           <Button
             size="sm"
             variant="ghost"
@@ -186,7 +187,7 @@ export function SenderHistoryScreen() {
         <div className="af-card-b" style={{ padding: "0 20px 10px" }}>
           {error ? (
             <div className="af-annot" role="alert">
-              <b>加载失败</b>（{error.code}）：{error.message}
+              <b>加载失败</b>（{codeText(error.code)}）：{error.message}
               <Button size="sm" style={{ marginLeft: "12px" }} onClick={() => void load()}>
                 重试
               </Button>
@@ -240,7 +241,7 @@ export function SenderHistoryScreen() {
                           {shortId(s.peer_device_id)}
                         </td>
                         <td>
-                          <span className="af-statechip">{s.state}</span>
+                          <span className="af-statechip">{phaseText(s.state)}</span>
                         </td>
                         <td>{pathTypeLabel(s.path_type)}</td>
                         <td>{s.key_type === "fixed" ? "固定" : "临时"}</td>
@@ -282,7 +283,7 @@ export function SenderHistoryScreen() {
                   style={{ marginTop: "8px", color: "var(--color-state-danger)" }}
                   role="status"
                 >
-                  {shortId(rowErr.id)}：继续发送失败（{rowErr.code}）
+                  {shortId(rowErr.id)}：继续发送失败（{codeText(rowErr.code)}）
                 </div>
               )}
               {moreButton}

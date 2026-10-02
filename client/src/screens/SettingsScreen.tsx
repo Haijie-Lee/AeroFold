@@ -11,6 +11,7 @@ import {
   toggleAutostart,
 } from "../lib/api/invoke";
 import { maskSids } from "../lib/format";
+import { codeText } from "../lib/copy";
 
 /* 设置屏 · 发送端（UR-03 T2 真化）：服务器卡=地址+在线两行真源；镜像缓存卡/传输
    参数卡无源整卡移除（D6：值不可证=不展示）；连接与路径卡保留 strictDirect/
@@ -63,7 +64,7 @@ export function SettingsScreen() {
             // 失败回滚乐观置位 + 行内短码（转换沿 U3：toCmdError+maskSids，SessionCard 先例；回滚语义见 plan UI-01）
             setStrictDirect(!next);
             const err = toCmdError(e);
-            setErrCode(`${err.code}：${maskSids(err.message)}`);
+            setErrCode(`${codeText(err.code)}：${maskSids(err.message)}`);
           });
     } else if (key === "autoResume") {
       const next = !autoResume;
@@ -74,7 +75,7 @@ export function SettingsScreen() {
           .catch((e) => {
             setAutoResume(!next);
             const err = toCmdError(e);
-            setErrCode(`${err.code}：${maskSids(err.message)}`);
+            setErrCode(`${codeText(err.code)}：${maskSids(err.message)}`);
           });
     } else {
       const next = !autostart;
@@ -85,7 +86,7 @@ export function SettingsScreen() {
           .catch((e) => {
             setAutostart(!next);
             const err = toCmdError(e);
-            setErrCode(`${err.code}：${maskSids(err.message)}`);
+            setErrCode(`${codeText(err.code)}：${maskSids(err.message)}`);
           });
     }
   };

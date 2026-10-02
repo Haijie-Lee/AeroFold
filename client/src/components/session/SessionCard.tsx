@@ -20,6 +20,8 @@ import {
   toCmdError,
 } from "../../lib/api/invoke";
 import { maskSids } from "../../lib/format";
+// 仅导 codeText：phaseText 禁连带——:219 局部 const phaseText 同名遮罩（UI-03 T2 import 限定）
+import { codeText } from "../../lib/copy";
 
 /* 会话状态卡 — 按 plan「状态→UI」矩阵逐态渲染。
    进度数字全部来自 mock 帧（progress/prev），本地只做差分换算，禁伪造/随机。 */
@@ -126,7 +128,7 @@ export default function SessionCard() {
       // 取消失败落卡头短码（UI-3）：toCmdError+maskSids 沿 resumeErr 先例，message 不直显
       .catch((err) => {
         const e = toCmdError(err);
-        setCancelErr(`${e.code}：${maskSids(e.message)}`);
+        setCancelErr(`${codeText(e.code)}：${maskSids(e.message)}`);
       })
       .finally(() => setCancelling(false));
   };
@@ -158,7 +160,7 @@ export default function SessionCard() {
       } catch (err) {
         // 契约 code 前缀 + 原文截断，与 InboxScreen「继续」错误行同形态
         const e = toCmdError(err);
-        setResumeErr(`${e.code}：${maskSids(e.message)}`);
+        setResumeErr(`${codeText(e.code)}：${maskSids(e.message)}`);
         // 批 0 T2（T2-5 同形）：429 携带 retry_after_seconds 则透传入 store 供原因行
         // 展示；不存在显式置 null——与终态清除同义，防上一次残留
         useSessionStore.getState().set({ lastRetryAfter: e.retry_after_seconds ?? null });
@@ -190,7 +192,7 @@ export default function SessionCard() {
       // 取消失败落卡头短码（UI-3）：toCmdError+maskSids 沿 resumeErr 先例，message 不直显
       .catch((err) => {
         const e = toCmdError(err);
-        setCancelErr(`${e.code}：${maskSids(e.message)}`);
+        setCancelErr(`${codeText(e.code)}：${maskSids(e.message)}`);
       })
       .finally(() => setCancelling(false));
   };
@@ -205,7 +207,7 @@ export default function SessionCard() {
       .catch((err) => {
         setDirErr(
           typeof err === "object" && err !== null && "code" in err
-            ? String((err as { code: unknown }).code)
+            ? codeText(String((err as { code: unknown }).code))
             : "INTERNAL_ERROR",
         );
       })

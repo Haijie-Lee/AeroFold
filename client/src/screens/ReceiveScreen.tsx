@@ -22,6 +22,7 @@ import {
   type KeySlotInfo,
 } from "../lib/api/invoke";
 import { useSessionStore } from "../state/store";
+import { codeText } from "../lib/copy";
 
 /* 接收屏：hifi.html #sub-standby 满配展示态 1:1 重建。
    U-R-03 起接收侧静态壳按 plan 逐卡实化（发送侧零动）：白名单卡（T2）isTauri 分支
@@ -905,7 +906,7 @@ function TempKeyCardLive() {
           typeof err === "object" && err !== null && "code" in err
             ? String((err as { code: unknown }).code)
             : "INTERNAL_ERROR";
-        setHint(`刷新失败：${code}`);
+        setHint(`刷新失败：${codeText(code)}`);
       })
       .finally(() => setRotating(false));
   };
@@ -1098,7 +1099,7 @@ function cmdErrMsg(e: unknown): string {
   if (typeof e === "object" && e !== null && "code" in e) {
     const c = e as { code: unknown; message?: unknown };
     const msg = typeof c.message === "string" && c.message ? ` · ${c.message}` : "";
-    return `${String(c.code)}${msg}`;
+    return `${codeText(String(c.code))}${msg}`;
   }
   return String(e);
 }
@@ -1402,7 +1403,7 @@ function PauseCardLive() {
       })
       .catch((e) => {
         setPaused(old);
-        setErrCode(toCmdError(e).code);
+        setErrCode(codeText(toCmdError(e).code));
       })
       .finally(() => setBusy(false));
   };

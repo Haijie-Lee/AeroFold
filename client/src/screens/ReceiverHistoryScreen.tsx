@@ -8,6 +8,7 @@ import {
   type HistoryItem,
 } from "../lib/api/invoke";
 import { formatBytes, formatTime, shortId } from "../lib/format";
+import { phaseText } from "../lib/copy";
 
 /* 接收历史屏：真数据（UR-02）——同源 /history，客户端过滤 role==="receiver"（D4，
    契约无 role 参数）；分片残件卡无真数据源已清场（D5），其能力归 UR-04 之后的规划。 */
@@ -184,7 +185,7 @@ export function ReceiverHistoryScreen() {
                           {shortId(s.peer_device_id)}
                         </td>
                         <td>
-                          <span className="af-statechip">{s.state}</span>
+                          <span className="af-statechip">{phaseText(s.state)}</span>
                         </td>
                         <td>{pathTypeLabel(s.path_type)}</td>
                         <td>{s.key_type === "fixed" ? "固定" : "临时"}</td>
