@@ -40,7 +40,7 @@ register 免鉴权面三缺口：①零限流（challenge/token 收 Limiter 唯�
 
 ## Global Constraints
 
-- G1 触碰面白名单（此外一律禁动）：`server/internal/httpapi/devices.go`、`server/internal/httpapi/devices_test.go`、`server/internal/httpapi/devices_integration_test.go`、`server/internal/httpapi/me_integration_test.go`、`server/cmd/server/main.go`、`server/cmd/m2relay/main.go`、`docs/api/contract-v1.md`。**server/internal/relay/ 零改动**（数据面铁律，本单元 charter = 控制面与装配面）。
+- G1 触碰面白名单（此外一律禁动）：`server/internal/httpapi/devices.go`、`server/internal/httpapi/devices_test.go`、`server/internal/httpapi/devices_integration_test.go`、`server/internal/httpapi/me_integration_test.go`、`server/internal/httpapi/me.go`、`server/internal/httpapi/me_test.go`（终审 I-1 扩）、`server/cmd/server/main.go`、`server/cmd/m2relay/main.go`、`docs/api/contract-v1.md`。**server/internal/relay/ 零改动**（数据面铁律，本单元 charter = 控制面与装配面）。
 - G2 TDD：单元面本地 RED→GREEN（1MiB 用例本地可跑）；集成面测试写全但红绿 CI-deferred（挂起项①，报告如实分层，禁虚称已跑）。**ledger** = `.caliber/exec/2026-10-02-sec-02-server-entry-hardening-plan/progress.md` 执行过程账（每任务即时追加；与收口证据文件是两物；两者皆永不入 git）。
 - G3 每任务恰一个 commit，显式路径暂存，禁 `git add -A`。
 - G4 零新增依赖：Go stdlib（http.MaxBytesReader/errors.As/time）+ 既有 pgx/chi；禁新 module。
@@ -60,7 +60,7 @@ register 免鉴权面三缺口：①零限流（challenge/token 收 Limiter 唯�
 
 | 契约 | 定义点 | 消费点 | 形态 |
 |---|---|---|---|
-| `decodeJSON(w, r, dst)` 签名不变；体内加 MaxBytesReader 1MiB + MaxBytesError→413 | devices.go:72 | 全 httpapi 17 调用点（sessions×6/tus×1/allowlist/candidates/diag/keys/relayusage/devices/pair——审查席实测） | 既有函数改体 |
+| `decodeJSON(w, r, dst)` 签名不变；体内加 MaxBytesReader 1MiB + MaxBytesError→413 | devices.go:72 | 全 httpapi 17 调用点（sessions×5/pair×2/tus×1/allowlist/candidates/diag/keys/relayusage/devices——终审 M-1 勘正） | 既有函数改体 |
 | `registerHandler(pool, nonces, limiter)` 签名 +1 形参 | devices.go:100 | mountDevicesRoutes:363（同文件） | 签名扩展 |
 | upsert SQL：SET 去 `revoked_at = NULL`；`RETURNING device_id, revoked_at` | devices.go:127-136 | registerHandler 单点 | SQL 改写 |
 | 新错误码 `DEVICE_REVOKED`（403） | 契约 §2.2 新行 | registerHandler 403 分支 writeError | 契约+代码同窗 |

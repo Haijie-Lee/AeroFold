@@ -71,6 +71,25 @@ func TestPatchMeValidation(t *testing.T) {
 	}
 }
 
+// TestPatchMeBodyTooLarge SEC-02 终审 I-1：PATCH /me 体上限与全 API 统一 1 MiB 对齐
+// （map 解码形态历史上不经 decodeJSON——此处补闸；超限 413 先于一切校验与 DB）。
+func TestPatchMeBodyTooLarge(t *testing.T) {
+	pool := newMeTestPool(t)
+	big := strings.Repeat("a", (1<<20)+1)
+	rec := patchMeRequest(t, pool, `{"name":"`+big+`"}`)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (body head: %.80s)", rec.Code, rec.Body.String())
+	}
+	if code := errorCode(t, rec); code != "PAYLOAD_TOO_LARGE" {
+		t.Errorf("error = %q, want PAYLOAD_TOO_LARGE", code)
+	}
+	okBig := strings.Repeat("a", (1<<20)-512)
+	rec2 := patchMeRequest(t, pool, `{"name":"`+okBig+`"}`)
+	if rec2.Code != http.StatusBadRequest || errorCode(t, rec2) != "VALIDATION_FAILED" {
+		t.Errorf("near-limit body: status=%d code=%q, want 400 VALIDATION_FAILED（129 长度检查）", rec2.Code, errorCode(t, rec2))
+	}
+}
+
 // TestPatchMeWithoutAuthContext 中间件缺位（context 无主体）→ 401 兜底，
 // 不得因装配疏漏走 500 泄露内部形态。
 func TestPatchMeWithoutAuthContext(t *testing.T) {

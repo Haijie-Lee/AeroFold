@@ -88,8 +88,16 @@ func patchMeHandler(pool *store.Pool) http.HandlerFunc {
 			return
 		}
 		var fields map[string]json.RawMessage
+		// SEC-02：体上限与全 API 统一 1 MiB（maxJSONBodyBytes）——map 解码形态历史上
+		// 不经 decodeJSON，超限须先于校验/DB 拦下，防巨值 RawMessage 全量驻留堆
+		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 		// 空 body（io.EOF）与非 JSON 体同归此路 → 400；不得静默当「无更新」
 		if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds 1 MiB", nil)
+				return
+			}
 			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "request body is not valid JSON", nil)
 			return
 		}
