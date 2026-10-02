@@ -181,59 +181,79 @@ export default function AwaitingConsentDialog() {
         setPending(false);
         return;
       }
-      try {
-        // 已 accept 过（本组件前次链尝试）不重复 POST：重试直入 offer 等待（Fix-1 闸）
-        if (!acceptedDone.has(req.session_id)) {
-          await sessionAccept(base, req.session_id);
-          acceptedDone.add(req.session_id);
-        }
-        // offer 到达后起跑接收应答（strict 读壳内持久化开关；recvRoot Rust 派生零传参）
-        const offer = await waitForGuestOffer(req.session_id);
-        const strict = (await getSettings()).strict_direct;
-        // sessionId 先落：SessionCard 挂载判据（recv session-started 才置 transferring）
-        useSessionStore.getState().set({ sessionId: req.session_id });
-        await answerStart({
-          session_id: offer.session_id,
-          ticket: offer.ticket,
-          relay_urls: offer.relay_urls,
-          sid: offer.sid,
-          // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
-          rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
-          strict,
-          stun_servers: offer.stun_servers,
-        });
-        // 全链成功才清位关弹窗（失败路径位残留 = 不可关弹窗回归的反面：位清早了
-        // 链没起来 = 假成功，故清位时点后置到 answerStart resolve）
-        useSessionStore.getState().set({ incomingRequest: null });
-      } catch (err) {
-        console.error("[aerofold-consent] accept/answer 链失败：", err);
-        // FI-6 追诊（GUI 验收 2026-10-03）：code 不足以定位失败段（本次实证卡
-        // answerStart 中继连接）——diag 补 message 短面（过 maskSids+140 截断；
-        // 仅入本机 diag 不上屏，G4 面不变）
-        {
-          const c =
+      // FI-6 终修（2026-10-03 实测 msg=relay connect failed … SESSION_EXPIRED）：
+      // host/guest 双腿竞速下 guest 首连可落进 host 已关的中继会话窗——SESSION_EXPIRED
+      // 等 2s 自动重跑一轮（sessionAccept 有 Fix-1 闸不重复 POST；answer_start 防重入
+      // 仅在成功连接后占册，失败路径零残留），二轮仍败才上屏。其余错误首轮即上屏。
+      for (let attempt = 1; ; attempt++) {
+        try {
+          // 已 accept 过（本组件前次链尝试）不重复 POST：重试直入 offer 等待（Fix-1 闸）
+          if (!acceptedDone.has(req.session_id)) {
+            await sessionAccept(base, req.session_id);
+            acceptedDone.add(req.session_id);
+          }
+          // offer 到达后起跑接收应答（strict 读壳内持久化开关；recvRoot Rust 派生零传参）
+          const offer = await waitForGuestOffer(req.session_id);
+          const strict = (await getSettings()).strict_direct;
+          // sessionId 先落：SessionCard 挂载判据（recv session-started 才置 transferring）
+          useSessionStore.getState().set({ sessionId: req.session_id });
+          await answerStart({
+            session_id: offer.session_id,
+            ticket: offer.ticket,
+            relay_urls: offer.relay_urls,
+            sid: offer.sid,
+            // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
+            rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
+            strict,
+            stun_servers: offer.stun_servers,
+          });
+          // 全链成功才清位关弹窗（失败路径位残留 = 不可关弹窗回归的反面：位清早了
+          // 链没起来 = 假成功，故清位时点后置到 answerStart resolve）
+          useSessionStore.getState().set({ incomingRequest: null });
+          break;
+        } catch (err) {
+          console.error("[aerofold-consent] accept/answer 链失败：", err);
+          const relayExpired =
+            typeof err === "object" &&
+            err !== null &&
+            "message" in err &&
+            String((err as { message: unknown }).message).includes("SESSION_EXPIRED");
+          // FI-6 追诊（GUI 验收 2026-10-03）：code 不足以定位失败段（本次实证卡
+          // answerStart 中继连接）——diag 补 message 短面（过 maskSids+140 截断；
+          // 仅入本机 diag 不上屏，G4 面不变）
+          {
+            const c =
+              typeof err === "object" && err !== null && "code" in err
+                ? String((err as { code: unknown }).code)
+                : "INTERNAL_ERROR";
+            const m =
+              typeof err === "object" && err !== null && "message" in err
+                ? String((err as { message: unknown }).message)
+                : "";
+            diagTrace(
+              `[accept] chain err (attempt ${attempt}) code=${c} msg=${maskSids(m).slice(0, 140)}`,
+            );
+          }
+          if (attempt === 1 && relayExpired) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          // G4 对齐（send 线 App.tsx SendBridge catch 同纪律，终审 Fix-3）：禁直显
+          // err.message（REST/invoke 报错可含完整 session_id 的 URL 路径/本机路径）——
+          // 只取 err.code 短码入 UI（无 code 的 REST fetch Error 落 INTERNAL_ERROR
+          // 兜底码，原文只进 console 不上屏；三分类码中文映射在 SessionCard failed 臂）
+          setOfferError(
             typeof err === "object" && err !== null && "code" in err
               ? String((err as { code: unknown }).code)
-              : "INTERNAL_ERROR";
-          const m =
-            typeof err === "object" && err !== null && "message" in err
-              ? String((err as { message: unknown }).message)
-              : "";
-          diagTrace(`[accept] chain err code=${c} msg=${maskSids(m).slice(0, 140)}`);
+              : "INTERNAL_ERROR",
+          );
+          // 不清 incomingRequest：弹窗保持，用户可重试 accept
+          break;
         }
-        // G4 对齐（send 线 App.tsx SendBridge catch 同纪律，终审 Fix-3）：禁直显
-        // err.message（REST/invoke 报错可含完整 session_id 的 URL 路径/本机路径）——
-        // 只取 err.code 短码入 UI（无 code 的 REST fetch Error 落 INTERNAL_ERROR
-        // 兜底码，原文只进 console 不上屏；三分类码中文映射在 SessionCard failed 臂）
-        setOfferError(
-          typeof err === "object" && err !== null && "code" in err
-            ? String((err as { code: unknown }).code)
-            : "INTERNAL_ERROR",
-        );
-        // 不清 incomingRequest：弹窗保持，用户可重试 accept
-      } finally {
-        setPending(false);
       }
+      // 失败/成功两臂都复位 pending：留窗重试的另一半——按钮必须回可点（防卡死）；
+      // FI-6 自动重跑轮不经过此处（continue 直入下轮），重跑期间按钮保持禁用
+      setPending(false);
     })();
   };
 
