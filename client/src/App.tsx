@@ -66,7 +66,7 @@ const ENDS: Record<EndId, EndConfig> = {
       { id: "send", label: "发送", cap: "拖拽 · 密钥 · 门控" },
       { id: "transfer", label: "传输", cap: "状态机 · 降级叙事" },
       { id: "checkup", label: "链路体检", cap: "体检报告 · 先验" },
-      { id: "send-history", label: "传输历史", cap: "FR-7.2 · 失败重试" },
+      { id: "send-history", label: "传输历史", cap: "失败可重试" },
       { id: "send-settings", label: "设置", cap: "服务器 · 缓存 · 传输" },
     ],
   },
@@ -75,7 +75,7 @@ const ENDS: Record<EndId, EndConfig> = {
     nav: [
       { id: "standby", label: "待命", cap: "密钥 · 白名单 · 常驻" },
       { id: "inbox", label: "收件箱", cap: "确认 · 进度 · 待续收" },
-      { id: "recv-history", label: "接收历史", cap: "FR-5.7 · 残留清理" },
+      { id: "recv-history", label: "接收历史", cap: "残留可清理" },
       { id: "recv-settings", label: "设置", cap: "存放路径 · 密钥 · 续传" },
     ],
   },
@@ -552,8 +552,15 @@ export default function App() {
 
   const nav = ENDS[end].nav;
 
-  /* hifi 每次加载即显示引导层（无持久化），跟随基线 = 初值 true */
-  const [obOpen, setObOpen] = useState(true);
+  /* 首启仅弹一次：持久化键缺失（从未关闭过引导层）才初值 true。关闭路径统一落键
+     （下方 closeOnboarding）：Onboarding 无遮罩关闭路径，仅 onClose（稍后再说）与
+     onPick（连接成功）两条；header 重开按钮再关时重复写同值，幂等无害。裸用
+     localStorage 同 rest.ts 键先例，无 try/catch 包裹。 */
+  const [obOpen, setObOpen] = useState(() => !localStorage.getItem("aerofold.onboarding.v1"));
+  const closeOnboarding = () => {
+    localStorage.setItem("aerofold.onboarding.v1", "1");
+    setObOpen(false);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -659,10 +666,10 @@ export default function App() {
 
       <Onboarding
         open={obOpen}
-        onClose={() => setObOpen(false)}
+        onClose={closeOnboarding}
         onPick={(role) => {
           setEnd(role);
-          setObOpen(false);
+          closeOnboarding();
         }}
       />
     </div>

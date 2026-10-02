@@ -560,6 +560,7 @@ export function SendScreen() {
                   placeholder="粘贴密钥 / 分享链接 aerofold://pair?c=…"
                   value={keyInput}
                   onChange={(e) => setKeyInput(e.target.value)}
+                  aria-label="接收密钥或分享链接"
                 />
                 <Button
                   variant="default"

@@ -135,7 +135,7 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
                     这台电脑<b>向别人投递文件</b>：拖拽、密钥、链路体检、传输监控。
                   </div>
                   <div className="af-rc-list">
-                    <b>将启用</b> — 发送 · 传输 · 链路体检 · 镜像备份缓存
+                    <b>将启用</b> — 发送 · 传输 · 链路体检
                     <br />
                     <b>不启用</b> — 密钥槽位 · 白名单 · 收件箱
                     <br />
@@ -179,7 +179,8 @@ export default function Onboarding({ open, onClose, onPick }: OnboardingProps) {
                 }}
               >
                 角色只裁剪导航，不改变核心（两角色共用同一传输引擎）；既要发又要收 →
-                选「接收端」后在设置开启「允许发送」。
+                页头「发送端 / 接收端」页签随时切换；设置内现有 严格直连 · 自动续传 ·
+                开机自启 三开关。
               </div>
             </>
           ) : (
