@@ -51,6 +51,8 @@ export const CODE_TEXT: Record<string, string> = {
   // 服务端信封透传码（rest.rs passthrough——契约码权威在服务端，用户可见面同 UI-10）
   KEY_SLOT_LIMIT_REACHED: "密钥槽位已满", // keys.go:79 409（固定密钥第 6 把）
   KEY_INVALID: "密钥无效或已过期", // keys.go:197 403（rotate 腿）
+  KEY_ALREADY_USED: "密钥已被使用", // pair.go:396/sessions.go:244 409（GUI 验收 FI-4）
+  SESSION_STATE_CONFLICT: "会话状态冲突", // relayoffer_handler.go:138 409（GUI 验收 FI-5 审查）
 };
 
 /** phaseText：相位中文，未命中回退原串。 */

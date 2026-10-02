@@ -397,7 +397,13 @@ export function SendScreen() {
         }
         setRejectMsg(null);
       } catch (err) {
-        setRejectMsg(`发起失败：${errText(err)}`);
+        // FI-4 残余（审查 LOW-2）：key 类码走 keyErrorFace 中文面，其余保留 errText 原文
+        const kc = errCode(err);
+        setRejectMsg(
+          kc === "KEY_ALREADY_USED" || kc === "KEY_INVALID" || kc === "KEY_EXPIRED"
+            ? `发起失败：${keyErrorFace(err).title}`
+            : `发起失败：${errText(err)}`,
+        );
       } finally {
         setSending(false);
       }

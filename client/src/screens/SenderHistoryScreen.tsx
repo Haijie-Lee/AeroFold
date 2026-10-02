@@ -234,11 +234,12 @@ export function SenderHistoryScreen() {
                           {formatBytes(s.transferred_bytes)} / {formatBytes(s.total_bytes)}
                         </td>
                         <td className="af-num">{formatTime(s.created_at)}</td>
-                        {/* 无档不渲染（brief 逐字）：paused/failed ∧ 发送方 ∧ 持久化档在册
-                            才挂按钮——FI-5（GUI 验收）：掉线/崩溃路径服务端判 failed，
-                            原门只认 paused 令崩溃续传入口缺席（档与 mirror 完好却不可达） */}
+                        {/* 无档不渲染（brief 逐字）：paused ∧ 发送方 ∧ 持久化档在册三条件齐才挂按钮。
+                            FI-5 审查裁定：failed 系服务端终态（state.go 无出边），fetchRelayOffer
+                            必 409 SESSION_STATE_CONFLICT——门不得纳入 failed，崩溃续传完整修复
+                            需收端掉线报 paused 语义（Rust recv_answer 侧，KI-038 追踪） */}
                         <td>
-                          {(s.state === "paused" || s.state === "failed") &&
+                          {s.state === "paused" &&
                           s.role === "sender" &&
                           resumeableIds.has(s.session_id) ? (
                             <Button

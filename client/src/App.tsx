@@ -550,8 +550,9 @@ function PresenceAutoStart(): null {
   useEffect(() => {
     // FI-1（GUI 验收）：presence_start 唯一调用点原在 Onboarding 连接流；UI-03 首启
     // 持久化后重启路径无人调用 → presence 恒离线、header/侧栏「未连接服务器」与实际
-    // 连接状态不符。启动自愈：身份+基址在档即补启——presence_start 同 server 幂等
-    // 短路（commands.rs），Onboarding 重连异 server 仍由其换连接，语义零改。
+    // 连接状态不符。启动自愈：身份在档即补启（基址=env/默认常量单源、无持久化面，
+    // commands.rs get_server_base 恒非空）——presence_start 同 server 幂等短路，
+    // Onboarding 重连异 server 仍由其换连接，语义零改。
     if (!isTauri()) return;
     void (async () => {
       try {

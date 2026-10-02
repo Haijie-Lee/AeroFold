@@ -303,7 +303,7 @@ export default function SessionCard() {
             <b>等待对端上线 · 进度保留</b>
             {lastReason && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
-                原因：{lastReason}
+                原因：{codeText(lastReason)}
                 {/* 批 0 T2：429 retry_after_seconds 展示面（C-12/T2-7）——null 不渲染 */}
                 {lastRetryAfter !== null && `（约 ${lastRetryAfter} 秒后重试）`}
               </div>
