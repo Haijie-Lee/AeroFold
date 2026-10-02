@@ -5,7 +5,8 @@
 //! 落盘格式（C-10 键名逐字）：`{version:1, device_id, secret_key_b64, token, server,
 //! registered_at}`；secret_key_b64 = ed25519 种子（32B）base64 **标准带填充**。
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -103,9 +104,11 @@ impl Identity {
 
     /// 持久化：dir 不存在则建；unix 0600（身份文件=私钥等价物）。Windows 注记：
     /// 无 chmod 等价面，0600 语义由用户目录默认 ACL 承担（C-10 注记位）。
-    /// SEC-C4 原子写（SEC-06）：tmp 同目录写 → 0600 落 tmp → rename 替换既有件
-    /// （同卷 rename 两平台原子，std rename 带 REPLACE 语义）——fs::write 直写的
-    /// 撕裂窗（读到半份 JSON → Corrupt → 禁重建 → 强制重注册失联）就此闭合。
+    /// SEC-C4 原子写（SEC-06，审查轮加固）：tmp 同目录、创建即 0600（unix
+    /// OpenOptions.mode——无 0644 窗口）、数据块 sync_all 后再 rename 替换既有件
+    /// （同卷 rename 两平台原子，std rename 带 REPLACE 语义）——直写的两撕裂向量
+    /// 就此闭合：①并发/中断读到半份 JSON（rename 原子替换）②断电重放零长终件
+    /// （NTFS 无 ext4 data=ordered 之惠，rename 返回≠数据落盘，故先 fsync）。
     /// 并发 save = 后写者整份胜出：单进程仅 token 域可变（rest.rs refresh），
     /// 落败 token 是仍有效的 10min JWT，401 自愈刷新——无锁 RMW 裁定良性。
     pub fn save(&self, dir: &Path) -> Result<(), IdentityError> {
@@ -121,12 +124,21 @@ impl Identity {
         let json = serde_json::to_string_pretty(&file)?;
         let path = dir.join(IDENTITY_FILE);
         let tmp = dir.join(format!("{IDENTITY_FILE}.tmp"));
-        fs::write(&tmp, &json)?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
+        let opts = {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+        };
+        #[cfg(not(unix))]
+        let opts = OpenOptions::new().write(true).create(true).truncate(true);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         fs::rename(&tmp, &path)?;
         Ok(())
     }
