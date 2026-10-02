@@ -345,9 +345,16 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           mux,
+		Addr:    *addr,
+		Handler: mux,
+		// SEC-S8 超时补齐：ReadHeader 10s（slowloris 头相）；Read/Write 5min——tus PATCH
+		// 64MiB 体 @受限上行 4Mbps≈134s 需 ≥3min 窗（5min=2.2× 裕度）；Idle 120s 收
+		// keep-alive 空闲连接。WS 经 coder/websocket 在 h1.1 反代（Caddy 默认）下
+		// hijack，超时不触及 hijacked 连接（h2c 流式形态未启用——启用时须复核）。
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {

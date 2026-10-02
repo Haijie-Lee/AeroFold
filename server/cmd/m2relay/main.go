@@ -678,7 +678,11 @@ func main() {
 
 	// metrics 独立 mux 监听（空 METRICS_ADDR=禁——EG-2：多实例同机不抢 9094）
 	if cfg.metricsAddr != "" {
-		a.metricsSrv = &http.Server{Addr: cfg.metricsAddr, Handler: a.metricsHandler()}
+		a.metricsSrv = &http.Server{Addr: cfg.metricsAddr, Handler: a.metricsHandler(),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       60 * time.Second}
 		go func() {
 			fmt.Printf("[m2relay] metrics listening %s\n", cfg.metricsAddr)
 			if err := a.metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -688,7 +692,13 @@ func main() {
 		}()
 	}
 
-	a.srv = &http.Server{Addr: cfg.addr, Handler: a.handler()}
+	// SEC-S8：/pair 即时 WS 升级（attach 后 hijack）+ REST 应答瞬时——30s 读窗/写窗
+	// 足容；Idle 120s 收空闲。零超时=慢连接可无限占连接表。
+	a.srv = &http.Server{Addr: cfg.addr, Handler: a.handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second}
 	a.startCreditPump()
 
 	sigCh := make(chan os.Signal, 1)
