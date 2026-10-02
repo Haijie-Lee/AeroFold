@@ -96,6 +96,7 @@ func TestHubTombstoneReattachedLegBreakImmediateGC(t *testing.T) {
 		res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 8), gc3)
 		done <- res.OK
 	}()
+	waitFor(t, schedWait, func() bool { return fx.pairWaitCount(sid) == 1 }) // 停靠就位再推钟（R2：fakeClock 迟到定时器锚，用例 2/3 :630/:658 同型）
 	fx.clk.Advance(fx.hub.cfg.GuestPairWait)
 	if ok := <-done; ok {
 		t.Fatal("已 GC 会话 guest 重挂不应成功")
