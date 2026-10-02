@@ -727,38 +727,6 @@
     flex-wrap: wrap;
   }
 
-  /* ===== 浏览器收件变体框（hifi .browser-frame）===== */
-  .af-brow {
-    border: 1px solid var(--color-text-secondary);
-    border-radius: 4px;
-    overflow: hidden;
-    background: var(--color-bg-surface);
-    max-width: 900px;
-    margin: 0 auto;
-  }
-  .af-brow-top {
-    border-bottom: 1px solid var(--color-border);
-    padding: 12px 16px;
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  .af-brow-top i {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1px solid var(--color-text-secondary);
-  }
-  .af-brow-url {
-    flex: 1;
-    border: 1px solid var(--color-border);
-    border-radius: 4px;
-    font-family: var(--font-mono);
-    font-size: var(--fs-11);
-    color: var(--color-text-secondary);
-    padding: 5px 14px;
-  }
-
   /* ===== 实心徽章方块（hifi .badge .sq：形状双通道第二通道）===== */
   .af-sq {
     width: 8px;
