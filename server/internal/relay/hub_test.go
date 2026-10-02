@@ -834,6 +834,43 @@ func TestHubTombstoneReattachedLegBreakImmediateGC(t *testing.T) {
 	}
 }
 
+// 用例 7c（SEC-04/S5 后半）：pairWaits per-sid 上限 4——同 sid 第 5 个 guest
+// 停靠请求即时按未知 sid 处置（不付 GuestPairWait 整窗停靠）；fake clock 不推进
+// 区分「即时」与「窗口超时」。
+func TestHubPairWaitsPerSID_cap(t *testing.T) {
+	fx := newHubFixture(nil)
+	sid := testSID(72) // 无 host：guest-first 停靠
+	for i := 0; i < 4; i++ {
+		go func() {
+			c := newFakeConn("guest-park")
+			fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), c)
+		}()
+	}
+	// 等四个停靠落位（无会话可查——以 waiter 数为准，用例 2/3 同型锚：先建窗后挂牌
+	// 保证见数即定时器必已注册）。fake clock 不推进时窗口永不超时，故第 5 个的即时
+	// 返回必为上限路径而非窗口超时
+	waitFor(t, schedWait, func() bool { return fx.pairWaitCount(sid) == 4 })
+	c5 := newFakeConn("guest5")
+	done := make(chan bool, 1) // 用例 7b 同型：Attach 结果布尔直传（brief 示意 attachRec 实名化）
+	go func() {
+		res := fx.hub.Attach(fx.ticket(t, sid, relayticket.RoleGuest, 4), c5)
+		done <- res.OK
+	}()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("超限停靠不应成功挂腿")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("第 5 个停靠即时返回超时——上限路径未生效（现码停靠整窗）")
+	}
+	if rec := awaitClose(t, c5, schedWait); rec.code != CodeSessionExpired {
+		t.Fatalf("close code=%d，应为 4003（超限与超时同路径）", rec.code)
+	}
+	// 清场：推进 GuestPairWait 释放前四个停靠 goroutine
+	fx.clk.Advance(fx.hub.cfg.GuestPairWait)
+}
+
 // 用例 8：grace 超时 → TOMBSTONE 会话 GC（fake clock）。
 func TestHubGraceTimeoutGC(t *testing.T) {
 	fx := newHubFixture(nil)

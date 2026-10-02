@@ -227,6 +227,11 @@ type Hub struct {
 	pairWaits map[string][]chan struct{}
 }
 
+// maxPairWaitsPerSID SEC-S5 后半（SEC-04）：guest-first 停靠 per-sid 上限——同 sid
+// 票重放可无限造停靠 goroutine（GuestPairWait 窗内）；正常面（同票竞速）≤2，4 即封顶。
+// 超限即时按未知 sid 处置（与窗口超时同路径零新关码）。
+const maxPairWaitsPerSID = 4
+
 // NewHub 构造 Hub；nil Metrics/Clock/NewShaper 落出厂默认；GuestPairWait ≤0 归一默认
 // （零值 Config 直连 NewHub 时窗口不消失——停靠永不超时比即时 4003 危险得多）。
 func NewHub(cfg Config) *Hub {
@@ -502,17 +507,27 @@ func (h *Hub) newSession(sid string) *session {
 }
 
 // waitSessionLocked guest-first 落空停靠：等 host 同 sid 建会信号（信号驱动，正常路径
-// μs 级醒来配对），窗口过仍无会话返回 nil（调用方按未知 sid 关 4003）。调用与返回均持
-// h.mu；停靠期间必须放锁——host 建会要拿同一把锁，持锁等信号即自锁死。定时器走注入
-// clock：测试推 fake clock 即确定性过窗，生产 realClock 实时上界。先建窗后挂牌：观察方
-// （用例 2/3 的 pairWaitCount 锚）见到 waiter 即定时器必已注册，Advance 不会早于建窗。
-// 信号与超时/GC 的竞争统一收敛于返回前最终查表（会话在则用，不在则 4003；stateGone
-// 等表内遗留态由 attachLocked 既有分支处置）。
+// μs 级醒来配对），窗口过仍无会话返回 nil（调用方按未知 sid 关 4003）；per-sid 停靠数
+// 达 maxPairWaitsPerSID 即不再挂牌、即时返回 nil（同 sid 票重放停靠面封顶，SEC-04）。
+// 调用与返回均持 h.mu；停靠期间必须放锁——host 建会要拿同一把锁，持锁等信号即自锁死。
+// 定时器走注入 clock：测试推 fake clock 即确定性过窗，生产 realClock 实时上界。先建窗
+// 后挂牌：观察方（用例 2/3 的 pairWaitCount 锚）见到 waiter 即定时器必已注册，Advance
+// 不会早于建窗。信号与超时/GC 的竞争统一收敛于返回前最终查表（会话在则用，不在则
+// 4003；stateGone 等表内遗留态由 attachLocked 既有分支处置）。
 func (h *Hub) waitSessionLocked(sid string) *session {
 	h.mu.Unlock()
 	wt := h.cfg.Clock.NewTimer(h.cfg.GuestPairWait)
 	ch := make(chan struct{}, 1)
 	h.mu.Lock()
+	if len(h.pairWaits[sid]) >= maxPairWaitsPerSID {
+		// SEC-S5 后半（SEC-04）：同 sid 票重放造出的第 5+ 个停靠即时按未知 sid 处置
+		//（返回 nil → 调用方 Attach 走既有 4003 路径，与窗口超时同路径零新关码）。
+		// 形态 (a)：wt.Stop() 后持锁落 return h.sessions[sid]（超限时 sessions 无此
+		// sid 恒 nil）——「返回时持 mu」契约零改、不新增解锁点；显式解锁再返回会让
+		// 调用方随后的 h.mu.Unlock() 双解 panic。
+		wt.Stop()
+		return h.sessions[sid]
+	}
 	h.pairWaits[sid] = append(h.pairWaits[sid], ch)
 	// 挂牌与查表同临界区：建会信号恰落在上个放锁~挂牌间隙时这里直接看到会话，免付整窗
 	s := h.sessions[sid]
