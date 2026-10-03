@@ -103,15 +103,17 @@ pub(crate) fn enumerate() -> Vec<IfaceAddr> {
     // 缓冲涨径：ERROR_BUFFER_OVERFLOW 时 size 已被 API 更新为所需值，翻倍重试；
     // 4 轮涨不动 = 病态环境，降级空表（不 panic——体检面禁把宿主机拖崩）。
     let mut size: u32 = 16 * 1024;
-    let mut outcome: Option<(u32, Vec<u8>)> = None;
+    let mut outcome: Option<(u32, Vec<u64>)> = None;
     for _ in 0..4 {
-        let mut buf = vec![0u8; size as usize];
+        // 8 字节对齐缓冲（Vec<u8> 为 1 对齐，转 IpAdapterAddresses 指针属理论
+        // UB——C2 审查 M-4；u64 数组满足 Win32 结构体指针对齐要求）
+        let mut buf = vec![0u64; size.div_ceil(8) as usize];
         let rc = unsafe {
             GetAdaptersAddresses(
                 AF_UNSPEC,
                 GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
                 std::ptr::null_mut(),
-                buf.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
                 &mut size,
             )
         };

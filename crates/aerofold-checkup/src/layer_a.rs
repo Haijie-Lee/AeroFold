@@ -102,6 +102,15 @@ pub(crate) fn multi_nat(mapped: Option<IpAddr>, ttl2_reached: bool) -> Option<bo
     Some(false)
 }
 
+/// MTU 解析链（纯函数，C2 审查 M-3 试锚）：出口接口命中优先；无出口↔接口
+/// 映射时降级任一已知 mtu（枚举序首位）；全空 = None。
+fn resolve_mtu(route_ip: Option<IpAddr>, ifaces: &[ifaces::IfaceAddr]) -> Option<u32> {
+    route_ip
+        .and_then(|ip| ifaces.iter().find(|ia| ia.addr == ip))
+        .and_then(|ia| ia.mtu)
+        .or_else(|| ifaces.iter().find_map(|ia| ia.mtu))
+}
+
 /// 默认出口 IP：connect-to-8.8.8.8:80 型 UDP connect 判例（strict_direct.rs:446
 /// `lan_ip_via_connect` 同 idiom）——throwaway socket 只做路由选路不出数据包，
 /// local_addr 即出口接口 IP。8.8.8.8:80 为判定锚，与 strict_direct 回退目标同值。
@@ -150,10 +159,7 @@ pub(crate) async fn probe(
     // ② 默认出口 + MTU：出口接口的 mtu 优先；无出口↔接口映射时降级任一已知
     //    mtu（GAA 枚举序首位）；std 无枚举平台 = None（brief 钦定降级形态）
     let route_ip = default_route_ip();
-    let mtu = route_ip
-        .and_then(|ip| ifaces_list.iter().find(|ia| ia.addr == ip))
-        .and_then(|ia| ia.mtu)
-        .or_else(|| ifaces_list.iter().find_map(|ia| ia.mtu));
+    let mtu = resolve_mtu(route_ip, &ifaces_list);
 
     // 早期降级报告构造器（软失败面：诊断报告自带归因位，不 Err 短路）
     let degraded = |nat: NatType| LayerAReport {
@@ -181,11 +187,11 @@ pub(crate) async fn probe(
         if targets.len() >= 2 {
             break;
         }
-        let Some(a) = tokio::net::lookup_host(s.as_str())
-            .await
-            .ok()
-            .and_then(|addrs| addrs.into_iter().find(|a| a.is_ipv4()))
-        else {
+        let resolved = tokio::select! {
+            _ = cancel.cancelled() => return Err(CheckupError::Cancelled),
+            r = tokio::net::lookup_host(s.as_str()) => r.ok(),
+        };
+        let Some(a) = resolved.and_then(|addrs| addrs.into_iter().find(|a| a.is_ipv4())) else {
             continue;
         };
         if !targets.contains(&a) {
@@ -422,6 +428,24 @@ mod tests {
     use super::*;
     use crate::{run_checkup, CheckupOptions, NatType};
     use std::sync::Arc;
+
+    /// MTU 解析链三锚（C2 审查 M-3）：出口命中/出口未映射降级首位/全空 None。
+    #[test]
+    fn resolve_mtu_prefers_route_iface_then_fallback_then_none() {
+        let v4 = |o: u8| IpAddr::from([192, 168, 1, o]);
+        let ia = |mtu: Option<u32>, addr: IpAddr| ifaces::IfaceAddr {
+            name: format!("if{addr}"),
+            mtu,
+            addr,
+        };
+        // 出口命中：取出口接口 mtu（非枚举序首位）
+        let list = [ia(None, v4(10)), ia(Some(1500), v4(20))];
+        assert_eq!(resolve_mtu(Some(v4(20)), &list), Some(1500));
+        // 出口未映射（或出口未知）：降级枚举序首位已知 mtu
+        assert_eq!(resolve_mtu(None, &list), Some(1500));
+        let holes = [ia(None, v4(10)), ia(None, v4(20))];
+        assert_eq!(resolve_mtu(Some(v4(99)), &holes), None);
+    }
 
     const S1: SocketAddr = SocketAddr::new(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),

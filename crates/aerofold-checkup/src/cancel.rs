@@ -5,10 +5,9 @@
 //! concern：与 tokio_util 官方令牌的 API 子集对齐（new/cancel/is_cancelled/
 //! cancelled/Clone），C3/C4 若引入 tokio_util 可平替（report 已记）。
 //!
-//! 并发语义：单消费者假设——permit 由 notify_one 挂起（无等待者时存票），
-//! cancel() 先于 cancelled() 注册也不丢唤醒；多消费者场景（多任务同等一个
-//! cancelled()）只有其一拿到票，属 tokio_util ChildToken 语义差，当前唯一
-//! 消费点 run_checkup 为单消费者，够用（C3 并发面若需广播再议升级）。
+//! 并发语义：cancel() 双播（notify_one 存票 + notify_waiters 广播）——存票保
+//! 「先 cancel 后注册」立即返回；广播保并发多消费者（C4 双向 await）全醒；
+//! cancelled() 先查位再注册，竞争窗由存票补。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,11 +29,14 @@ impl CancellationToken {
         Self::default()
     }
 
-    /// 置取消位并唤醒等待者；幂等（重复 cancel 不再 notify——存票语义下
-    /// 多余的 notify_one 会留下幽灵 permit 污染后续注册者）。
+    /// 置取消位并唤醒全部等待者；幂等（重复 cancel 不再 notify——存票语义下
+    /// 多余的 notify_one 会留下幽灵 permit 污染后续注册者）。双播：notify_one
+    /// 存票保「注册晚于 cancel」不丢唤醒；notify_waiters 广播保并发多消费者
+    /// （C4 双向 await cancelled()）全部醒来（审查 M-1）。
     pub fn cancel(&self) {
         if !self.inner.cancelled.swap(true, Ordering::SeqCst) {
             self.inner.notify.notify_one();
+            self.inner.notify.notify_waiters();
         }
     }
 
@@ -92,5 +94,27 @@ mod tests {
             result.is_err(),
             "uncancelled token must keep cancelled() pending"
         );
+    }
+
+    /// 并发多消费者全醒（审查 M-1 锚）：两个 cancelled() 同时挂起，cancel()
+    /// 广播后双双在窗口内返回——C4 双向 await 的前置保证。
+    #[tokio::test]
+    async fn cancel_wakes_all_concurrent_waiters() {
+        let token = CancellationToken::new();
+        let (a, b) = (token.clone(), token.clone());
+        let fa = tokio::spawn(async move {
+            tokio::time::timeout(std::time::Duration::from_millis(500), a.cancelled())
+                .await
+                .is_ok()
+        });
+        let fb = tokio::spawn(async move {
+            tokio::time::timeout(std::time::Duration::from_millis(500), b.cancelled())
+                .await
+                .is_ok()
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await; // 先注册后取消
+        token.cancel();
+        assert!(fa.await.unwrap(), "waiter A must be woken by broadcast");
+        assert!(fb.await.unwrap(), "waiter B must be woken by broadcast");
     }
 }
