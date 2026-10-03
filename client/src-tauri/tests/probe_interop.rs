@@ -1,24 +1,25 @@
 //! PC-02 C3 互喂真环回（plan C3 步骤③）：体检引擎发起侧 probe_candidates
-//! （aerofold-checkup Layer B）↔ 产品应答面 ProbeResponder（recv_answer spawn 的
-//! 同一 spawn 面，src/probe_responder.rs）全环——双侧都走产品代码路径。
+//! （aerofold-checkup Layer B）↔ 产品应答面 UnifiedResponder（recv_answer spawn 的
+//! 同一 spawn 面；C4B 裁定一后应答器本体在 aerofold-checkup，echo 行为不变）全环
+//! ——双侧都走产品代码路径。
 //!
-//! probe_responder 在 src-tauri（壳 crate），跨 crate 互喂按判例落 src-tauri tests
-//! （answer_interop.rs 同位）。**归属：PC-02 C3**（brief C3 步骤③）。
+//! 跨 crate 互喂按判例落 src-tauri tests（answer_interop.rs 同位）。**归属：PC-02
+//! C3**（brief C3 步骤③）；C4B 仅同步类型路径（ProbeResponder → UnifiedResponder），
+//! 断言面零适配。
 //!
 //! 断言面：
 //! ① 发起侧 reachable=Some(true) + rtt 有值——ACK 由真产品应答面回（非手卷 mock）；
 //! ② 应答侧计数恰 8（=PROBE_PACKETS；发起侧总量硬顶 × 应答侧 1:1 双侧禁放大互证）；
 //! ③ 目标口=probe_port：CandProbe.addr 用占位 discard 口 9——发起侧若误取候选口，
 //!    包进 discard 口应答零回，reachable 断言必炸（取口语义活体锁死）；
-//! ④ tag 同源活体：tag=punch::demux_tag(sid)，与 recv_answer.rs:373 spawn 处给
-//!    probe_responder 的 expected_tag 同源（会话 punch tag）。
+//! ④ tag 同源活体：tag=punch::demux_tag(sid)，与 recv_answer spawn 处给统一应答器
+//!    的 session_tag 同源（会话 punch tag）。
 
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aerofold_checkup::{probe_candidates, CancellationToken, CandProbe};
+use aerofold_checkup::{probe_candidates, CancellationToken, CandProbe, UnifiedResponder};
 use aerofold_transport_quic::punch::demux_tag;
-use aerofold_ui_lib::probe_responder::ProbeResponder;
 use tokio::time::timeout;
 
 /// 保险窗（防悬挂拖垮套件——answer_interop GUARD 同判例；正常耗时 ≪ 窗）。
@@ -36,11 +37,11 @@ async fn probe_candidates_feeds_probe_responder_loopback() {
     );
     let tag = demux_tag(&sid);
 
-    // 产品应答面：std socket 自持（生产 = recv_answer 自绑独立 socket 同形态），
+    // 产品应答面：std socket 自持（生产 = recv_answer 自绑单 socket 同形态），
     // 探针口独立于候选口——CandProbe.addr 候选口占位 discard 9 由下式承载
     let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind responder");
     let responder_addr = sock.local_addr().expect("responder addr");
-    let mut responder = ProbeResponder::spawn(sock, tag, sid[..8].to_string());
+    let mut responder = UnifiedResponder::spawn(sock, tag, sid[..8].to_string());
 
     let cands = vec![CandProbe {
         addr: SocketAddr::from(([127, 0, 0, 1], 9)),

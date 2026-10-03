@@ -181,8 +181,8 @@ fn done_answers() -> &'static Mutex<HashSet<String>> {
     DONE.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// G4 短号（%.8s 纪律单源）：session_id 前 8 字符（send_engine 同式）；probe_responder
-/// 计数表键同源消费（T2）。
+/// G4 短号（%.8s 纪律单源）：session_id 前 8 字符（send_engine 同式）；统一应答器
+/// 计数表键同源消费（PC-02 C4B——aerofold_checkup::probe_counts 对账面）。
 pub(crate) fn short_id(session_id: &str) -> String {
     session_id.chars().take(8).collect()
 }
@@ -364,22 +364,18 @@ pub async fn answer_start(
         ));
     }
 
-    // 探针接收器（U-R-02 T2 接线，C-3 生命周期裁定）：独立 socket 自绑 0.0.0.0:0
-    // （与下方 punch race socket 无关），strict 链前起跑；绑定失败降级 None——探针
-    // 属辅助计数面，禁拖垮 answer 会话；终局由下方 spawn 任务 shutdown + Drop 兜底
-    let probe = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
-        .ok()
-        .map(|sock| {
-            crate::probe_responder::ProbeResponder::spawn(sock, demux_tag(&sid), short.clone())
-        });
-
-    // 体检应答半侧（PC-02 C4 接线，probe_responder 同挂点判例）：独立 socket 自绑
-    // 0.0.0.0:0（QUIC 端点承载），身份由会话 tag 派生（demux_tag(&sid)——与发起侧
-    // CheckupOptions.session_tag 同源同值，零新授权零 HTTP）；绑定/派生失败降级
-    // None——辅助面禁拖垮 answer 会话；终局由下方 spawn 任务 shutdown + Drop 兜底
+    // 统一应答器（PC-02 C4B 裁定一）：单 socket 自绑 0.0.0.0:0 同口分诊——punch
+    // 29B/37B 探测帧（tag 匹配）→ 1:1 回显（Layer B 面，原 probe_responder 职责
+    // 收编退役）；QUIC 包 → quinn endpoint（Layer C 面）。probe_port 公告位即此口
+    // （C1 schema 零变、C10 接线形状零变）。身份由会话 tag 派生（demux_tag(&sid)——
+    // 与发起侧 CheckupOptions.session_tag 同源同值，零新授权零 HTTP）。strict 链前
+    // 起跑；绑定/派生失败降级 None——辅助面禁拖垮 answer 会话；终局由下方 spawn
+    // 任务 shutdown + Drop 兜底
     let checkup = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
         .ok()
-        .map(|sock| aerofold_checkup::CheckupResponder::spawn(sock, demux_tag(&sid)));
+        .map(|sock| {
+            aerofold_checkup::UnifiedResponder::spawn(sock, demux_tag(&sid), short.clone())
+        });
 
     let conn: RecvConn = if strict {
         // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
@@ -456,11 +452,8 @@ pub async fn answer_start(
                 let _ = app.emit(RECV_EVENT, report_payload(r));
             }
         }
-        // 探针/体检应答随会话终局（cancel/终态两臂共达此行；shutdown 清 abort
-        // 句柄，Drop 双保险）
-        if let Some(mut p) = probe {
-            p.shutdown();
-        }
+        // 统一应答器随会话终局（punch 回显+QUIC 面同 socket 同生灭；cancel/终态
+        // 两臂共达此行；shutdown 清 abort 句柄，Drop 双保险）
         if let Some(mut c) = checkup {
             c.shutdown();
         }

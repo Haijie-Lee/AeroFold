@@ -23,7 +23,7 @@ pub use layer_c::{
     bucketize, measure_direct, measure_relay_loop, Direction, QuicTarget, LAYER_C_DUR,
     LAYER_C_FAST_DUR,
 };
-pub use responder::CheckupResponder;
+pub use responder::{probe_counts, UnifiedResponder};
 
 use std::net::SocketAddr;
 use std::sync::Mutex;

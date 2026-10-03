@@ -86,7 +86,7 @@ pub async fn measure_direct(
 ) -> Result<Bucketed, CheckupError> {
     let identity = derive_session_identity(&target.session_tag)?;
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").map_err(CheckupError::Io)?;
-    let endpoint = client_endpoint(sock, identity.point)?;
+    let endpoint = client_endpoint(sock, identity.point, &identity)?;
     let conn = {
         // SNI 不参与 pin 验（transport-quic identity.rs 同裁定），SERVER_NAME 占 quinn API 位
         let connecting = endpoint
@@ -344,7 +344,9 @@ async fn connect_leg(
 }
 
 /// Layer C 直连目标选择：Layer B 已证可达且有探针口的首候选（IP + probe_port——
-/// 探针应答面 = 对端 QUIC 端点所在口）。无可达候选 → None（对照腿缺席降级域）。
+/// probe_port 公告位 = 对端统一应答器口：punch 29B 探测帧回显与 QUIC 握手同口
+/// 分诊（C4B 裁定一），直连腿目标即此口，无第二口推断）。无可达候选 → None
+/// （对照腿缺席降级域）。
 pub(crate) fn direct_target(
     results: &[CandResult],
     cands: &[CandProbe],
@@ -745,8 +747,9 @@ fn point_mul_base(scalar: &U256) -> [u8; 65] {
 pub(crate) struct SessionIdentity {
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
-    /// 派生公钥点（65B 非压缩）——pin 判据锚。
-    point: [u8; 65],
+    /// 派生公钥点（65B 非压缩）——pin 判据锚（pub(crate)：统一应答器装配与裁定二
+    /// 双向 pin 负例共用）。
+    pub(crate) point: [u8; 65],
 }
 
 /// tag → 确定性 P-256 密钥对 + 自签证书（自签参数与 transport-quic Identity::generate
@@ -912,10 +915,13 @@ fn checkup_transport_config() -> quinn::TransportConfig {
     tc
 }
 
-/// 发起侧端点：std socket 上自装；pin 校验器复用 transport-quic pub 面（同判据）。
-fn client_endpoint(
+/// 发起侧端点：std socket 上自装；pin 校验器复用 transport-quic pub 面（同判据）；
+/// `client` = 本端会话派生身份出证（裁定二双向 pin：responder 侧将验其 SPKI 点，
+/// 错 tag 身份握手即拒）。pub(crate)：裁定二负例测试从 responder 侧装配错证客户端。
+pub(crate) fn client_endpoint(
     sock: std::net::UdpSocket,
     expected_point: [u8; 65],
+    client: &SessionIdentity,
 ) -> Result<quinn::Endpoint, CheckupError> {
     let runtime = quinn::default_runtime().ok_or_else(|| {
         CheckupError::Io(std::io::Error::other(
@@ -931,7 +937,10 @@ fn client_endpoint(
             expected_point,
             provider: rustls::crypto::ring::default_provider(),
         }))
-        .with_no_client_auth();
+        // 裁定二双向 pin（发起侧半边）：出证会话派生身份证书——对端验 SPKI 点；
+        // 与服务端强制客户端证书配对，反射器滥用面关闭
+        .with_client_auth_cert(vec![client.cert.clone()], client.key.clone_key())
+        .map_err(|e| CheckupError::Io(std::io::Error::other(format!("client auth cert: {e}"))))?;
     client_rustls.alpn_protocols = vec![ALPN.as_bytes().to_vec()];
     let mut client_config = quinn::ClientConfig::new(Arc::new(
         QuicClientConfig::try_from(client_rustls).map_err(|e| {
@@ -945,22 +954,92 @@ fn client_endpoint(
     Ok(endpoint)
 }
 
-/// 应答侧端点（responder.rs 消费）：会话派生身份 + ALPN 声明（漏设 = 握手
-/// NoApplicationProtocol——transport-quic conn.rs R3-F3 同裁定）。
-pub(crate) fn server_endpoint(
-    sock: std::net::UdpSocket,
+/// 会话派生身份服务端侧客户端证校验器（裁定二双向 pin）：判据 = 客户端证书 SPKI
+/// 公钥点字节相等（与 [`SessionIdentity`] 同一派生点——不知 session tag 者无合法
+/// 材料）。`client_auth_mandatory` 缺省 true = 无证书连接同拒；pin 失败连接握手即
+/// 拒，零字节回灌。签名面透传 ring provider——CheckupPinVerifier 同构镜像。
+#[derive(Debug)]
+struct CheckupClientVerifier {
+    expected_point: [u8; 65],
+    provider: rustls::crypto::CryptoProvider,
+}
+
+impl rustls::server::danger::ClientCertVerifier for CheckupClientVerifier {
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        // 无 CA 信任锚：pin 判据是点字节相等，非链式验证——空 hints 即「无下发名单」
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+        use rustls::server::danger::ClientCertVerified;
+        if cert_public_point(end_entity.as_ref()) == Some(self.expected_point) {
+            Ok(ClientCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(
+                "checkup client pinned point mismatch".into(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .mapping
+            .iter()
+            .map(|(scheme, _)| *scheme)
+            .collect()
+    }
+}
+
+/// 应答侧 ServerConfig 装配：会话派生身份出证 + 双向 pin（`client_pin` = 期望的
+/// 发起方公钥点——双端同 tag ⇒ 同派生点，裁定二）。
+fn server_config(
     identity: &SessionIdentity,
-) -> Result<quinn::Endpoint, CheckupError> {
-    let runtime = quinn::default_runtime().ok_or_else(|| {
-        CheckupError::Io(std::io::Error::other(
-            "no async runtime available for quinn",
-        ))
-    })?;
+    client_pin: [u8; 65],
+) -> Result<quinn::ServerConfig, CheckupError> {
     let provider = rustls::crypto::ring::default_provider();
     let mut server_rustls = rustls::ServerConfig::builder_with_provider(provider.into())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("ring provider supports TLS 1.3")
-        .with_no_client_auth()
+        // 裁定二双向 pin（应答侧半边）：强制客户端证书 + SPKI 点匹配——不知 session
+        // tag 者无法完成握手，反射器滥用面关闭；pin 失败连接零字节回灌
+        .with_client_cert_verifier(std::sync::Arc::new(CheckupClientVerifier {
+            expected_point: client_pin,
+            provider: rustls::crypto::ring::default_provider(),
+        }))
         .with_single_cert(vec![identity.cert.clone()], identity.key.clone_key())
         .map_err(|e| {
             CheckupError::Io(std::io::Error::other(format!(
@@ -974,10 +1053,27 @@ pub(crate) fn server_endpoint(
         })?,
     ));
     server_config.transport_config(Arc::new(checkup_transport_config()));
-    quinn::Endpoint::new(
+    Ok(server_config)
+}
+
+/// 统一应答器端点（responder.rs 消费）：socket = 分诊壳自装的抽象 socket（punch
+/// 回显已在壳内分流，本端点只见 QUIC 面）；ALPN 声明（漏设 = 握手
+/// NoApplicationProtocol——transport-quic conn.rs R3-F3 同裁定）。
+pub(crate) fn unified_server_endpoint(
+    socket: std::sync::Arc<dyn quinn::AsyncUdpSocket>,
+    identity: &SessionIdentity,
+) -> Result<quinn::Endpoint, CheckupError> {
+    let runtime = quinn::default_runtime().ok_or_else(|| {
+        CheckupError::Io(std::io::Error::other(
+            "no async runtime available for quinn",
+        ))
+    })?;
+    // 期望发起方点 = 本端同源派生点（双端同 tag ⇒ 同指纹——模块 doc 装配裁定）
+    let server_config = server_config(identity, identity.point)?;
+    quinn::Endpoint::new_with_abstract_socket(
         quinn::EndpointConfig::default(),
         Some(server_config),
-        sock,
+        socket,
         runtime,
     )
     .map_err(|e| CheckupError::Io(std::io::Error::other(format!("server endpoint: {e}"))))
@@ -1074,6 +1170,40 @@ mod tests {
         assert_eq!(b1, 50, "Σ[0..5]=250÷5");
         assert_eq!(b2, 10, "index5=100÷10（半开边界：index5 ∈ b2）");
         assert_eq!(b3, 0, "[15..30] 全缺 = 0");
+    }
+
+    /// C4B 裁定一真目标断言（原 :347 虚假断言「探针应答面 = 对端 QUIC 端点所在口」
+    /// 删除后的实证替身）：direct_target 必须取候选 IP + probe_port——统一应答器口
+    /// （punch 回显与 QUIC 同口分诊），测速腿目标 = probe_port 公告位逐字。
+    #[test]
+    fn direct_target_targets_announced_probe_port() {
+        let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+        let cands = vec![CandProbe {
+            addr: SocketAddr::new(ip, 45000),
+            probe_port: Some(54321),
+        }];
+        let results = vec![CandResult {
+            addr: cands[0].addr,
+            reachable: Some(true),
+            rtt_ms: Some(3),
+            punch_time_ms: Some(3),
+        }];
+        let t = direct_target(&results, &cands, [9u8; 16]).expect("可达且有探针口");
+        assert_eq!(t.addr.ip(), ip, "直连腿目标 IP = 候选 IP");
+        assert_eq!(
+            t.addr.port(),
+            54321,
+            "直连腿目标口 = probe_port 公告位（真断言）"
+        );
+        assert_eq!(t.session_tag, [9u8; 16]);
+        // 无可达候选 → None（对照腿缺席降级域）
+        let dead = vec![CandResult {
+            addr: cands[0].addr,
+            reachable: Some(false),
+            rtt_ms: None,
+            punch_time_ms: None,
+        }];
+        assert!(direct_target(&dead, &cands, [9u8; 16]).is_none());
     }
 
     /// 票对铸造（transport-relay tests.rs fake_ticket 同构：R1-RA13 客户端不验签，

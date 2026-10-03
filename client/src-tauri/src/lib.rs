@@ -4,9 +4,9 @@ pub mod identity;
 // 命令三件注册见 generate_handler，后台循环在 setup 启动
 pub mod keyring;
 pub mod presence;
-// U-R-02 T2（plan §5-T2/C-3）：探针接收器（punch 帧回显+计数，1:1 禁放大）；
-// probe_counts 命令注册见 generate_handler
-pub mod probe_responder;
+// U-R-02 T2 探针接收器本体已迁 aerofold_checkup 统一应答器（PC-02 C4B 裁定一：
+// 单 socket 同口分诊）；probe_counts 命令经 commands::probe_counts 委托，注册见
+// generate_handler
 pub mod rest;
 // U-R-02 T1（plan §5-T1/C-2）：接收应答引擎壳层组装模块；answer 两命令注册见 generate_handler
 pub mod recv_answer;
