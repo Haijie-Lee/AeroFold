@@ -260,7 +260,7 @@ impl RelayConn {
     }
 
     /// 控制帧写面获取（件③ KI-021 根治修法③；T2b engine relay 腿消费）：
-    /// Hello/Done/Bitmap 终局帧经此旁路 bulk 管道排队（writer biased 臂先排 cframe）。
+    /// Hello/Done 终局帧经此旁路 bulk 管道排队（writer biased 臂先排 cframe）。
     /// None = 降级/测试装配（`ctrl_frame_tx` 未接）——引擎按契约兜底 bulk=FIFO 现行为，
     /// Option 直传禁 unwrap。
     pub fn control_writer(&self) -> Option<ControlWriter> {

@@ -274,7 +274,9 @@ fn available_space_ok(root: &Path, need: u64) -> Result<bool, SendError> {
 /// 删除（双写同一 TTL 外目录的后到方），按契约「可计为已驱逐」继续而非上抛停摆；
 /// PermissionDenied = Windows delete-pending 句柄窗口（并发方 RemoveDirectory 后句柄
 /// 未落，后到方 open 即 ACCESS_DENIED，回归用例实测）——同为并发清理中间态，跳过
-/// 留待下轮治理周期；其余错误仍上抛。
+/// 留待下轮治理周期；真 ACL 拒绝与 delete-pending 在 ErrorKind 面不可区分
+/// 同入 Busy，治理对该目录不推进；兜底=写路径 MirrorCache::new/mirror_chunk
+/// CacheIo 大声失败（evict 只让路不拦截写）；其余错误仍上抛。
 enum RemoveOutcome {
     /// 本方实际删除（计驱逐 + 记释放字节）。
     Removed,
