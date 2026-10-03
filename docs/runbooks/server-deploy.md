@@ -49,6 +49,13 @@ ssh ecs-prod '/usr/bin/curl -s --max-time 8 -k \
 
 ③ 未鉴权应返回 `{"error":"DEVICE_AUTH_FAILED",...}`——**404 = 路由没上**（生产还在旧构建，重查步骤 1 同步面）；401 = 新路由已挂。
 
+## 部署顺序注记（PC-02 起，2026-10-04）
+
+> 触发面：PC-02 链路体检批引入客户端↔服务端配对面（candidates 可选 `probe_port` 字段、`POST /checkup/relay-offer` 端点、`0007_checkup_relay_offers` 迁移——迁移经 embed FS 随 server 启动应用，重部署即生效）。KI-040 前科（客户端先行演进、生产旧 server 契约漂移→补报不闭环）同型风险，顺序纪律成文。
+
+- **推荐序**：server merge → 本 runbook 重部署（probe_port 字段+checkup/relay-offer 端点+0007 迁移生效）→ **双端（发送+接收壳）随后升 0.3.0**。
+- **旧 server 配伍（新 0.3.0 客户端 ↔ 未升级 server）=诚实降级不炸**：probe_port 未公告 → 该候选无探针口，Layer B 归因「未公告」不发包；`POST /checkup/relay-offer` 404 → 取票失败不整体失败，中继对照腿缺席（报告如实标注对照腿缺席，relay_loop=None→Degraded），直连两腿照常出数。反向（旧客户端↔新 server）零影响：probe_port 缺席=现行为（omitempty 兼容）。
+
 ## 陷阱档案（2026-09-29 实证）
 
 - **SNI 路由**：ECS 本机 curl 必须带 `--resolve <域名>:443:127.0.0.1`——直连 `https://127.0.0.1/` 的 SNI 是 127.0.0.1，Caddy 无此站点路由，连接直接关闭（health 恒 000 假象）。
