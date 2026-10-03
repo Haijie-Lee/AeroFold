@@ -1,0 +1,239 @@
+//! aerofold-checkup —— 链路体检引擎 crate（PC-02 C2）：三层状态机骨架 + Layer A
+//! 本机画像（网卡/MTU/默认出口/UDP 出站+STUN RTT/RFC5780-lite NAT 分类/CGNAT+
+//! 多层启发）。plan = docs/plans/2026-10-03-pc02-link-checkup-plan.md 任务块 C2；
+//! 错误归因枚举对齐 FR-9.3。Layer B/C 函数面（probe_candidates/measure_direct/
+//! measure_relay_loop 及 CandProbe/CandResult 字段族）归 C3/C4——本 crate 只留
+//! 契约类型占位与 run_checkup 的 todo!() 段，不抢契约。
+//!
+//! 零新外部依赖（workspace 钉版纪律）：STUN 编解码 crate 内自实现（src/stun.rs，
+//! 协议参照 server/internal/stunobs/）；取消令牌为 tokio::sync::Notify 自封装
+//! （src/cancel.rs）——仓内无 tokio_util 依赖（grep 核实 + Cargo.lock 零命中），
+//! 按 brief 预案走自封装并记 concern。
+
+mod cancel;
+mod ifaces;
+mod layer_a;
+mod stun;
+
+pub use cancel::CancellationToken;
+
+/// 无会话模式默认 STUN 面（契约：`pub const DEFAULT_STUN_SERVERS: &[&str]`）。
+///
+/// 同源依据（值 = 客户端内置默认 origin 经服务端 offer 组装规则展开）：
+/// ① host = `TAURI_DEFAULT_SERVER`（client/src-tauri/src/commands.rs:261，
+///    `https://203-0-113-10.sslip.io`，产品内置常量）剥 scheme 后的 Host——
+///    组装规则 = relayoffer.AssembleURLs（server/internal/relayoffer/service.go:57-80）
+///    「origin 形如 https://host → STUNServers = [URL.Host+":"+p for p in stunPorts]」；
+/// ② 端口 = 服务端缺省 `defaultStunPorts = "3478,3479"`（server/cmd/server/main.go:60，
+///    parseStunPorts 缺省回填同值 main.go:111）。
+/// 形态 = `host:port`（非 `stun:` scheme）——offer 载荷与 strict_direct 消费侧同形
+/// （client/src-tauri/src/strict_direct.rs:425 注记）。
+pub const DEFAULT_STUN_SERVERS: &[&str] = &[
+    "203-0-113-10.sslip.io:3478",
+    "203-0-113-10.sslip.io:3479",
+];
+
+/// 归因错误枚举（FR-9.3；plan 契约矩阵行逐字落位，禁拼字符串）。
+#[derive(Debug)]
+pub enum CheckupError {
+    Io(std::io::Error),
+    UdpBlocked,
+    StunTimeout,
+    NoCandidates,
+    PeerUnreachable,
+    RelayUnreachable,
+    ProbeTimeout,
+    QuicFailed(quinn::ConnectionError),
+    CooldownActive,
+    Cancelled,
+}
+
+impl std::fmt::Display for CheckupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CheckupError::Io(e) => write!(f, "io error: {e}"),
+            CheckupError::UdpBlocked => write!(f, "udp outbound blocked"),
+            CheckupError::StunTimeout => write!(f, "stun server timed out"),
+            CheckupError::NoCandidates => write!(f, "no candidates produced"),
+            CheckupError::PeerUnreachable => write!(f, "peer unreachable"),
+            CheckupError::RelayUnreachable => write!(f, "relay unreachable"),
+            CheckupError::ProbeTimeout => write!(f, "probe timeout"),
+            CheckupError::QuicFailed(e) => write!(f, "quic failed: {e}"),
+            CheckupError::CooldownActive => write!(f, "checkup cooldown active"),
+            CheckupError::Cancelled => write!(f, "checkup cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for CheckupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            CheckupError::Io(e) => Some(e),
+            CheckupError::QuicFailed(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// 体检入参（plan 契约矩阵行逐字落位）。`cands` 元素类型 CandProbe 为 C3 契约，
+/// 本任务最小占位（空结构）——CheckupOptions 逐字引用了它，无法不声明而编译；
+/// 字段族由 C3 定义，本任务不抢。
+#[derive(Debug)]
+pub struct CheckupOptions {
+    pub session_tag: [u8; 16],
+    pub cands: Vec<CandProbe>,
+    pub stun_servers: Vec<String>,
+    pub relay: Option<RelayLeg>,
+    pub deep: bool,
+    pub layer_a_only: bool,
+}
+
+/// 中继腿参数（plan 契约矩阵行逐字落位；消费面 = C3/C4）。
+#[derive(Debug, Clone)]
+pub struct RelayLeg {
+    pub relay_urls: Vec<String>,
+    pub host_ticket: String,
+    pub guest_ticket: String,
+    pub rate_hint: Option<u16>,
+}
+
+/// Layer B candidates 探针参数（C3 契约，本任务最小占位——CheckupOptions 逐字
+/// 引用所致；字段族 C3 落地，见 lib.rs 头注「不抢契约」）。
+#[derive(Debug, Clone, Copy)]
+pub struct CandProbe {}
+
+/// Layer B candidate 探测结果（C3 契约，本任务最小占位——LayerBReport 逐字
+/// 引用所致；字段族 C3 落地）。
+#[derive(Debug, Clone, Copy)]
+pub struct CandResult {}
+
+/// Layer A 本机画像（plan 契约矩阵行逐字落位）。
+#[derive(Debug)]
+pub struct LayerAReport {
+    pub ipv4_private: Vec<String>,
+    pub ipv6_gua: Vec<String>,
+    pub mtu: Option<u32>,
+    pub default_route: Option<String>,
+    pub udp_outbound: bool,
+    pub signaling_rtt_ms: Option<u32>,
+    pub nat_type: NatType,
+    pub cgnat: bool,
+    pub multi_nat_heuristic: Option<bool>,
+}
+
+/// NAT 类型（plan 契约矩阵行逐字落位）。与 U-M2-04 探针 nat 编号的对应：
+/// Public=nat0 / FullCone=nat1 / RestrictedCone=nat2 / PortRestricted=nat3 /
+/// Symmetric=nat4（docs/plans/2026-09-25-u-m2-04-nat-classify-plan.md §3.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NatType {
+    Public,
+    FullCone,
+    RestrictedCone,
+    PortRestricted,
+    Symmetric,
+    UdpBlocked,
+    Unknown,
+}
+
+/// Layer B 报告（plan 契约矩阵行逐字落位；results 元素 = C3 占位，本任务恒空）。
+#[derive(Debug)]
+pub struct LayerBReport {
+    pub results: Vec<CandResult>,
+    pub budget_exhausted: bool,
+}
+
+/// Layer C 报告（plan 契约矩阵行逐字落位；产出面 = C4）。
+#[derive(Debug)]
+pub struct LayerCReport {
+    pub send_to_recv: Bucketed,
+    pub recv_to_send: Bucketed,
+    pub relay_loop: Bucketed,
+    pub probe_selfharm_note: bool,
+}
+
+/// 分桶计量（plan 契约矩阵行逐字落位；产出面 = C4）。
+#[derive(Debug)]
+pub struct Bucketed {
+    pub per_second: Vec<u64>,
+    pub bytes_total: u64,
+}
+
+/// 体检元信息（plan 契约矩阵行逐字落位）。tier 取值本任务产出两种：
+/// `layer_a_only` / `full`（C3/C4 落地后 full 路径才可达）。
+#[derive(Debug)]
+pub struct CheckupMeta {
+    pub started_ms: u64,
+    pub duration_ms: u64,
+    pub tier: &'static str,
+    pub bytes_up_est: u64,
+    pub bytes_down_est: u64,
+}
+
+/// 体检总报告（plan 契约矩阵行逐字落位）。layer_c 仅 full 档（C4）产出。
+#[derive(Debug)]
+pub struct CheckupReport {
+    pub layer_a: LayerAReport,
+    pub layer_b: LayerBReport,
+    pub layer_c: Option<LayerCReport>,
+    pub meta: CheckupMeta,
+}
+
+/// 冷却门前检（plan 契约行：CooldownActive 门前检——冷却实现属 C4，本任务空骨架）。
+/// C4 落地时改为查上次 run_checkup 完成时戳并在冷却窗内返回 CooldownActive。
+pub(crate) fn cooldown_gate() -> Result<(), CheckupError> {
+    Ok(())
+}
+
+/// 体检状态机入口（plan 契约行逐字：三层顺序 + Failed 短路 + Cancel 传播）。
+///
+/// 骨架语义（C2）：
+/// - Cancel 门前检先于冷却门——已取消的体检不应再报 CooldownActive（归因唯一性）；
+/// - Layer A 软失败（UDP 不通/STUN 不可达）不短路——诊断报告自带 UdpBlocked/Unknown
+///   归因位承载；硬失败仅 Cancelled（Cancelled 传播见 src/layer_a.rs 各 await 点）；
+/// - Layer B/C 段 = todo!() 占位（C3/C4 落地）；layer_a_only=true 路径本任务全通。
+pub async fn run_checkup(
+    opts: CheckupOptions,
+    cancel: CancellationToken,
+) -> Result<CheckupReport, CheckupError> {
+    if cancel.is_cancelled() {
+        return Err(CheckupError::Cancelled);
+    }
+    cooldown_gate()?;
+    let started_ms = unix_ms();
+    // 无会话模式：空 STUN 配置回退 DEFAULT_STUN_SERVERS（同源依据见常量注）
+    let stun_servers = if opts.stun_servers.is_empty() {
+        DEFAULT_STUN_SERVERS.iter().map(|s| s.to_string()).collect()
+    } else {
+        opts.stun_servers.clone()
+    };
+    let (layer_a, bytes_up_est, bytes_down_est) = layer_a::probe(&stun_servers, &cancel).await?;
+    if !opts.layer_a_only {
+        // Layer B（candidates probe / direct-relay 竞速）= C3 落地；Layer C（双向
+        // 吞吐 + relay loop）= C4 落地。Failed 短路语义随两者错误面一并定义。
+        todo!("Layer B/C 由 C3/C4 落地")
+    }
+    let meta = CheckupMeta {
+        started_ms,
+        duration_ms: unix_ms().saturating_sub(started_ms),
+        tier: "layer_a_only",
+        bytes_up_est,
+        bytes_down_est,
+    };
+    Ok(CheckupReport {
+        layer_a,
+        layer_b: LayerBReport {
+            results: Vec::new(),
+            budget_exhausted: false,
+        },
+        layer_c: None,
+        meta,
+    })
+}
+
+/// epoch 毫秒（meta 时间戳；系统时钟回拨等病态处取 0，只损时长统计不损主面）。
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
