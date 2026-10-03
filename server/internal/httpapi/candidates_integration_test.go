@@ -1024,6 +1024,25 @@ func TestCandidatesProbePort(t *testing.T) {
 		t.Fatalf("get body: %v", err)
 	}
 	expectCandidates(t, resp.Candidates, wantPair...) // GET 回读往返
+	// 缺席项线格式零污染（C1 审查 M-2）：omitempty 面原始字节级键缺席负断言
+	var rawEntries struct {
+		Candidates []json.RawMessage `json:"candidates"`
+	}
+	if err := json.Unmarshal(raw, &rawEntries); err != nil {
+		t.Fatalf("get body raw: %v", err)
+	}
+	for _, rc := range rawEntries.Candidates {
+		if !strings.Contains(string(rc), "192.168.50.2") {
+			continue
+		}
+		var kv map[string]json.RawMessage
+		if err := json.Unmarshal(rc, &kv); err != nil {
+			t.Fatalf("entry raw: %v", err)
+		}
+		if _, has := kv["probe_port"]; has {
+			t.Fatalf("absent candidate carries probe_port key on wire: %s", rc)
+		}
+	}
 
 	// 腿②：超域 65536 → 400 fields=["probe_port"]；零副作用（不落库不转发）
 	fx.sessResetIPBucket()

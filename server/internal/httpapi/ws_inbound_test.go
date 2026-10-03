@@ -2,7 +2,7 @@ package httpapi
 
 // WS 入站分发单测（U-M2-03 T3，纯内存无 DB、无 build tag）：Inbound 注册表路由
 // 断言（命中/未注册/解帧失败/device.online 内联/桶超限）、每连接令牌桶（容量=
-// 速率、线性回流、出厂默认）、kind→契约码体五值逐值还原、入站外层结构解包与
+// 速率、线性回流、出厂默认）、kind→契约码体六值逐值还原、入站外层结构解包与
 // 闭包坏载荷计数、每帧恰一次 result 自增锁死（终审 P1-1）。真 PG/Redis 的
 // 端到端链路归 ws_inbound_integration_test.go（integration tag；两文件同包
 // 编译，标识符命名互相避让）。
