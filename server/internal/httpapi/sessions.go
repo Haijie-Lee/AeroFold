@@ -452,7 +452,8 @@ type pathStateResponse struct {
 }
 
 // resumeStateRequest POST resume-state 请求体（SRS :2136 四键逐字）。bitmap_ranges
-// 为 [idx,crc32c] 二元组数组；file_id M1 不查表校验（纯转发语义，M2 收紧登记）。
+// 为 [idx,crc32c] 二元组数组；file_id 经 ByIDForParty 归属校验（M1 纯转发语义由
+// PC-01 M2 收紧取代：空串 400 + 查表 404，见 resumeStateHandler）。
 type resumeStateRequest struct {
 	FileID           string      `json:"file_id"`
 	ContiguousOffset int64       `json:"contiguous_offset"`
@@ -555,10 +556,12 @@ func pathHandler(d sessionDeps) http.HandlerFunc {
 }
 
 // resumeStateHandler POST /api/v1/sessions/{id}/resume-state（FR-4.6e 触发点，
-// §7 时序 3）：IP Check 前置 → decode → receiver 专属（sender/非当事方同 404 不
-// 泄露，B6/R-B6）→ receiver 维 Check（R-M5：对齐 pairHandler KindReceiver 口径）
-// → bitmap_ranges 上限（B4）→ 状态门槛 → 仅 paused 迁移 → 转发 sender → Record
-// （receiver + IP 双维）→ 200 {}。connecting/transferring 仅转发不迁移（Q5 逐字）。
+// §7 时序 3）：IP Check 前置 → decode → file_id 空串 400（PC-01）→ receiver 专属
+// （sender/非当事方同 404 不泄露，B6/R-B6）→ receiver 维 Check（R-M5：对齐
+// pairHandler KindReceiver 口径）→ file_id 归属查表（PC-01 M2 收紧：不存在/跨会话
+// 合流 404 不泄露存在性）→ bitmap_ranges 上限（B4）→ 状态门槛 → 仅 paused 迁移 →
+// 转发 sender → Record（receiver + IP 双维）→ 200 {}。connecting/transferring 仅
+// 转发不迁移（Q5 逐字）。
 func resumeStateHandler(d sessionDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		deviceID, ok := authedDeviceID(w, r)
@@ -583,6 +586,14 @@ func resumeStateHandler(d sessionDeps) http.HandlerFunc {
 			d.recordIPFailure(r, now)
 			return
 		}
+		// file_id 空串前置校验（PC-01 M2 收紧，契约矩阵锚点：decodeJSON 后、查表前
+		// ——400 类校验先于任何查表与副作用，R-I3 同源排序）
+		if req.FileID == "" {
+			d.recordReceiverFailure(r, deviceID, now)
+			writeError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "file_id validation failed",
+				map[string]any{"fields": []string{"file_id"}})
+			return
+		}
 		rec, ok := partyOr404(w, r, d, chi.URLParam(r, "id"), deviceID)
 		if !ok {
 			return // 404 不计数（candidates 同口径）
@@ -603,6 +614,22 @@ func resumeStateHandler(d sessionDeps) http.HandlerFunc {
 			if !allowed {
 				d.recordReceiverFailure(r, deviceID, now)
 				writeRateLimited(w, r, retryAfter)
+				return
+			}
+		}
+		// file_id 归属校验（PC-01 M2 收紧，契约矩阵逐字）：ByIDForParty 只见 deviceID
+		// 为当事方的行——查无（不存在/非当事方）与命中但属他会同流 404，不泄露
+		// file_id 存在性（T1 负例①②响应体同构）。nil 容忍沿 Files 判例：装配缺席时
+		// 不做查表（测试装配面，生产 main.go 恒装配）。
+		if d.Files != nil {
+			row, err := d.Files.ByIDForParty(r.Context(), req.FileID, deviceID)
+			if errors.Is(err, files.ErrNotFound) || (err == nil && row.SessionID != rec.ID) {
+				d.recordReceiverFailure(r, deviceID, now)
+				writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "session or file not found", nil)
+				return
+			}
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 				return
 			}
 		}

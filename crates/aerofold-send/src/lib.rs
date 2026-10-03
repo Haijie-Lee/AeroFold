@@ -11,6 +11,7 @@
 //! - [`manifest`]：FileEntry/build_manifest 源文件清单快照（C-3 发送侧）
 //! - [`state`]：SessionState/state.json 持久化（C-10）
 //! - [`cache`]：MirrorCache 镜像缓存（C-9）
+//! - [`cache_gov`]：镜像缓存生命周期治理（TTL 扫描/容量 LRU/空间压力驱逐，T3 件②）
 //! - [`session`]：SendSession/run_send 会话核心（C-8 阶段序全环：对账→窗口化推送→写穿透
 //!   ACK→指数退避重传→DONE/VERIFY 终局环）
 //! - C-1 帧信封异步读写助手 = `aerofold_frameio` crate（U-R-01 收编自本 crate，双 crate
@@ -18,6 +19,7 @@
 //! - [`report`]：SendReport 会话结算
 
 pub mod cache;
+pub mod cache_gov;
 pub mod config;
 pub mod error;
 pub mod event;

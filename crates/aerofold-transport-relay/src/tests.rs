@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_tungstenite::client_async_tls_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -17,7 +17,7 @@ use aerofold_send::{
 use aerofold_transport::{ConnectOpts, TransportConn, TransportError};
 use aerofold_wire::{CloseCode, decode_credit};
 
-use crate::conn::RelayConn;
+use crate::conn::{MAX_NOISE_SEGMENT, RelayConn};
 use crate::connect::{Params, connect_relay};
 use crate::fake_relay::{
     FIRST_GRANT_2MIB, FakeRelay, HandshakeBehavior, LegScript, MIB, PeerAction,
@@ -96,6 +96,7 @@ async fn credit_sequence_grants_from_shared_vectors() {
         handshake: HandshakeBehavior::Normal,
         actions: vec![],
         record: Some(Arc::clone(&record)),
+        record_plain: None,
     }])
     .await;
     let params = Params {
@@ -137,6 +138,7 @@ async fn close_codes_map_to_transport_error_closed() {
             handshake: HandshakeBehavior::Normal,
             actions: vec![PeerAction::Close(code)],
             record: None,
+            record_plain: None,
         }])
         .await;
         let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
@@ -156,6 +158,7 @@ async fn close_codes_map_to_transport_error_closed() {
         handshake: HandshakeBehavior::CloseAt(4003),
         actions: vec![],
         record: None,
+        record_plain: None,
     }])
     .await;
     let err = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
@@ -175,6 +178,7 @@ async fn handshake_failure_hard_fails_no_plaintext_leak() {
         handshake: HandshakeBehavior::Garbage,
         actions: vec![],
         record: Some(Arc::clone(&record)),
+        record_plain: None,
     }])
     .await;
     let result = tokio::time::timeout(
@@ -209,6 +213,7 @@ async fn reattach_supervisor_reconnects_same_ticket() {
             handshake: HandshakeBehavior::Normal,
             actions: vec![PeerAction::Close(4002)],
             record: None,
+            record_plain: None,
         },
         // 腿 2：健康数据面
         LegScript {
@@ -216,6 +221,7 @@ async fn reattach_supervisor_reconnects_same_ticket() {
             handshake: HandshakeBehavior::Normal,
             actions: vec![PeerAction::SendData(vec![0xC3; 128])],
             record: None,
+            record_plain: None,
         },
     ])
     .await;
@@ -260,6 +266,7 @@ async fn first_second_ramp_receive_within_bound() {
         handshake: HandshakeBehavior::Normal,
         actions: vec![PeerAction::RampSend { bytes: PAYLOAD }],
         record: None,
+        record_plain: None,
     }])
     .await;
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
@@ -304,6 +311,7 @@ async fn handshake_timeout_10s_when_relay_never_speaks() {
         handshake: HandshakeBehavior::Never,
         actions: vec![],
         record: None,
+        record_plain: None,
     }])
     .await;
     let t0 = Instant::now();
@@ -328,6 +336,7 @@ async fn credit_overflow_local_reject_before_send() {
         handshake: HandshakeBehavior::Normal,
         actions: vec![],
         record: Some(Arc::clone(&record)),
+        record_plain: None,
     }])
     .await;
     let params = Params {
@@ -374,6 +383,7 @@ async fn conn_stats_counts_data_bytes_excluding_credit() {
             PeerAction::SendData(vec![0x03; 1000]),
         ],
         record: None,
+        record_plain: None,
     }])
     .await;
     // 覆盖 resolve 钉 IP 分支：url 域名用 localhost、TCP 直拨 127.0.0.1（SNI/Host 恒域名的
@@ -430,6 +440,7 @@ async fn ws_message_cap_4mib_enforced() {
         handshake: HandshakeBehavior::Normal,
         actions: vec![PeerAction::SendRaw(vec![0u8; 5 * MIB])],
         record: None,
+        record_plain: None,
     }])
     .await;
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
@@ -458,6 +469,7 @@ async fn idle_watchdog_kills_starved_connection() {
         handshake: HandshakeBehavior::Normal,
         actions: vec![],
         record: None,
+        record_plain: None,
     }])
     .await;
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &params)
@@ -621,6 +633,7 @@ async fn ki021_leg(
             receipts: Arc::clone(&receipts),
         }],
         record: None,
+        record_plain: None,
     }])
     .await;
     let conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
@@ -631,6 +644,7 @@ async fn ki021_leg(
     // 只有 ack_timeout，其余形状保持保真
     let report = run_send(
         conn,
+        None::<tokio::io::DuplexStream>,
         tag,
         manifest,
         cache,
@@ -760,6 +774,7 @@ async fn shutdown_drains_queued_data_before_close() {
         handshake: HandshakeBehavior::Normal,
         actions: vec![],
         record: Some(Arc::clone(&record)),
+        record_plain: None,
     }])
     .await;
     let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
@@ -782,5 +797,150 @@ async fn shutdown_drains_queued_data_before_close() {
         rec.len(),
         1016,
         "排干语义破坏：record 空=close 超车丢弃残余；长度不符=重复投递/分段异常"
+    );
+}
+
+// ---- 用例 14（KI-021 根治修法③，PC-01 T2a）：控制帧跳过 bulk 积压的确定性对偶 ----
+
+/// 用例 14：控制帧优先通道——biased select 先排 cframe。设计锚三件套（无调度彩票）：
+/// ①信用闸停发：首灌=恰一帧信用（密文域口径 =1×MAX_NOISE_SEGMENT 量级；b1 明文取
+///   MAX_NOISE_SEGMENT-16，密文 65519 恰耗尽授予）→ writer 发出 1 帧 bulk 后对 bulk 零信用；
+/// ②管道填满：poll_write 连写 144 帧小 payload，PIPE_CAP=128 满 → Pending 即填满信号
+///   （poll 域转译为哨兵不泊车——泊车会与信用闸停发的 writer 互等成死锁）；
+/// ③个位断言：特征帧 b"CTRL-DONE-PROBE" 出现在对端解密消息序第 2 位（第 1 位=信用已付的
+///   那帧 bulk；跳过其时排队中的 128 帧 bulk）。
+/// 排序确定性论证：b1 上线后 writer 泊于 select 且两管道皆空；144 帧突发与 CTRL 入队之间
+/// 无 yield 点（current_thread），writer 必然在 CTRL 入队后才首次见到非空 cframe——biased
+/// 序（abort→ctrl(Close)→cframe→write_rx）钉死先排控制帧；放大额信用（actions Grant，触发
+/// 时机无关）只影响何时排空、不影响何序排空——含「BIG 未到账则 writer 在 cframe 臂内等信
+/// 用」的交错形态，序不变。
+#[tokio::test(flavor = "current_thread")]
+async fn control_frame_jumps_bulk_backlog() {
+    const MARKER: &[u8] = b"CTRL-DONE-PROBE";
+    // 恰一帧信用：b1 密文（明文+16 tag）逐字节耗尽首灌——信用域=密文字节（§3.4）
+    const FIRST_BULK: usize = MAX_NOISE_SEGMENT - 16;
+    const GRANT_ONE_FRAME: u64 = MAX_NOISE_SEGMENT as u64;
+    const SMALL_BULK: &[u8] = &[0x5A; 100];
+    const BURST_ATTEMPTS: usize = 144; // > PIPE_CAP+1：必撞满
+
+    let plain_log = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![GRANT_ONE_FRAME],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![PeerAction::Grant(FIRST_GRANT_2MIB)], // 运行中授予面：放大额信用
+        record: None,
+        record_plain: Some(Arc::clone(&plain_log)),
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+
+    // ① 信用已付的那帧 bulk：受理入队（此时不 yield，writer 未跑）
+    conn.write_all(&vec![0x11u8; FIRST_BULK])
+        .await
+        .expect("write b1");
+    // 等 writer 把 b1 排上线（bytes_out=密文域口径，用例 8 同源）：此后 writer 泊于 select
+    // 且两管道皆空——排序确定性的前提态
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while conn.stats().bytes_out < GRANT_ONE_FRAME {
+        assert!(Instant::now() < deadline, "b1 未在时限内上线");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // ② 连写 144 帧：Pending=管道满信号（poll 域转译哨兵，host 不泊车）
+    let mut queued = 0usize;
+    for _ in 0..BURST_ATTEMPTS {
+        let mut pinned = std::pin::Pin::new(&mut conn);
+        let accepted =
+            std::future::poll_fn(|cx| match pinned.as_mut().poll_write(cx, SMALL_BULK) {
+                std::task::Poll::Ready(Ok(_)) => std::task::Poll::Ready(true),
+                std::task::Poll::Pending => std::task::Poll::Ready(false), // 满=锚信号，停手
+                std::task::Poll::Ready(Err(e)) => panic!("burst write: {e}"),
+            })
+            .await;
+        if !accepted {
+            break;
+        }
+        queued += 1;
+    }
+    assert_eq!(queued, 128, "PIPE_CAP=128 应恰容 128 帧后报满: {queued}");
+
+    // ③ 特征帧入 cframe 管道（cap 16 受纳）。ControlWriter 持到用例尾：提前 drop 会关
+    // 共享管道入队口，writer 的 None→continue 臂将空转（ctrl 面 Option 语义的测试面纪律）
+    let mut ctrl = conn.control_writer().expect("生产装配=Some");
+    ctrl.write_all(MARKER).await.expect("cframe 受纳");
+
+    // 排空等待：writer 先排 CTRL 再排 128 帧 bulk，全量落 plain_log 后断言消息序
+    let expect_total = FIRST_BULK + MARKER.len() + queued * SMALL_BULK.len();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let n: usize = plain_log.lock().unwrap().iter().map(|m| m.len()).sum();
+        if n >= expect_total {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "对端未收齐（expect {expect_total}）: 已收 {n}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let msgs = plain_log.lock().unwrap().clone();
+    assert_eq!(msgs.len(), 2 + queued, "消息条数守恒: {}", msgs.len());
+    assert_eq!(
+        msgs[0],
+        vec![0x11u8; FIRST_BULK],
+        "第 1 位=信用已付的那帧 bulk"
+    );
+    // 核心断言：biased select 先排 cframe——跳过排队中的 128 帧 bulk
+    assert_eq!(msgs[1], MARKER, "特征帧必须出现在解密消息序第 2 位");
+    for m in &msgs[2..] {
+        assert_eq!(m, SMALL_BULK, "其后应全为排队 bulk 帧依序补排");
+    }
+}
+
+/// 用例 15（A/B 审查 Important 1 熔断回归锚）：ControlWriter 在连接存活期 drop（共享
+/// 管道 tx_open 单向置关）后，writer 不得忙旋——cframe 臂首见 None 即熔断（臂 future
+/// 永久 Pending），biased 序让位，bulk 依序续排。忙旋形态下本用例整个运行时挂死
+/// （current_thread 调度者被饿死，测试任务不可运行），故无运行期 RED 可取——熔断为
+/// 审查裁定的结构修复，本用例于修复后落地，永久锚定「ctrl 面 drop 不饿死 bulk」。
+#[tokio::test(flavor = "current_thread")]
+async fn ctrl_writer_drop_does_not_starve_bulk() {
+    let plain_log = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let relay = FakeRelay::start(vec![LegScript {
+        grants_first: vec![FIRST_GRANT_2MIB],
+        handshake: HandshakeBehavior::Normal,
+        actions: vec![],
+        record: None,
+        record_plain: Some(Arc::clone(&plain_log)),
+    }])
+    .await;
+    let mut conn = connect_relay(&opts_for(&relay, &fake_ticket("host")), &Params::default())
+        .await
+        .expect("connect");
+
+    // 连接存活期 drop：conn 自持的 ctrl_frame_tx 克隆不保管道开放（tx_open 无引用计数）
+    drop(conn.control_writer().expect("生产装配=Some"));
+
+    // 熔断失效（忙旋）时 write_rx 臂饿死，下述字节永不到达对端
+    conn.write_all(&[0x5A; 1000])
+        .await
+        .expect("write after ctrl drop");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let n: usize = plain_log.lock().unwrap().iter().map(|m| m.len()).sum();
+        if n >= 1000 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bulk 在 ctrl 面 drop 后停滞=忙旋回归"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        plain_log.lock().unwrap().clone(),
+        vec![vec![0x5Au8; 1000]],
+        "恰一条依序到达，无重复/失序"
     );
 }

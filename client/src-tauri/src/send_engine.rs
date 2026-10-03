@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aerofold_send::{
     build_manifest, run_send, EventSink, FileEntry, MirrorCache, SendConfig, SendError, SendEvent,
@@ -472,6 +472,17 @@ pub async fn start_send(
         )
     };
 
+    // T2 件③ ctrl 优先通道接线（relay 腿）：Option 直传禁 unwrap——None 时引擎兜底
+    // bulk=FIFO 现行为（静默降级非 panic）；strict QUIC 腿无 ctrl 面 → None。
+    // 收益边界（KI-021 修法①）：优先通道消除本地 pipe 排队分量（PIPE_CAP×帧）；服务端
+    // 整形队列对密文的延迟不可优先级化（E2E），残余由 product_send_config ack_timeout=90s
+    // 吸收。生命周期契约（T2a 审查裁定）：ctrl 句柄与 stream 同存亡——ctrl_writer 随 conn
+    // 同一 spawn 闭包持至 run_send 终局，禁中途 drop/shutdown。
+    let ctrl_writer = match &conn {
+        SendConn::Relay(c) => c.control_writer(),
+        SendConn::Quic(_) => None,
+    };
+
     // 先在册后 spawn：start_send 返回即 running（T3 触发闸时序判据 R-3）
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
     sends().lock().unwrap().insert(
@@ -494,7 +505,7 @@ pub async fn start_send(
             _ = cancel_rx => mark_done(&short),
             // 终态臂：send-report 载荷（C-3 终两行）→ relay-usage 上报（C-5，串行 await
             // 于本臂，不另 spawn）
-            r = run_send(conn, &session_id, manifest, cache, prior, product_send_config(), sink) => {
+            r = run_send(conn, ctrl_writer, &session_id, manifest, cache, prior, product_send_config(), sink) => {
                 mark_done(&short);
                 // C-5 bytes 分支（彩排 F14）：Ok → 引擎权威 report.bytes_confirmed；
                 // Err → 壳层累计表当前值。先 emit 终态再上报：退避最长 21s，禁拖延 UI 终态
@@ -535,6 +546,21 @@ fn assemble_transfer(
 ) -> Result<(Vec<FileEntry>, MirrorCache, Option<SessionState>), CmdError> {
     let manifest = build_manifest(paths, CHUNK_SIZE)
         .map_err(|e| CmdError::internal(format!("build manifest: {e}")))?;
+    // T3 件②：发送前空间预清（契约矩阵壳接线行）。need = Σ FileEntry.size + 64MiB 余量；
+    // 治理 = 尽力而为面：evict 自身执行错误 eprintln! 一行吞掉不阻断（壳内无 tracing
+    // 门面先例）；空间不足路径不经此——空间最终判定归引擎 ensure_space 既有守门，C12
+    // 「暂停并提示不降级」语义原样。self 传原始 session_id：evict 内部 san 化（与
+    // MirrorCache::new 同源 sanitize_session_id，pub(crate) 复用点；过滤幂等两次同值）
+    let need_bytes: u64 = manifest.iter().map(|e| e.size).sum::<u64>() + 64 * 1024 * 1024;
+    if let Err(e) = aerofold_send::cache_gov::evict_for_space(
+        cache_root,
+        session_id,
+        need_bytes,
+        aerofold_send::cache_gov::MIRROR_TTL,
+        SystemTime::now(),
+    ) {
+        eprintln!("mirror cache pre-send evict failed: {e:?}");
+    }
     // C-9：MirrorCache::new 即 mkdir -p 会话目录；state.json 存在则恢复——一致性校验在
     // 引擎侧（run_send check_prior，不符 = StateCorrupt 终局），壳层不预判
     let cache = MirrorCache::new(cache_root, session_id)
@@ -978,7 +1004,7 @@ mod tests {
     /// 挂载（应答器只验路径与 body）。应答 200 → Ok 恰一次 POST。
     #[tokio::test]
     async fn usage_post_single_success() {
-        let (base, log) = crate::commands::test_http::spawn_server(vec![(
+        let (base, log) = crate::testutil::spawn_server(vec![(
             200,
             r#"{"quota_bytes":0,"used":9,"left":0,"unlimited":true}"#.to_string(),
         )])
@@ -1004,7 +1030,7 @@ mod tests {
     /// C-5 重试：两次 500 后第三次 200（backoffs 毫秒级注入）→ Ok 恰 3 次连接。
     #[tokio::test]
     async fn usage_retry_succeeds_within_budget() {
-        let (base, log) = crate::commands::test_http::spawn_server(vec![
+        let (base, log) = crate::testutil::spawn_server(vec![
             (500, "boom".to_string()),
             (500, "boom".to_string()),
             (200, "{}".to_string()),
@@ -1021,7 +1047,7 @@ mod tests {
     /// usage-report-failed 的收口在 report_relay_usage（需 AppHandle，不入单测）。
     #[tokio::test]
     async fn usage_retry_exhausted_returns_err() {
-        let (base, log) = crate::commands::test_http::spawn_server(vec![
+        let (base, log) = crate::testutil::spawn_server(vec![
             (500, "e".to_string()),
             (500, "e".to_string()),
             (500, "e".to_string()),

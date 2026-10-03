@@ -23,7 +23,7 @@ mod tests;
 
 use aerofold_transport::{ConnectOpts, Transport, TransportConn, TransportError};
 
-pub use conn::RelayConn;
+pub use conn::{ControlWriter, RelayConn};
 pub use connect::Params;
 pub use reattach::{Decision, reattach};
 // C-B 上报钩子契约面（HTTP 实现在 aerofold-report::ReportClient，path 依赖本 crate）

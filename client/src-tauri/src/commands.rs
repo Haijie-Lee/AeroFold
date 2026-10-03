@@ -1856,111 +1856,11 @@ pub async fn me_set_receiving_paused(
 }
 
 #[cfg(test)]
-pub(crate) mod test_http {
-    //! 手卷 HTTP/1.1 应答器（T7 步骤 3：禁新 dev 依赖）：逐连接收一请求回一响应
-    //! （按 responses 序，耗尽即停收）；recorded.len() = 已 accept 连接数（零出站
-    //! 负向断言的计数面）。T8 presence 测试复用（challenge 腿）。
-
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
-
-    #[derive(Debug, Clone)]
-    pub struct Recorded {
-        pub path: String,
-        pub body: String,
-        /// 原始请求头块（含请求行）：发起链 Idempotency-Key/Bearer 头断言面
-        ///（pair 发起测试新增；既有测试只读 path/body 零涟漪）。
-        pub head: String,
-    }
-
-    pub type Log = Arc<Mutex<Vec<Recorded>>>;
-
-    pub async fn spawn_server(responses: Vec<(u16, String)>) -> (String, Log) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let log: Log = Arc::new(Mutex::new(Vec::new()));
-        tokio::spawn(serve(listener, responses, log.clone()));
-        (format!("http://{addr}"), log)
-    }
-
-    async fn serve(listener: TcpListener, responses: Vec<(u16, String)>, log: Log) {
-        for (status, body) in responses {
-            let (mut stream, _) = match listener.accept().await {
-                Ok(x) => x,
-                Err(_) => return,
-            };
-            // accept 即计数（连接本身即「出站」证据；读失败时占位保留）
-            log.lock().unwrap().push(Recorded {
-                path: "<connect>".to_string(),
-                body: String::new(),
-                head: String::new(),
-            });
-            if let Some(req) = read_request(&mut stream).await {
-                let mut guard = log.lock().unwrap();
-                *guard.last_mut().unwrap() = req;
-            }
-            write_response(&mut stream, status, &body).await;
-        }
-    }
-
-    async fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
-        let mut buf: Vec<u8> = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let header_end;
-        loop {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                header_end = pos;
-                break;
-            }
-        }
-        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-        let path = head.lines().next()?.split_whitespace().nth(1)?.to_string();
-        let content_len: usize = head
-            .lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.eq_ignore_ascii_case("content-length")
-                    .then(|| v.trim().parse().ok())?
-            })
-            .unwrap_or(0);
-        let want = header_end + 4 + content_len;
-        while buf.len() < want {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-        let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
-        Some(Recorded { path, body, head })
-    }
-
-    async fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
-        let reason = match status {
-            200 => "OK",
-            400 => "Bad Request",
-            401 => "Unauthorized",
-            _ => "Error",
-        };
-        let out = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(out.as_bytes()).await;
-        let _ = stream.shutdown().await;
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::rest::http_client_test;
+    // PC-01 T4：test_http 收敛单源（原 #[cfg(test)] mod test_http 原样迁 src/testutil.rs）
+    use crate::testutil::spawn_server;
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
     use std::fs;
@@ -1982,7 +1882,7 @@ mod tests {
     /// 签名用 identity 内种子公钥可验证（字节序 prefix+nonce）。
     #[tokio::test]
     async fn register_full_chain_success() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 200,
                 r#"{"device_id":"dev_0123456789abcdefghij","server_nonce":"srv-nonce"}"#
@@ -2051,7 +1951,7 @@ mod tests {
     /// ② 已注册短路：created=false 且零出站（负向锚：应答器收到 0 连接）。
     #[tokio::test]
     async fn registered_short_circuit_zero_outbound() {
-        let (base, log) = test_http::spawn_server(vec![]).await;
+        let (base, log) = spawn_server(vec![]).await;
         let dir = temp_dir("shortcircuit");
         let mut id = identity::generate();
         id.device_id = "dev_alreadyregistered00".to_string();
@@ -2071,7 +1971,7 @@ mod tests {
     /// ③ 换票 401 → CmdError.code 映射正确（服务端信封 error 原样透传——CONVENTIONS 优先级 1）。
     #[tokio::test]
     async fn challenge_401_maps_code() {
-        let (base, _log) = test_http::spawn_server(vec![
+        let (base, _log) = spawn_server(vec![
             (
                 200,
                 r#"{"device_id":"dev_0123456789abcdefghij","server_nonce":"srv-nonce"}"#
@@ -2209,7 +2109,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(missing.code, "IDENTITY_MISSING");
 
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"receiver":{"device_id":"dev_recv0000000000000000","name":"客厅接收端","platform":"windows"},"online":true,"last_seen_at":null,"key_type":"temp","need_confirm":true,"allowed":false}"#
                 .to_string(),
@@ -2243,7 +2143,7 @@ mod tests {
     /// 原样上抛（CONVENTIONS 优先级 1——前端据 code 出「密钥无效或已过期」面）。
     #[tokio::test]
     async fn pair_prepare_key_invalid_passthrough() {
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             403,
             r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
         )])
@@ -2274,7 +2174,7 @@ mod tests {
         assert_eq!(missing.code, "IDENTITY_MISSING");
 
         // 待发两响应按连接序消耗：第一击 pending（temp 密钥恒 pending）、二击 accepted
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 200,
                 r#"{"session_id":"sess_pending000000000000","state":"pending","expires_at":"2026-09-28T10:00:00Z","confirm_timeout_seconds":120}"#
@@ -2380,7 +2280,7 @@ mod tests {
     /// 可辨识失败面）。
     #[tokio::test]
     async fn pair_key_invalid_passthrough() {
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             403,
             r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
         )])
@@ -2415,7 +2315,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_device_token_rewrites_and_passthrough() {
         // 成功臂：challenge + token
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 200,
                 r#"{"nonce":"fresh-nonce","expires_at":"2026-01-01T00:00:00Z"}"#.to_string(),
@@ -2481,7 +2381,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 错误臂：challenge 404 信封透传（CONVENTIONS 优先级 1），旧 token 不动、无 token 腿
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             404,
             r#"{"error":"SESSION_NOT_FOUND","message":"device not found"}"#.to_string(),
         )])
@@ -2512,7 +2412,7 @@ mod tests {
     /// 重签回写 → 重试成功；重试 Bearer=新 token（首击=旧 token），共恰四请求。
     #[tokio::test]
     async fn pair_prepare_401_refresh_retry_success() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -2556,7 +2456,7 @@ mod tests {
     /// 每击独立生成（两击键不同）；重试后两态解析不受影响。
     #[tokio::test]
     async fn pair_401_refresh_retry_success() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -2628,7 +2528,7 @@ mod tests {
     #[tokio::test]
     async fn retry_is_single_shot_and_non_401_no_refresh() {
         // 401→刷新→再 401：恰 prepare/挑战/换票/prepare 四请求，无第二回刷新
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -2655,7 +2555,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 403 KEY_INVALID：不触发刷新（log 仅一请求，无 challenge/token 腿）
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             403,
             r#"{"error":"KEY_INVALID","message":"key invalid"}"#.to_string(),
         )])
@@ -2683,7 +2583,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(missing.code, "IDENTITY_MISSING");
 
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"session_id":"sess_offer000000000000","sid":"0123456789abcdef0123456789abcdef","role":"host","ticket":"tok-host-jwt","relay_urls":["https://relay.example/m2relay"],"stun_servers":["stun:stun.example:3478"],"expires_at":"2026-09-28T12:00:00Z","rate_hint":1048576}"#
                 .to_string(),
@@ -2721,7 +2621,7 @@ mod tests {
     /// 重签回写 → 重试成功拿载荷；重试 Bearer=新 token，共恰四请求。
     #[tokio::test]
     async fn fetch_relay_offer_401_refresh_retry_success() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -2774,7 +2674,7 @@ mod tests {
     /// 不触发刷新（无 challenge/token 腿）。
     #[tokio::test]
     async fn fetch_relay_offer_409_passthrough() {
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             409,
             r#"{"error":"SESSION_STATE_CONFLICT","message":"session state does not allow relay offer"}"#
                 .to_string(),
@@ -2806,7 +2706,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(missing.code, "IDENTITY_MISSING");
 
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"keys":[
                 {"key_id":"key_fixed000000000000001","type":"fixed","prefix":"AF-7","created_at":"2026-09-27T00:00:00Z","expires_at":"9999-12-31T23:59:59Z","state":"active","rotated_from":null},
@@ -2837,7 +2737,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 401 自愈臂：首击死 token → 统一层重签回写 → 重试取列表
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -2871,7 +2771,7 @@ mod tests {
     /// 透传（FixedKeyMaxSlots=5，codec.go:22）。
     #[tokio::test]
     async fn keys_create_fixed_body_and_parse() {
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             201,
             r#"{"key_id":"key_newfix0000000000001","type":"fixed","prefix":"XR8N","plaintext":"AF-XR8N-2QLM-VD4P-K7TC-0000","expires_at":"9999-12-31T23:59:59Z"}"#.to_string(),
         )])
@@ -2903,7 +2803,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 槽位满：409 KEY_SLOT_LIMIT_REACHED 原样透传（FixedKeyMaxSlots=5，codec.go:22）
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             409,
             r#"{"error":"KEY_SLOT_LIMIT_REACHED","message":"fixed key slot limit reached"}"#
                 .to_string(),
@@ -2932,7 +2832,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(missing.code, "IDENTITY_MISSING");
 
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"nonce":"ws-frame-nonce","expires_at":"2026-01-01T00:00:00Z"}"#.to_string(),
         )])
@@ -2970,7 +2870,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 错误臂：challenge 404 信封透传（CONVENTIONS 优先级 1）
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             404,
             r#"{"error":"SESSION_NOT_FOUND","message":"device not found"}"#.to_string(),
         )])
@@ -2998,7 +2898,7 @@ mod tests {
         assert_eq!(missing.code, "IDENTITY_MISSING");
 
         // 两响应按连接序消耗：首页（无 cursor）→ 追加页（带 cursor 路径断言）
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 200,
                 r#"{"entries":[
@@ -3055,7 +2955,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 401 自愈臂：首击死 token → 统一层重签回写 → 重试取列表
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -3087,7 +2987,7 @@ mod tests {
     /// 单点断言（D3——时间逗号形 cursor 在 query 层百分号编码，杜绝 TS+Rust 双层编码）。
     #[tokio::test]
     async fn history_list_core_encodes_cursor_and_parses_envelope() {
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"items":[{"session_id":"sess_it_hist_s1_x","role":"sender","peer_device_id":"dev-b","key_type":"temp","state":"pending","path_type":null,"total_bytes":1000,"transferred_bytes":500,"created_at":"2026-09-28T10:00:00Z","accepted_at":null,"ended_at":null}],"next_cursor":"2026-09-28T10:00:00Z,sess_it_hist_s1_x"}"#.to_string(),
         )])
@@ -3132,7 +3032,7 @@ mod tests {
     /// 透传（VALIDATION_FAILED——表单先行校验的防绕行第二道吃同一错误面）。
     #[tokio::test]
     async fn allowlist_add_body_and_error_passthrough() {
-        let (base, log) = test_http::spawn_server(vec![(201, r#"{}"#.to_string())]).await;
+        let (base, log) = spawn_server(vec![(201, r#"{}"#.to_string())]).await;
         let dir = temp_dir("allowadd");
         let mut id = identity::generate();
         id.device_id = "dev_allowadd0000000000".to_string();
@@ -3161,7 +3061,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 错误臂：400 VALIDATION_FAILED 信封透传
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             400,
             r#"{"error":"VALIDATION_FAILED","message":"public_key_fingerprint must be 64 lowercase hex characters"}"#
                 .to_string(),
@@ -3189,7 +3089,7 @@ mod tests {
     /// 200 幂等面（无 404——server Remove 0 行亦成功）。
     #[tokio::test]
     async fn allowlist_delete_path_and_idempotent_ok() {
-        let (base, log) = test_http::spawn_server(vec![(200, r#"{}"#.to_string())]).await;
+        let (base, log) = spawn_server(vec![(200, r#"{}"#.to_string())]).await;
         let dir = temp_dir("allowdel");
         let mut id = identity::generate();
         id.device_id = "dev_allowdel0000000000".to_string();
@@ -3218,8 +3118,7 @@ mod tests {
     #[tokio::test]
     async fn session_accept_reject_path_body_and_passthrough() {
         let (base, log) =
-            test_http::spawn_server(vec![(200, r#"{}"#.to_string()), (200, r#"{}"#.to_string())])
-                .await;
+            spawn_server(vec![(200, r#"{}"#.to_string()), (200, r#"{}"#.to_string())]).await;
         let dir = temp_dir("sessar");
         let mut id = identity::generate();
         id.device_id = "dev_sessar00000000000".to_string();
@@ -3254,7 +3153,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 错误臂：409 SESSION_STATE_CONFLICT 信封透传（非 pending / 幂等重击面）
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             409,
             r#"{"error":"SESSION_STATE_CONFLICT","message":"session is not pending"}"#.to_string(),
         )])
@@ -3276,7 +3175,7 @@ mod tests {
     /// 透传（pending/paused 等门槛外态）。
     #[tokio::test]
     async fn session_complete_path_body_and_passthrough() {
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"session_id":"sess_cmp000000000000","state":"completed","key_type":"temp","total_bytes":1000,"transferred_bytes":454,"pause_reason":null,"reject_reason":null,"created_at":"2026-09-29T10:00:00Z","accepted_at":null,"ended_at":"2026-09-29T10:05:00Z"}"#.to_string(),
         )])
@@ -3307,7 +3206,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
 
         // 错误臂：409 SESSION_STATE_CONFLICT 信封透传（门槛外态面）
-        let (base, _log) = test_http::spawn_server(vec![(
+        let (base, _log) = spawn_server(vec![(
             409,
             r#"{"error":"SESSION_STATE_CONFLICT","message":"session state does not accept completion report"}"#.to_string(),
         )])
@@ -3439,7 +3338,7 @@ mod tests {
         store.record_chunk(0, 1, 22).unwrap();
         drop(store);
 
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"session_id":"sess-pend0000000000001","state":"paused","key_type":"temp","total_bytes":4096,"transferred_bytes":2097152,"pause_reason":"peer-offline","reject_reason":null,"created_at":"2026-09-29T00:00:00Z","accepted_at":null,"ended_at":null}"#
                 .to_string(),
@@ -3477,7 +3376,7 @@ mod tests {
         id.token = "tok-pend".to_string();
         id.save(&dir).unwrap();
 
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             200,
             r#"{"session_id":"sess-done00000000000001","state":"completed","key_type":"temp","total_bytes":4096,"transferred_bytes":4096,"pause_reason":null,"reject_reason":null,"created_at":"2026-09-29T00:00:00Z","accepted_at":"2026-09-29T00:01:00Z","ended_at":"2026-09-29T00:02:00Z"}"#
                 .to_string(),
@@ -3530,7 +3429,7 @@ mod tests {
 
         // 成功臂：两文件两击 200 {}（响应体即空对象）
         let (base, log) =
-            test_http::spawn_server(vec![(200, "{}".to_string()), (200, "{}".to_string())]).await;
+            spawn_server(vec![(200, "{}".to_string()), (200, "{}".to_string())]).await;
         let files = vec![
             PartFileStateIn {
                 file_id: 0,
@@ -3585,7 +3484,7 @@ mod tests {
         id.device_id = "dev_resume40900000000000".to_string();
         id.token = "tok-resume".to_string();
         id.save(&dir).unwrap();
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (200, "{}".to_string()),
             (
                 409,
@@ -3683,7 +3582,7 @@ mod tests {
         id.device_id = "dev_meget0000000000000".to_string();
         id.token = "tok-me".to_string();
         id.save(&dir).unwrap();
-        let (base, log) = test_http::spawn_server(vec![(200, me_ok_body())]).await;
+        let (base, log) = spawn_server(vec![(200, me_ok_body())]).await;
         let info = get_me_core(&http_client_test(), &dir, &base).await.unwrap();
         assert_eq!(info.device_id, "dev_x");
         assert_eq!(info.name, "n");
@@ -3718,7 +3617,7 @@ mod tests {
         id.device_id = "dev_mepatch000000000000".to_string();
         id.token = "tok-me".to_string();
         id.save(&dir).unwrap();
-        let (base, log) = test_http::spawn_server(vec![(200, me_ok_body())]).await;
+        let (base, log) = spawn_server(vec![(200, me_ok_body())]).await;
         let info = me_set_receiving_paused_core(&http_client_test(), &dir, &base, true)
             .await
             .unwrap();

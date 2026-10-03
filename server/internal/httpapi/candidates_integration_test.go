@@ -340,6 +340,14 @@ func TestResumeStatePausedToTransferring(t *testing.T) {
 		"peer_offline", "", fx.fc.Now()); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
+	// PC-01 收紧适配：resume-state 的 file_id 须真实存在且属本会话（M1 时任意串可
+	// 过）——钉字面 id 直插 fixture 行，下游 resume.state 载荷逐字断言零改动；
+	// 会话行清理时经 FK ON DELETE CASCADE 带走，无需单独清理
+	if _, err := fx.pool.Exec(context.Background(),
+		`INSERT INTO files (file_id, session_id, rel_path, size, hash, state)
+		 VALUES ('file_abcdefghijklmnopqrstuv', $1, 'resume.bin', 10, NULL, 'pending')`, sid); err != nil {
+		t.Fatalf("seed file row: %v", err)
+	}
 
 	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/resume-state", receiver.token,
 		map[string]any{"file_id": "file_abcdefghijklmnopqrstuv", "contiguous_offset": 12345,
@@ -517,13 +525,22 @@ func TestPathAndCandidatesNegativeMatrix(t *testing.T) {
 	// 再 pair 必 409 KEY_ALREADY_USED
 	plain2, _ := fx.sessCreateKey(receiver)
 	sid2 := fx.sessPairPending(sender, plain2)
+	// PC-01 收紧适配：bitmap 400 腿与状态门槛 409 腿须先过 file_id 归属查表才能
+	// 到达各自的门——为 sid2 直插 fixture 行（404 面「查无 file_id」负例已由
+	// sessions_integration_test.go TestResumeStateFileIDNotInSession 钉死）
+	sid2File := "file_pc01negmatrix000000001"
+	if _, err := fx.pool.Exec(context.Background(),
+		`INSERT INTO files (file_id, session_id, rel_path, size, hash, state)
+		 VALUES ($1, $2, 'neg.bin', 10, NULL, 'pending')`, sid2File, sid2); err != nil {
+		t.Fatalf("seed file row: %v", err)
+	}
 	fx.sessResetIPBucket()
 	bigRanges := make([][2]uint64, MaxResumeBitmapRanges+1)
 	for i := range bigRanges {
 		bigRanges[i] = [2]uint64{uint64(i), 1}
 	}
 	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid2+"/resume-state", receiver.token,
-		map[string]any{"file_id": "file_x", "contiguous_offset": 0, "bitmap_ranges": bigRanges, "verified_ok": true})
+		map[string]any{"file_id": sid2File, "contiguous_offset": 0, "bitmap_ranges": bigRanges, "verified_ok": true})
 	if code != http.StatusBadRequest {
 		t.Fatalf("resume-state(bitmap 4097) = %d (%s), want 400", code, raw)
 	}
@@ -533,7 +550,7 @@ func TestPathAndCandidatesNegativeMatrix(t *testing.T) {
 		t.Fatalf("error/details = %v / %v, want VALIDATION_FAILED [bitmap_ranges]", m["error"], m["details"])
 	}
 	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid2+"/resume-state", receiver.token,
-		map[string]any{"file_id": "file_x", "contiguous_offset": 0, "bitmap_ranges": [][2]uint64{}, "verified_ok": true})
+		map[string]any{"file_id": sid2File, "contiguous_offset": 0, "bitmap_ranges": [][2]uint64{}, "verified_ok": true})
 	if code != http.StatusConflict {
 		t.Fatalf("resume-state(pending) = %d (%s), want 409", code, raw)
 	}

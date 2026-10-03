@@ -962,8 +962,7 @@ mod tests {
         let _guard = ROUTE_LOCK.lock().await;
         reset_routing();
         // REST 应答器 200 收口：让流程推进过上报进 race
-        let (base, log) =
-            crate::commands::test_http::spawn_server(vec![(200, "{}".to_string())]).await;
+        let (base, log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
         // 静默对端：真实绑定 socket 只吞不应（controller.rs 测试判例——排除 Candidates 误触发）
         let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
         let silent_addr = silent.local_addr().expect("silent addr");
@@ -1022,8 +1021,7 @@ mod tests {
     async fn punch_candidates_error_maps_punch_timeout() {
         let _guard = ROUTE_LOCK.lock().await;
         reset_routing();
-        let (base, _log) =
-            crate::commands::test_http::spawn_server(vec![(200, "{}".to_string())]).await;
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
         let rx = take_rx("sess-cand");
         push_peer_candidates("sess-cand", cands_json(vec![cand("lan", "0.0.0.0", 1)]))
             .expect("push must succeed");

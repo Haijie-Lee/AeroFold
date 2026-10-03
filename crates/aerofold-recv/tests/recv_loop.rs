@@ -196,6 +196,7 @@ fn spawn_interop(
     let (a, b) = duplex_pair();
     let tx = tokio::spawn(run_send(
         a,
+        None::<tokio::io::DuplexStream>,
         session_id,
         manifest,
         cache,

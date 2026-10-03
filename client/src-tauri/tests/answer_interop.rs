@@ -25,87 +25,6 @@
 //! 时间面：真时间（非 paused）——QUIC/UDP 面需真 I/O（strict_direct_loop 判例同口径）；
 //! 各等待裹 GUARD 保险窗，总耗时 ≪ 窗口和（loopback race 首轮即确认）。
 
-mod mock_http {
-    //! 手卷 HTTP/1.1 应答器（commands.rs test_http 判例壳外复刻——pub(crate) 面
-    //! 对集成测试不可见，strict_direct_loop.rs 同款；逐连接收一请求回 200 "{}"，
-    //! 记录 path+body 供 candidates 上报断言）。
-
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
-
-    #[derive(Debug, Clone)]
-    pub struct Recorded {
-        pub path: String,
-        pub body: String,
-    }
-
-    pub type Log = Arc<Mutex<Vec<Recorded>>>;
-
-    pub async fn spawn() -> (String, Log) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let log: Log = Arc::new(Mutex::new(Vec::new()));
-        let log_task = log.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let log = log_task.clone();
-                tokio::spawn(async move {
-                    if let Some(rec) = read_request(&mut stream).await {
-                        log.lock().unwrap().push(rec);
-                    }
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                        )
-                        .await;
-                });
-            }
-        });
-        (format!("http://{addr}"), log)
-    }
-
-    async fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
-        let mut buf: Vec<u8> = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let header_end;
-        loop {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                header_end = pos;
-                break;
-            }
-        }
-        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-        let path = head.lines().next()?.split_whitespace().nth(1)?.to_string();
-        let content_len: usize = head
-            .lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.eq_ignore_ascii_case("content-length")
-                    .then(|| v.trim().parse().ok())?
-            })
-            .unwrap_or(0);
-        let want = header_end + 4 + content_len;
-        while buf.len() < want {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-        let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
-        Some(Recorded { path, body })
-    }
-}
-
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -125,6 +44,7 @@ use aerofold_ui_lib::recv_answer;
 use aerofold_ui_lib::strict_direct::{
     decide_connect_with_sock, push_peer_candidates, take_rx, Decision, StrictOpts,
 };
+use aerofold_ui_lib::testutil::spawn_ok;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
@@ -279,7 +199,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
     let cache = MirrorCache::new(&cache_root, SESSION_RING).unwrap();
 
     // mock REST（双腿 candidates 上报记录面——seam 证据：端口=各自注入 socket 实绑）
-    let (base, rest_log) = mock_http::spawn().await;
+    let (base, rest_log) = spawn_ok().await;
 
     // FPX 控制信道双腿（memory_relay_pair）：host 腿/guest 腿各入各自引擎——C-6 ①
     // 「双腿承载 FPX」的分配形态；Drop 探针随腿同生（关闭证见文末断言）
@@ -397,6 +317,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
     let s_sink = SendCollect::default();
     let send_task = tokio::spawn(run_send(
         qconn_host,
+        None::<tokio::io::DuplexStream>,
         SESSION_RING,
         manifest,
         cache,
@@ -531,6 +452,7 @@ async fn guest_relay_path_memory_pair_run_send_run_recv_ring() {
     let r_sink = RecvCollect::default();
     let send_task = tokio::spawn(run_send(
         Box::into_pin(ra),
+        None::<tokio::io::DuplexStream>,
         SESSION_RELAY,
         manifest,
         cache,

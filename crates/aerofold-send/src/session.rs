@@ -252,10 +252,22 @@ impl SendSession {
         }
     }
 
-    /// ③ HELLO 写出（C-8 阶段序第一步）。
+    /// ③ HELLO 写出（C-8 阶段序第一步）。ctrl 面在位时 Hello 走 ctrl（T2 件③路由；
+    /// 缺位 = ctrl_dst 兜底 bulk，既有 FIFO 行为逐字保留）。
     /// &mut self 理由同 collect_bitmaps：await 跨持有本体引用，保证 run_send future: Send。
-    async fn send_hello<W: AsyncWrite + Unpin>(&mut self, w: &mut W) -> Result<(), SendError> {
-        write_frame(w, FrameType::Hello, &encode_hello(&self.hello())).await?;
+    async fn send_hello<W: AsyncWrite + Send + Unpin, C: AsyncWrite + Send + Unpin>(
+        &mut self,
+        w: &mut W,
+        ctrl: &mut Option<C>,
+    ) -> Result<(), SendError> {
+        // 外层再借 &mut：令 write_frame 的 W = &mut (dyn AsyncWrite + Unpin)（恒 Sized），
+        // 直传胖指针会让 W 推断为 dyn 本体而撞隐式 Sized（write_frame 签名零改动的落点）
+        write_frame(
+            &mut ctrl_dst(w, ctrl),
+            FrameType::Hello,
+            &encode_hello(&self.hello()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -736,9 +748,11 @@ impl SendSession {
 
     /// 文件完成判定（C-7/C-8）：队列空 + in-flight 空 + 全部分片已确认 → DONE → FileDone
     /// → 进 VERIFY 等待相。每轮循环顶检查——覆盖末 ACK 到达与「刷新位图恰满」的退化边。
-    async fn maybe_complete_file<W: AsyncWrite + Unpin>(
+    /// DONE 走 ctrl 面（T2 件③路由；缺位兜底 bulk，同 send_hello）。
+    async fn maybe_complete_file<W: AsyncWrite + Send + Unpin, C: AsyncWrite + Send + Unpin>(
         &mut self,
         w: &mut W,
+        ctrl: &mut Option<C>,
     ) -> Result<(), SendError> {
         if self.phase != Phase::Pushing || self.current >= self.xfer.len() {
             return Ok(());
@@ -756,7 +770,12 @@ impl SendSession {
             return Ok(());
         }
         let file_id = self.manifest[self.current].file_id;
-        write_frame(w, FrameType::Done, &encode_done(&Done { file_id })).await?;
+        write_frame(
+            &mut ctrl_dst(w, ctrl),
+            FrameType::Done,
+            &encode_done(&Done { file_id }),
+        )
+        .await?;
         self.xfer[self.current].done_sent = true;
         self.state.files[file_id as usize].done = true;
         self.state.store_atomic(&self.cache.state_path())?;
@@ -777,14 +796,21 @@ impl SendSession {
 
     /// ⑦ 主循环（单任务 select!，见模块 doc 取消安全裁定）：读帧 / 发送 / 250ms 超时扫描
     /// / VERIFY 死线 / 刷新位图死线。全文件 verify 通过即出口结算。
-    async fn execute<S>(&mut self, stream: S) -> Result<SendReport, SendError>
+    /// ctrl = 可选控制帧写面（SendSession 零类型参数化：作 execute 局部变量经方法参数
+    /// 下传 send_hello/maybe_complete_file；push_chunk/retransmit 不经此——Chunk 恒 bulk）。
+    async fn execute<S, C>(
+        &mut self,
+        stream: S,
+        ctrl: &mut Option<C>,
+    ) -> Result<SendReport, SendError>
     where
-        S: AsyncRead + AsyncWrite + Unpin,
+        S: AsyncRead + AsyncWrite + Send + Unpin,
+        C: AsyncWrite + Send + Unpin,
     {
         self.prepare_space()?; // ① C-9 核减守门（先于任何写盘/写流）
         self.check_prior()?; // ② C-10 恢复一致性
         let (mut rd, mut wr) = tokio::io::split(stream);
-        self.send_hello(&mut wr).await?; // ③ C-8 阶段序第一步
+        self.send_hello(&mut wr, ctrl).await?; // ③ C-8 阶段序第一步
         self.announce_started();
         let peer = self.collect_bitmaps(&mut rd).await?; // ④ 收齐位图
         if self.prior.is_some() {
@@ -802,7 +828,7 @@ impl SendSession {
         let mut tick = tokio::time::interval(SCAN_TICK);
         while !self.finished() {
             // 文件完成（含刷新位图恰满的退化边）→ DONE → VERIFY 等待
-            self.maybe_complete_file(&mut wr).await?;
+            self.maybe_complete_file(&mut wr, ctrl).await?;
             let verify_dl = self.verify_deadline();
             let bitmap_dl = self.bitmap_deadline();
             tokio::select! {
@@ -849,14 +875,44 @@ impl SendSession {
     }
 }
 
+/// 控制帧路由助手（契约矩阵「路由助手」行）：ctrl 面在位写 ctrl、缺位兜底 bulk——
+/// 返回 dyn 胖指针抹平二型分支。编译依据：tokio
+/// `impl<W: AsyncWrite + Unpin + ?Sized> AsyncWrite for &mut W` 且 `&mut T: Unpin` 恒立；
+/// 调用点以 `&mut ctrl_dst(..)` 再借一层令 write_frame 的 W = `&mut (dyn ..)`（恒 Sized，
+/// 满足隐式 Sized 界），write_frame 签名零改动（直传胖指针会撞 E0277，见调用点注）。
+/// Send 上界（对矩阵签名的必要增益，plan 漏项）：`&mut T: Send ⇔ T: Send`，trait 对象
+/// 不带 `+ Send` 即整体 !Send，run_send future 过不了调用方 tokio::spawn 的 Send 界；
+/// 增益后沿 ctrl_dst → send_hello/maybe_complete_file → execute → run_send 全链传导，
+/// bulk 臂 W 同受染（None 臂同样产出 Send 胖指针）→ S 亦加 Send（WriteHalf<S>: Send
+/// ⇔ S: Send，tokio 1.53 io/split.rs:152；DuplexStream/RelayConn/QuicConn 均已证）。
+fn ctrl_dst<'a, W: AsyncWrite + Send + Unpin, C: AsyncWrite + Send + Unpin>(
+    w: &'a mut W,
+    c: &'a mut Option<C>,
+) -> &'a mut (dyn AsyncWrite + Send + Unpin) {
+    match c.as_mut() {
+        Some(x) => x as &mut (dyn AsyncWrite + Send + Unpin),
+        None => w as &mut (dyn AsyncWrite + Send + Unpin),
+    }
+}
+
 /// 发送会话入口（U-C-03 按名接线；契约页 C-10/C-11 以此符号指称）。
 ///
 /// 全环流程：①C-9 核减守门 → ②C-10 恢复一致性 → ③HELLO → SessionStarted → ④收齐位图 →
 /// ResumedFromState（恢复会话）→ ⑤⑥diff 入队 → ⑦单任务 select! 推送环（窗口化推送 +
 /// 写穿透 ACK + 指数退避重传 + DONE/VERIFY 终局环）→ cleanup_terminal + TerminalCleaned →
 /// Ok(report)。错误路径见 `SendSession::fail_cleanup`（C-9 例外三变体不清理）。
-pub async fn run_send<S>(
+///
+/// `ctrl_stream`（T2 件③）：可选控制帧写面（relay 腿传 `RelayConn::control_writer()` 的
+/// Option 直传，禁 unwrap；None = 兜底 bulk FIFO 现行为）。路由规则 = 仅 Chunk 走 bulk，
+/// Hello/Done 走 ctrl，CLOSE 保持既有 Ctrl 枚举路径不进优先面。生命周期契约（T2a 审查
+/// 裁定携带）：ctrl 句柄须与 stream 同存亡——本函数以局部变量持至 execute 终局（同作用
+/// 域），调用方若提前 drop ctrl 句柄 = 优先通道失效，优雅回退 FIFO（非饿死）但收益归零。
+/// C 的 Send 上界为路由链必要增益（ctrl_dst 的 dyn 胖指针 Send 传导，见 ctrl_dst doc）；
+/// S 同加 Send（同传导链，WriteHalf<S>: Send ⇔ S: Send）。
+#[allow(clippy::too_many_arguments)] // 八参=T2 件③增 ctrl_stream（契约矩阵钉定位置序），禁为 lint 凑结构体改签名
+pub async fn run_send<S, C>(
     stream: S,
+    ctrl_stream: Option<C>,
     session_id: &str,
     manifest: Vec<FileEntry>,
     cache: MirrorCache,
@@ -866,10 +922,13 @@ pub async fn run_send<S>(
     sink: impl EventSink + 'static,
 ) -> Result<SendReport, SendError>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Send + Unpin,
+    C: AsyncWrite + Send + Unpin,
 {
     let mut session = SendSession::new(session_id, manifest, cache, prior, config, Box::new(sink));
-    match session.execute(stream).await {
+    // ctrl 句柄与 stream 同一函数作用域持有（生命周期契约，见上 doc）
+    let mut ctrl = ctrl_stream;
+    match session.execute(stream, &mut ctrl).await {
         Ok(report) => Ok(report),
         Err(e) => {
             session.fail_cleanup(&e);
@@ -882,9 +941,13 @@ where
 mod tests {
     use super::*;
     use crate::event::VecSink;
-    use aerofold_wire::transfer::{decode_hello, encode_bitmap, encode_done, Done};
+    use aerofold_wire::transfer::{
+        decode_chunk, decode_hello, encode_ack, encode_bitmap, encode_done, encode_verify, Done,
+    };
     use std::path::PathBuf;
+    use std::pin::Pin;
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
     use std::time::Duration;
     use tokio::io::duplex;
 
@@ -1042,6 +1105,7 @@ mod tests {
         let (a, _peer_alive) = duplex(64 * 1024);
         let task = tokio::spawn(run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-timeout",
             manifest,
             cache,
@@ -1075,6 +1139,7 @@ mod tests {
         let (a, mut peer) = duplex(64 * 1024);
         let task = tokio::spawn(run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-oor",
             manifest(),
             cache.clone(),
@@ -1110,6 +1175,7 @@ mod tests {
         let (a, mut peer) = duplex(64 * 1024);
         let task = tokio::spawn(run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-oor",
             manifest(),
             cache,
@@ -1151,6 +1217,7 @@ mod tests {
         let (a, _peer) = duplex(64 * 1024);
         let err = run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-space",
             manifest.clone(),
             cache.clone(),
@@ -1173,6 +1240,7 @@ mod tests {
         let (a, _peer) = duplex(64 * 1024);
         let err = run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-space",
             manifest,
             cache,
@@ -1204,6 +1272,7 @@ mod tests {
         let sink = SharedSink::default();
         let task = tokio::spawn(run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-resume",
             manifest.clone(),
             cache,
@@ -1301,6 +1370,7 @@ mod tests {
         let cache = MirrorCache::new(&root, "sess-m1").unwrap();
         let err = run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-x",
             manifest.clone(),
             cache,
@@ -1322,6 +1392,7 @@ mod tests {
         let cache = MirrorCache::new(&root, "sess-m2").unwrap();
         let err = run_send(
             a,
+            None::<tokio::io::DuplexStream>,
             "sess-x",
             manifest,
             cache,
@@ -1335,6 +1406,116 @@ mod tests {
             err,
             SendError::StateCorrupt("state.json: manifest mismatch")
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ctrl 写面 recorder（brief 步骤 1 钉定形态）：Arc<Mutex<Vec<u8>>> 包 AsyncWrite，
+    /// append 语义；Clone 共享同一收集面（Arc 克隆），断言侧事后整段解码帧序列。
+    #[derive(Clone, Default)]
+    struct CtrlRec(Arc<Mutex<Vec<u8>>>);
+
+    impl AsyncWrite for CtrlRec {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// 路由契约端到端（T2 件③核心断言）：ctrl 面在位时 Hello/Done 走 ctrl 写面、Chunk 留
+    /// bulk——ctrl_rec 帧序恰 [Hello, Done]（FrameType 解码）且 bulk 半程恰 1 帧 Chunk 后
+    /// EOF；None 缺位兜底路径由既有全部用例（写面恒 = w）持续回归。最小会话 = 1 文件×1 分
+    /// 片，分片预入镜像取源（C-9 镜像优先，绕开源文件面）。mock peer 立即 Bitmap → 收
+    /// Chunk → ACK+VERIFY：ACK 先于 VERIFY 入流，引擎循环顶 maybe_complete_file 先于下一
+    /// 读帧（C-8 阶段序），Done 必先落 ctrl 且 phase=VerifyWait 后 VERIFY 才被消费，无竞态。
+    #[tokio::test]
+    async fn done_routes_to_ctrl_writer() {
+        let root = temp_root("ctrl-route");
+        let cache = MirrorCache::new(&root, "sess-ctrl").unwrap();
+        let manifest = vec![entry(0, "a.bin", 1024)];
+        cache.mirror_chunk(0, 0, &[7u8; 1024]).unwrap();
+        let (a, mut peer) = duplex(64 * 1024);
+        let ctrl_rec = CtrlRec::default();
+        let task = tokio::spawn(run_send(
+            a,
+            Some(ctrl_rec.clone()),
+            "sess-ctrl",
+            manifest,
+            cache,
+            None,
+            cfg(Duration::from_secs(5)),
+            VecSink::new(),
+        ));
+
+        let mut buf = Vec::new();
+        write_frame(
+            &mut peer,
+            FrameType::Bitmap,
+            &encode_bitmap(&Bitmap {
+                file_id: 0,
+                contiguous: 0,
+                chunks: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        let (t, payload) = read_frame(&mut peer, &mut buf).await.unwrap().unwrap();
+        assert_eq!(
+            t,
+            FrameType::Chunk,
+            "bulk 面必须仍是 Chunk（Chunk 恒走 bulk）"
+        );
+        let (hdr, _) = decode_chunk(&payload).unwrap();
+        assert_eq!((hdr.file_id, hdr.chunk_index), (0, 0));
+        write_frame(
+            &mut peer,
+            FrameType::Ack,
+            &encode_ack(&AckBatch { acks: vec![(0, 0)] }),
+        )
+        .await
+        .unwrap();
+        write_frame(
+            &mut peer,
+            FrameType::Verify,
+            &encode_verify(&Verify {
+                file_id: 0,
+                ok: true,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let report = task.await.unwrap().unwrap();
+        assert_eq!(report.chunks_confirmed, 1);
+        assert_eq!(report.bytes_confirmed, 1024);
+        // 会话终局 drop stream → bulk 半程 EOF：Done 未走 bulk 的顺序面证据
+        assert!(
+            read_frame(&mut peer, &mut buf).await.unwrap().is_none(),
+            "bulk 面 Chunk 后必须 EOF（Done 已走 ctrl）"
+        );
+
+        // ctrl 面帧序解码：恰 Hello + Done，验收核心「不含 Chunk」
+        let rec = ctrl_rec.0.lock().unwrap().clone();
+        let mut ctrl_frames = Vec::new();
+        let mut rbuf = Vec::new();
+        let mut cur: &[u8] = &rec;
+        while let Some((t, _)) = read_frame(&mut cur, &mut rbuf).await.unwrap() {
+            ctrl_frames.push(t);
+        }
+        assert_eq!(
+            ctrl_frames,
+            vec![FrameType::Hello, FrameType::Done],
+            "ctrl 面帧序必须恰 Hello→Done 且零 Chunk"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

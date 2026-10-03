@@ -24,10 +24,7 @@ impl MirrorCache {
     /// `..`/`/`/`:` 等一概不得进入文件系统路径）；san 化后为空则拒（空目录名会把 state.json
     /// 落到 cache_root 根，破坏 C-9 布局不变量，防御性拒绝而非静默降级）。
     pub fn new(root: &Path, session_id: &str) -> Result<Self, SendError> {
-        let session_id_san: String = session_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
+        let session_id_san = sanitize_session_id(session_id);
         if session_id_san.is_empty() {
             return Err(SendError::CacheIo(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -59,15 +56,7 @@ impl MirrorCache {
     pub fn mirrored_bytes(&self) -> Result<u64, SendError> {
         let mut total = 0u64;
         for fdir in Self::f_dirs(&self.session_dir())? {
-            for entry in fs::read_dir(&fdir).map_err(SendError::CacheIo)? {
-                let entry = entry.map_err(SendError::CacheIo)?;
-                let p = entry.path();
-                // 只计 .bin：崩在 tmp+rename 之间的 .tmp 半截不占口径
-                if p.extension().map(|e| e == "bin").unwrap_or(false) && p.is_file() {
-                    let len = entry.metadata().map_err(SendError::CacheIo)?.len();
-                    total += len;
-                }
-            }
+            total += bin_bytes_in(&fdir)?;
         }
         Ok(total)
     }
@@ -125,24 +114,117 @@ impl MirrorCache {
 
     /// 会话目录下全部 `f*` 子目录（名字以 'f' 起头且确为目录——与 mirror_chunk 的产物形态
     /// 互为镜像）；会话目录不存在 = 空集（cleanup/mirrored_bytes 的幂等边）。
-    fn f_dirs(session_dir: &Path) -> Result<Vec<PathBuf>, SendError> {
+    /// pub(crate)：cache_gov 扫描/清扫复用同一目录形态判定（T3），禁双副本漂移。
+    /// 并发容错边（T3 审查 1）：迭代项在列出后被并发清扫删走（Unix ENOENT / Windows
+    /// delete-pending 即 ACCESS_DENIED）= NotFound/PermissionDenied 跳过/截断，禁按
+    /// CacheIo 上抛停摆。
+    pub(crate) fn f_dirs(session_dir: &Path) -> Result<Vec<PathBuf>, SendError> {
         let rd = match fs::read_dir(session_dir) {
             Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Ok(Vec::new());
+            }
             Err(e) => return Err(SendError::CacheIo(e)),
         };
         let mut dirs = Vec::new();
         for entry in rd {
-            let entry = entry.map_err(SendError::CacheIo)?;
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    break;
+                }
+                Err(e) => return Err(SendError::CacheIo(e)),
+            };
             let p = entry.path();
-            let is_f_dir = entry.file_type().map_err(SendError::CacheIo)?.is_dir()
-                && entry.file_name().to_string_lossy().starts_with('f');
+            let ft = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(SendError::CacheIo(e)),
+            };
+            let is_f_dir = ft.is_dir() && entry.file_name().to_string_lossy().starts_with('f');
             if is_f_dir {
                 dirs.push(p);
             }
         }
         Ok(dirs)
     }
+}
+
+/// session_id san 化（C-9 防路径穿越）：剔除 `[A-Za-z0-9_-]` 外字符——服务端 id 是不
+/// 透明串，`..`/`/`/`:` 等一概不得进入文件系统路径。pub(crate) 供 MirrorCache::new 与
+/// cache_gov 驱逐路径两处复用（T3；过滤幂等，重复 san 化同值），壳外零暴露。
+pub(crate) fn sanitize_session_id(session_id: &str) -> String {
+    session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+/// `f*` 目录内 `*.bin` 字节和——镜像字节口径唯一落位点（cache.rs:59 原逻辑原样迁址）：
+/// 只计 `.bin`，崩在 tmp+rename 之间的半截不占口径。pub(crate) 供 cache_gov 的 cap 口径
+/// 与 freed 统计复用（T3），禁双副本漂移。
+/// 并发容错边（T3 审查 1）：f* 目录被并发清扫删走（Unix ENOENT / Windows delete-pending
+/// 即 ACCESS_DENIED）= 空集；分片在列出后被删 = 跳过不计——字节已随目录消失，禁按
+/// CacheIo 上抛停摆。
+pub(crate) fn bin_bytes_in(fdir: &Path) -> Result<u64, SendError> {
+    let rd = match fs::read_dir(fdir) {
+        Ok(rd) => rd,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(0);
+        }
+        Err(e) => return Err(SendError::CacheIo(e)),
+    };
+    let mut total = 0u64;
+    for entry in rd {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                break;
+            }
+            Err(e) => return Err(SendError::CacheIo(e)),
+        };
+        let p = entry.path();
+        // p.is_file() 对已消失路径自然返 false（统计型幂等），无 NotFound 出口
+        if p.extension().map(|e| e == "bin").unwrap_or(false) && p.is_file() {
+            match entry.metadata() {
+                Ok(m) => total += m.len(),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) => {}
+                Err(e) => return Err(SendError::CacheIo(e)),
+            }
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

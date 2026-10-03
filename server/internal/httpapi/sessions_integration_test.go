@@ -835,9 +835,15 @@ func TestPeerOfflinePausesAcceptedAndConnectingVariants(t *testing.T) {
 			}
 
 			// resume-state（receiver 专属）：宽化收益端到端——「accepted/connecting 被
-			// pause」的会话 200 迁回 transferring + pause_reason 清空
+			// pause」的会话 200 迁回 transferring + pause_reason 清空。PC-01 收紧适配：
+			// file_id 须真实属本会话——直插 fixture 行（清理随 sessions CASCADE）
+			if _, err := fx.pool.Exec(context.Background(),
+				`INSERT INTO files (file_id, session_id, rel_path, size, hash, state)
+				 VALUES ('file_pc01peeroffline0000001', $1, 'resume.bin', 10, NULL, 'pending')`, sid); err != nil {
+				t.Fatalf("seed file row: %v", err)
+			}
 			code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/resume-state", receiver.token,
-				map[string]any{"file_id": "f1", "contiguous_offset": 0,
+				map[string]any{"file_id": "file_pc01peeroffline0000001", "contiguous_offset": 0,
 					"bitmap_ranges": [][2]uint64{{0, 1}}, "verified_ok": true})
 			if code != http.StatusOK {
 				t.Fatalf("resume-state(%s paused from %s) = %d (%s), want 200", tc.name, tc.start, code, raw)
@@ -941,5 +947,94 @@ func TestDevicePresenceUnknownIDNotLeaking(t *testing.T) {
 	m := sessDecode(t, raw)
 	if len(m) != 3 || m["device_id"] != ghost || m["online"] != false || m["last_seen_at"] != nil {
 		t.Fatalf("payload = %v, want {device_id:%s online:false last_seen_at:null}", m, ghost)
+	}
+}
+
+// TestResumeStateFileIDNotInSession PC-01 T1：resume-state file_id 查表收紧四子用例
+// （M1 纯转发→归属校验）。表驱动：①他人会话 file_id（s2 落 f2，B 对 s1 报）→ 404
+// SESSION_NOT_FOUND message="session or file not found"；②不存在 file_id → 与①响
+// 应体同构（code+message 逐字同，404 不泄露存在性；request_id 每请求一值不比）；
+// ③空串 → 400 VALIDATION_FAILED details.fields=["file_id"]；④自有 file_id（B 对
+// s2 报 f2）→ 200 {}（防误拒回归锚）。期望谓词（learnings 教训 1）：①②同为「查无
+// 可见行」合流 404；④ ByIDForParty(B,f2) 命中且 SessionID==s2 → 放行。双会话先迁
+// transferring——M1 现码纯转发下负例 200 见红（状态门槛不遮蔽 bug 本体）。
+func TestResumeStateFileIDNotInSession(t *testing.T) {
+	fx := newSessFixture(t)
+	senderA := fx.register("resfile-s1-sender")
+	receiver := fx.register("resfile-receiver")
+	senderC := fx.register("resfile-s2-sender")
+	plainA, _ := fx.sessCreateKey(receiver)
+	plainC, _ := fx.sessCreateKey(receiver)
+	fx.sessConnect(receiver) // /pair 在线门槛：B 一条连接喂两腿 pair
+	s1 := sessAcceptPair(t, fx, senderA, receiver, plainA)
+	s2 := sessAcceptPair(t, fx, senderC, receiver, plainC)
+	// 双会话迁至 transferring（resume-state 状态门槛内；sessTransition 直调判例）
+	sessTransition(t, fx, s1, session.StateAccepted, session.StateConnecting)
+	sessTransition(t, fx, s1, session.StateConnecting, session.StateTransferring)
+	sessTransition(t, fx, s2, session.StateAccepted, session.StateConnecting)
+	sessTransition(t, fx, s2, session.StateConnecting, session.StateTransferring)
+
+	// s2 下 POST files 落 f2（200 恒 {}，file_id 服务端生成——DB 回读取真 id）
+	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+s2+"/files", receiver.token,
+		map[string]any{"files": []map[string]any{{"rel_path": "f2.bin", "size": 10, "hash": "h2"}}})
+	if code != http.StatusOK {
+		t.Fatalf("post files s2 = %d (%s)", code, raw)
+	}
+	var f2 string
+	if err := fx.pool.QueryRow(context.Background(),
+		`SELECT file_id FROM files WHERE session_id = $1 AND rel_path = 'f2.bin'`, s2).Scan(&f2); err != nil {
+		t.Fatalf("f2 row: %v", err)
+	}
+
+	var cross404 map[string]any // ① 响应体基准：②与之同构（code+message 逐字同）
+	for _, tc := range []struct {
+		name       string
+		sid        string
+		fileID     string
+		wantStatus int
+		wantCode   string
+	}{
+		{"other session file_id", s1, f2, http.StatusNotFound, "SESSION_NOT_FOUND"},
+		{"unknown file_id", s1, "00000000-0000-0000-0000-000000000000", http.StatusNotFound, "SESSION_NOT_FOUND"},
+		{"empty file_id", s1, "", http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"own file in own session", s2, f2, http.StatusOK, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+tc.sid+"/resume-state", receiver.token,
+				map[string]any{"file_id": tc.fileID, "contiguous_offset": 0,
+					"bitmap_ranges": [][2]uint64{{0, 1}}, "verified_ok": true})
+			if code != tc.wantStatus {
+				t.Fatalf("resume-state(%s) = %d (%s), want %d", tc.name, code, raw, tc.wantStatus)
+			}
+			m := sessDecode(t, raw)
+			switch tc.wantStatus {
+			case http.StatusNotFound:
+				if m["error"] != tc.wantCode {
+					t.Fatalf("error = %v, want %s", m["error"], tc.wantCode)
+				}
+				if m["message"] != "session or file not found" {
+					t.Fatalf("message = %v, want session or file not found", m["message"])
+				}
+				// ② 与①响应体同构（code+message 逐字同——request_id 每请求一值不比）
+				if cross404 == nil {
+					cross404 = m
+				} else if m["error"] != cross404["error"] || m["message"] != cross404["message"] {
+					t.Fatalf("body not isomorphic: (%v,%v) vs (%v,%v)",
+						m["error"], m["message"], cross404["error"], cross404["message"])
+				}
+			case http.StatusBadRequest:
+				if m["error"] != tc.wantCode {
+					t.Fatalf("error = %v, want %s", m["error"], tc.wantCode)
+				}
+				fields, _ := m["details"].(map[string]any)["fields"].([]any)
+				if len(fields) != 1 || fields[0] != "file_id" {
+					t.Fatalf("details.fields = %v, want [file_id]", m["details"])
+				}
+			default:
+				if len(m) != 0 {
+					t.Fatalf("body = %v, want {}", m)
+				}
+			}
+		})
 	}
 }
