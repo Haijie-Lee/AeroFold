@@ -1,61 +1,58 @@
-# AeroFold — 工程目录
+# AeroFold
 
-> 大文件直传工具（P2P 优先、中继兜底、服务端零存储）。
-> 本目录于 **2026-09-21** 从 `C:\WorkSpace\campaign-suite`（campaign 插件仓库）迁出的是**AeroFold 工程资产**，
-> 使插件仓库回归「纯插件」，工程侧进入独立可开发目录。（原路径已不存在；工具现位于插件缓存，见下）
+大文件直传工具：P2P 优先、中继兜底、服务端零存储。两端安装、配对后即可互传文件；文件字节端到端加密，服务器只做信令、打洞协调与中继转发，不落盘文件内容。
 
-## 目录导览
+## 特性
 
-| 路径 | 内容 | 来源 |
-|---|---|---|
-| `docs/` | 需求规格与技术架构（SRS **v0.9**：C1–C23 / Q1–Q20 全部已确认）+ 可视化报告 HTML（与 SRS 同版）+ 报告生成脚本 | 会话目录 `2026-09-20-19-14-14` |
-| `poc/` | 技术栈与 P2P 引擎 PoC 源码 + 三组实测基准数据 | `/tmp/u04-poc`（已排除 `target/` 与 512MB 测试文件） |
-| `acceptance/` | 验收基座：36 条 AC 注册表 + 36 个骨架脚本 + `run_all.py` runner | `campaign-suite/campaign/acceptance/` |
-| `.campaign/` | campaign 插件状态层：`evidence/m0/`（M0 交付证据）、`program/`（DAG + 账本 + 单元简报/结果）、`review-logs/`、`graph/`、`ingest/` | `campaign-suite/.campaign/`；**本地状态层，不入 git**（2026-09-22 起），克隆后不出现 |
-| ~~`qwenwork/`~~ | 原 UI 设计稿目录，实测 2026-09-21 已不存在；设计资产已收编至 `docs/designs/web-ui/` | 已废止 |
-| `docs/designs/` | Web UI 设计交付物收编（原型 / token / 交接说明 / 状态机契约 + 溯源清单） | 外部工具产出，2026-09-21 收编 |
+- **P2P 优先**：同局域网或公网可达时走两端直连（QUIC 打洞），不经服务器中转。
+- **中继兜底**：直连不可达时自动降级 WS 中继，慢但可靠；传输中仍会周期性重探直连并无损切回。
+- **服务端零存储**：服务器只维护设备身份、配对关系与会合状态，文件内容不过服务器磁盘。
+- **断点续传**：主动暂停的传输可从断点继续；崩溃/断网场景的边界见使用手册「已知边界」节。
+- **双端桌面 GUI**：Windows / macOS；接收端可常驻待命、开机自启。
 
-## M0 里程碑状态（迁移时点）
+## 快速上手
 
-7 个单元：**6 complete + 1 blocked**。
+1. **安装**：Windows 运行 setup.exe；macOS 打开 dmg 拖入 Applications（未签名，首次打开需右键→打开）。细节与故障 → [docs/runbooks/bundle-ops.md](docs/runbooks/bundle-ops.md)。
+2. **注册**：启动后按引导「连接」注册设备；身份密钥只存本机，卸载不清数据则重装保留。
+3. **收发**：发送端选文件发给已配对设备；接收端常驻待命即自动接收，文件落接收目录（默认 `下载/AeroFold`，即 `%USERPROFILE%/Downloads/AeroFold`）。操作流与设置项 → [docs/runbooks/usage.md](docs/runbooks/usage.md)。
+4. **换自己的服务器**：客户端默认指向内置服务器（常量见 client/src-tauri/src/commands.rs）；部署自己的服务端 + 客户端换绑 → [docs/runbooks/server-self-host.md](docs/runbooks/server-self-host.md)。
 
-| 单元 | 标题 | 状态 | 关键结论 |
-|---|---|---|---|
-| U-M0-01 | §3.4 待定项 Q18/Q19 对齐清零 | complete | Q18→C10、Q19→C11，SRS 升 v0.7 |
-| U-M0-02 | API 契约定版 | complete | REST 26 + WS 30 + 错误码 16；补 `/diag/policy`、`/diag/*` 风格统一 |
-| U-M0-03 | UI 原型 | complete | 三屏：体检入口 / 报告卡片 / 降级因果链 + 前置确认 |
-| U-M0-04 | 技术栈 PoC 与决策 | complete | **Rust + Tauri 2 确认**（BLAKE3 吞吐 2043 vs 1372 MB/s，峰值内存 13 vs 33 MB） |
-| U-M0-05 | P2P 引擎 PoC | complete | iroh 1.2.0 五项实证（公钥身份/E2E 加密/直连 225 MB/s）；**决策门②挂起**待国内打洞率实测 |
-| U-M0-06 | 链路体检探针标定 | complete | Layer A 四条参数：超时 300ms / 多 STUN 并行 / UDP 三级探测 / STUN 降级 |
-| U-M0-07 | 中继限速裁决 | **blocked** | 需真实中继 + 双端环境 |
+## 主题导航
 
-### 挂起重访窗口（三合一，M1 中继部署后统一验证）
+| 主题 | 入口 |
+|---|---|
+| 使用方法（收发/续传/体检/设置/已知边界） | [docs/runbooks/usage.md](docs/runbooks/usage.md) |
+| 自托管：从零部署 + 换绑自有域名 | [docs/runbooks/server-self-host.md](docs/runbooks/server-self-host.md) |
+| 服务器重部署（本仓生产环境增量更新） | [docs/runbooks/server-deploy.md](docs/runbooks/server-deploy.md) |
+| 编译 / 运行 / 调试 | [docs/runbooks/dev-build-debug.md](docs/runbooks/dev-build-debug.md) |
+| 发布前全链复验 | [docs/runbooks/final-verify.md](docs/runbooks/final-verify.md) |
+| 安装包制作与产物指纹 | [docs/runbooks/bundle-ops.md](docs/runbooks/bundle-ops.md) |
 
-1. 决策门②：国内 NAT 打洞成功率实测
-2. U-M0-06 B/C 层标定（本次仅完成 Layer A）
-3. U-M0-07 中继限速裁决（5/15/30/60s 吞吐曲线）
+## 仓库结构
 
-## 下一个程序
+| 路径 | 内容 |
+|---|---|
+| `client/` | Tauri 2 桌面端：React 前端 + Rust 壳 |
+| `server/` | Go 服务端：REST/WS 控制面 + STUN + 会合票据；docker compose 单机拓扑 |
+| `crates/` | Rust 传输引擎 workspace：发送/接收/协议/中继/打洞/链路体检 |
+| `acceptance/` | AC 验收基座：注册表 + 探针 + runner |
+| `tools/` | 开发期工具脚本（登记清单 → docs/runbooks/tool-assets.md） |
+| `docs/` | 文档体系（治理宪法 → docs/README.md） |
+| `.campaign/` | 程序编排状态层（本地，不入 git） |
 
-**aerofold-m1（M1 服务端骨架）已宣告**（2026-09-22，五项裁定通过）：7 单元 DAG，预算合计 ≈154 h ≈ 4 周单人（对齐 §8.1 M1 排期）。
+## 文档地图
 
-依赖形态：`01 骨架/部署基线 → 02 注册/密钥/白名单 → 03 在线/配对/状态机（45 s 口径 + 409 二次校验）→ {04 候选交换/地址过滤, 05 tus 降级+/diag/*} 并行 → 07 三合一重访`；`01 → 06 境内中继部署 → 07`。
+- 使用：`docs/runbooks/usage.md`；安装/升级/卸载/配置注入：`docs/runbooks/bundle-ops.md`
+- 部署：`docs/runbooks/server-self-host.md`（从零/换绑）、`docs/runbooks/server-deploy.md`（重部署）、`docs/runbooks/relay-operations.md`（中继运维）、`docs/runbooks/ecs-environment.md`（ECS 环境特例）
+- 开发：`docs/runbooks/dev-build-debug.md`（日常循环）、`docs/runbooks/final-verify.md`（复验六步）、`docs/runbooks/dual-instance.md`（同机双实例）、`docs/runbooks/tool-assets.md`（工具面）、`docs/runbooks/e2e-three-network-matrix.md`（三网 e2e）
+- 架构真相单页：`docs/architecture/`（p2p-direct-path / relay-limits / wire-contract-transfer / wire-contract-relay / tls-pq）
+- 决策与复盘：`docs/adr/`、`docs/learnings/`（INDEX 检索）；排期与已知问题：`docs/TODO.md`、`docs/known-issues.md`
 
-- 程序定义：`.campaign/program/aerofold-m1.yaml`（campaign 状态层，**本地不入 git**，克隆后不出现）
-- **U-M1-06 资源前提**（用户供给）：境内云主机 + 独立域名 + TLS 证书 + 带宽预算；不到位则程序推进到 05 后停住，06/07 挂起等资源（与 U-M0-07 blocked 同因）
-- **U-M1-07 三合一重访**：中继部署完成后统一收口上方三个挂起重访项（决策门②打洞率实测 → D10 了结 / U-M0-06 B/C 层标定 / U-M0-07 中继限速裁决 → D20 定案）；需双端 ≥2 运营商真实网络且用户参与实测，窗口等资源到位再定
+## 编辑约定
 
-> M2（发送端 MVP）的 UI 实现输入：`docs/designs/web-ui/`（设计基线 + 勘误后的契约），接口以 API 契约 v1.0 为准。
+- 本文件只写不易变内容：定位、入口、稳定路径。易变事实（数值/进度/发布态）一律只给指针，唯一真源在对应 runbook 或 docs/TODO.md。
+- 新文档按治理宪法归位：分类与命名见 `docs/README.md` §2/§3；不另起目录。
 
-## 环境实测结论（易踩坑，勿忘）
+---
 
-- 公共 STUN（`stun.miwifi.com` / `stun.chat.bilibili.com` / `stun.qq.com` / `stun.ekiga.net`）在本机**全部不可达**，但 UDP 53 出网正常 → **必须自建 STUN**。
-- iroh 1.2 工程三坑：① `Endpoint::builder` 必传 preset（禁 `N0`）② `crypto_provider` 必须挂到 builder（全局 `install_default()` 无效）③ ALPN 必须双端配置，否则 connect 失败。
-- 本机 IPv4 地址枚举耗时中位数 29ms（p95 30ms，max 50ms）→ 体检时间窗取值依据。
-
-## 与 campaign 插件的关系
-
-- 插件与工具：`C:\Users\Administrator\.zcode\cli\plugins\cache\campaign-suite\campaign\0.3.0\`（含 `tools/`、`skills/`、`acceptance/`）；原插件仓库路径已废弃（实测 2026-09-21 不存在）
-- 编排入口：`campaign/skills/program-forge` + `campaign/tools/program.py`
-- 在本目录继续推进时，工作目录切到本目录，`.campaign/` 即程序状态根。
-- 迁移采用**复制**方式：`campaign-suite` 原件保留（其 git 历史即插件狗食证据链），是否清理原件由用户裁定。
+> 私人项目，未开源。安装包未签名/未公证，仅自用与小范围分发（安装绕行 → bundle-ops.md）。

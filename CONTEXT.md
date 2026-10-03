@@ -47,15 +47,15 @@
 | 快速档 / 深度档 | 体检档位：快速档 = A+B+单向 10 s 轻量探针（默认）；深度档 = +双向 30 s 全速探针 | SRS FR-9.13 |
 | 固定密钥 / 临时密钥 | 接收端两种授权：固定密钥（免确认，须叠加白名单）/ 临时密钥（需确认，接收端生成可轮换） | SRS §0.3、C1/C2 |
 | iroh | 历史 P2P 引擎（M0 选型 v1.2.0），R15 方向 A 裁定后弃用——现传输面=自研 QUIC 打洞（transport-quic）+Go WS 中继（m2relay） | SRS §0.4 R15、docs/architecture/p2p-direct-path.md |
-| Tauri 2 | 桌面端壳（Rust + Tauri 2 已确认；BLAKE3 吞吐 2043 vs 1372 MB/s） | README.md（U-M0-04） |
-| BLAKE3 | 选定哈希算法，技术栈决策的吞吐基准 | poc/rust-poc/Cargo.toml、README.md |
+| Tauri 2 | 桌面端壳（Rust + Tauri 2 已确认；BLAKE3 吞吐 2043 vs 1372 MB/s） | poc/（PoC 实测基准原物） |
+| BLAKE3 | 选定哈希算法，技术栈决策的吞吐基准 | poc/rust-poc/Cargo.toml |
 | C1–C23 | 已冻结的需求决策项（不再作为待定项） | SRS §0.4 |
 | Q1–Q20 | 需求澄清问题清单，**全部已确认并回填**（Q18→C10、Q19→C11、Q10→C15、Q15→C7、Q3/Q4/Q5/Q6/Q9/Q12→C17–C22） | SRS §3.4 / §0.4 |
 | FR / NFR | 功能需求 / 非功能需求编号（NFR-2.x 承载验收阈值） | SRS §3 |
 | D 项 / R 项 | 待决策事项（§10）/ 风险项（§9） | SRS §9、§10 |
 | M0–M5 | 实施计划里程碑（M0 立项与详细设计 … M5 传输与路径优化） | SRS §8 |
 | AC | 验收标准：36 条注册表 + 36 个骨架脚本 + run_all.py | acceptance/ |
-| 决策门② | M0 挂起决策：国内 NAT 打洞成功率实测（重访触发器 = M1 中继部署后） | README.md §M0 |
+| 决策门② | 国内 NAT 打洞成功率实测——已收口（LAN 批关账，跨 NAT 打洞类排除裁定不变） | docs/TODO.md（2026-09-29 LAN 行） |
 | 设计基线 | AeroFold Web UI 设计资产（原型 / 语义 token / 前端交接说明 / 状态机数据契约） | docs/designs/web-ui/README.md |
 
 ## 3. 铁律
