@@ -9,7 +9,7 @@
 
 ## 1. 环境前置（Windows 本机实证口径）
 
-- Rust 步骤剥代理五件套（http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy 全 `env -u`）；`CARGO_TARGET_DIR` 复用 .gotmp 热缓存——三棵 target 树纪律见 AGENTS.md「工作区清理纪律」，禁新建第四棵。
+- Rust 步骤剥代理六件套（http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy/ALL_PROXY 全 `env -u`）；`CARGO_TARGET_DIR` 复用 .gotmp 热缓存——三棵 target 树纪律见 AGENTS.md「工作区清理纪律」，禁新建第四棵。
 - Go 步骤 cwd=server/、GOCACHE 指 .gotmp/.gocache；Go 工具同样吃环境代理，一样剥。
 - 打包机需 cmake（aws-lc-rs 工具链前置，U-P-01 实证）。
 
@@ -43,5 +43,5 @@
 ## 5. 调试
 
 - 双实例互发/身份隔离配方：dual-instance.md（exe 必须 tauri CLI 构建，cargo 直连产物 = dev 白窗——最大坑）。
-- 共享诊断日志：`%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log/aerofold-debug.log`（多实例 append 共享，按时间戳分窗归属）。
+- 共享诊断日志：`%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log/aerofold-debug.log`（嵌套目录为已知小 bug；多实例 append 共享，按时间戳分窗归属）。
 - 连接/收尾类 bug 排查纪律：docs/learnings/2026-10-04-close-race-family-and-misleading-failure.md（全腿型枚举 + 三方对账 + 错误码判别）。
