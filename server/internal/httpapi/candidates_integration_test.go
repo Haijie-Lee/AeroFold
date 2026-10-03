@@ -962,3 +962,103 @@ func TestMeasuredMbpsUpperBound(t *testing.T) {
 		t.Fatalf("error = %v, want VALIDATION_FAILED", got)
 	}
 }
+
+// TestCandidatesProbePort probe_port 扩列（PC-02 C1）三腿：①合法——含 probe_port
+// 的候选对端转发可见（connect.candidates kept 原文）+ GET 回读往返，同批缺席项
+// （不带 probe_port）零语义变；②超域 65536 → 400 VALIDATION_FAILED
+// fields=["probe_port"] 且零副作用（不落库不转发不迁移，R-I3 同源；本批 Review
+// Focus #5 负例注入锚点）；③非整数（"abc"）→ decodeJSON 既有通用 400 形（json
+// 反序列化失败属既有通用路径，不定制 fields）。
+func TestCandidatesProbePort(t *testing.T) {
+	fx := newSessFixture(t)
+	sender := fx.register("probe-sender")
+	receiver := fx.register("probe-receiver")
+	plain, _ := fx.sessCreateKey(receiver)
+	rConn := fx.sessConnect(receiver)
+	rFrames, _ := collectFrames(t, rConn)
+	sConn := fx.sessConnect(sender)
+	sFrames, _ := collectFrames(t, sConn)
+
+	sid := sessAcceptPair(t, fx, sender, receiver, plain)
+	if env := receiveFrame(t, sFrames); env.Type != "pair.accepted" {
+		t.Fatalf("type = %q, want pair.accepted", env.Type)
+	}
+	// receiver 帧序：pair.request（/pair 时）先于 connect.candidates
+	if env := receiveFrame(t, rFrames); env.Type != "pair.request" {
+		t.Fatalf("type = %q, want pair.request", env.Type)
+	}
+
+	// 腿①：合法含 probe_port 与缺席项各一——转发载荷与 GET 回读均逐字往返
+	withProbe := map[string]any{"type": "lan", "ip": "192.168.50.1", "port": 5000, "priority": 100, "probe_port": 9443}
+	absent := candEntry("lan", "192.168.50.2", 5001, 90)
+	code, raw := fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
+		map[string]any{"candidates": []any{withProbe, absent}})
+	if code != http.StatusOK {
+		t.Fatalf("post candidates(probe_port) = %d (%s)", code, raw)
+	}
+	wantPair := []candidates.Candidate{
+		{Type: "lan", IP: "192.168.50.1", Port: 5000, Priority: 100, ProbePort: 9443},
+		{Type: "lan", IP: "192.168.50.2", Port: 5001, Priority: 90},
+	}
+	env := receiveFrame(t, rFrames)
+	if env.Type != "connect.candidates" {
+		t.Fatalf("type = %q, want connect.candidates", env.Type)
+	}
+	var cc struct {
+		SessionID  string                 `json:"session_id"`
+		Candidates []candidates.Candidate `json:"candidates"`
+	}
+	if err := json.Unmarshal(env.Payload, &cc); err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	if cc.SessionID != sid {
+		t.Fatalf("payload session_id = %q, want %q", cc.SessionID, sid)
+	}
+	expectCandidates(t, cc.Candidates, wantPair...) // 转发对端可见（kept 原文含 probe_port）
+	code, raw = fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sid+"/candidates", receiver.token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get candidates = %d (%s)", code, raw)
+	}
+	var resp candidatesResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("get body: %v", err)
+	}
+	expectCandidates(t, resp.Candidates, wantPair...) // GET 回读往返
+
+	// 腿②：超域 65536 → 400 fields=["probe_port"]；零副作用（不落库不转发）
+	fx.sessResetIPBucket()
+	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
+		map[string]any{"candidates": []any{map[string]any{"type": "lan", "ip": "192.168.50.3", "port": 5002, "priority": 1, "probe_port": 65536}}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("post candidates(probe_port=65536) = %d (%s), want 400", code, raw)
+	}
+	m := sessDecode(t, raw)
+	fields, _ := m["details"].(map[string]any)["fields"].([]any)
+	if m["error"] != "VALIDATION_FAILED" || len(fields) != 1 || fields[0] != "probe_port" {
+		t.Fatalf("error/details = %v / %v, want VALIDATION_FAILED [probe_port]", m["error"], m["details"])
+	}
+	expectNoFrame(t, rFrames) // 400 零转发腿（R-I3，结构性保证 + 显式断言）
+	code, raw = fx.sessAuthed(http.MethodGet, "/api/v1/sessions/"+sid+"/candidates", receiver.token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get after 400 = %d (%s)", code, raw)
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("get body: %v", err)
+	}
+	expectCandidates(t, resp.Candidates, wantPair...) // 400 不落库（仍恰腿①两条）
+
+	// 腿③：非整数（"abc"）→ decodeJSON 既有通用 400 形（无 details.fields 定制）
+	fx.sessResetIPBucket()
+	code, raw = fx.sessAuthed(http.MethodPost, "/api/v1/sessions/"+sid+"/candidates", sender.token,
+		map[string]any{"candidates": []any{map[string]any{"type": "lan", "ip": "192.168.50.3", "port": 5002, "priority": 1, "probe_port": "abc"}}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("post candidates(probe_port=abc) = %d (%s), want 400", code, raw)
+	}
+	m = sessDecode(t, raw)
+	if m["error"] != "VALIDATION_FAILED" || m["message"] != "request body is not valid JSON" {
+		t.Fatalf("error/message = %v / %v, want decodeJSON 通用 400 形", m["error"], m["message"])
+	}
+	if _, has := m["details"]; has {
+		t.Fatalf("details = %v, want 无（decodeJSON 通用形不定制 fields）", m["details"])
+	}
+}

@@ -255,9 +255,10 @@ func TestWSInboundRegisteredFrameCountedOncePerFrame(t *testing.T) {
 	}
 }
 
-// TestReportErrorKindToResponseMapping kind→契约码体五值逐值（§3.2：REST 壳层
+// TestReportErrorKindToResponseMapping kind→契约码体六值逐值（§3.2：REST 壳层
 // 按 kind 还原原码与 message——U-M1-04 既有出口逐字对齐；两种 409 message 体
-// 分别还原）。fields/countIP 同面断言（404/500 不计 IP 失败留痕）。
+// 分别还原；PC-02 C1 增 probe_port 行）。fields/countIP 同面断言（404/500 不计
+// IP 失败留痕）。
 func TestReportErrorKindToResponseMapping(t *testing.T) {
 	for _, tc := range []struct {
 		kind    reportErrorKind
@@ -268,6 +269,7 @@ func TestReportErrorKindToResponseMapping(t *testing.T) {
 		countIP bool
 	}{
 		{reportShape, http.StatusBadRequest, "VALIDATION_FAILED", "candidates validation failed", []string{"candidates"}, true},
+		{reportProbePort, http.StatusBadRequest, "VALIDATION_FAILED", "candidates validation failed", []string{"probe_port"}, true},
 		{reportStateGate, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not accept candidates", nil, true},
 		{reportStateConflict, http.StatusConflict, "SESSION_STATE_CONFLICT", "session is not accepted", nil, true},
 		{reportNotFound, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil, false},

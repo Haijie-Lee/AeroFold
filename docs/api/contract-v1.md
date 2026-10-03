@@ -1,5 +1,6 @@
-# AeroFold API 契约 v1.7（定版）
+# AeroFold API 契约 v1.8（定版）
 
+> 版本：v1.8（2026-10-03，PC-02 REVISION/MINOR：§3.6 candidates 载荷增可选 `probe_port`——体检探针端口随候选交换，1-65535 域校验入契）
 > 版本：v1.7（2026-10-03，PC-01 REVISION/MINOR：§3.6 resume-state file_id 查表收紧——M1 纯转发→归属校验，404/400 负例三入契）
 > 版本：v1.6（2026-10-02，SEC-05 MINOR：§2.2 新增 AUTH_FAILED（服务间内部面）/§3.6 relay-usage recorded=false 权威取代行为注/新增 §3.10 internal relay-usage（服务间内部面，非客户端契约））
 > 版本：v1.5（2026-10-02，SEC-02：§2.2 PAYLOAD_TOO_LARGE 语义扩展与新增 DEVICE_REVOKED/§2.3 IP 限额同步 200/§3.2 register 吊销语义）
@@ -141,7 +142,7 @@
 | `GET` | `/sessions/{id}` | 会话状态与进度 |
 | `POST` | `/sessions/{id}/accept` | 接收端接受（临时密钥流程） |
 | `POST` | `/sessions/{id}/reject` | 接收端拒绝：`{reason}` |
-| `POST` | `/sessions/{id}/candidates` | 上报本端候选列表（C5）：`{candidates:[{type, ip, port, priority}]}`，`type ∈ lan\|ipv4_srflx\|ipv6\|relay`；**仅地址，不含密钥材料**（§4.1.3 安全约束）；`ipv6_enabled=false` 时不得含 `ipv6` 项（C6） |
+| `POST` | `/sessions/{id}/candidates` | 上报本端候选列表（C5）：`{candidates:[{type, ip, port, priority}]}`，`type ∈ lan\|ipv4_srflx\|ipv6\|relay`；`probe_port` 可选整数（PC-02：体检探针端口随候选交换，1-65535，缺省/0=不上报=现行为；域外→400 `VALIDATION_FAILED` details.fields[0]="probe_port"；非整数走 JSON 反序列化失败通用 400 形；转发/回读 kept 原文透传）；**仅地址，不含密钥材料**（§4.1.3 安全约束）；`ipv6_enabled=false` 时不得含 `ipv6` 项（C6） |
 | `GET` | `/sessions/{id}/candidates` | 拉取对端候选列表 |
 | `POST` | `/sessions/{id}/path` | 建链结果上报（C5）：`{path_type, measured_mbps, rtt_ms}`，`path_type ∈ lan\|ipv6\|udp_punch\|tcp_punch\|relay`；`measured_mbps ∈ [0, 100000]`，违则 400 VALIDATION_FAILED（details.fields[0]="measured_mbps"）；用于成本归因/排障/配额 |
 | `POST` | `/sessions/{id}/resume-state` | 接收端上报续传状态：`{file_id, contiguous_offset, bitmap_ranges, verified_ok}`，云端转发发送端。`file_id` 须属该会话且 deviceID 为当事方（M2 收紧，PC-01）：不存在/跨会话→404 `SESSION_NOT_FOUND`；空串→400 |
@@ -281,3 +282,5 @@
 > 2026-10-02 SEC-05（REVISION/MINOR）：§2.2 新增 `AUTH_FAILED` 401（服务间内部面鉴权失败）；§3.6 relay-usage 行补 `recorded:false` 权威取代行为注；新增 §3.10 internal relay-usage（m2relay→srv 权威计量上报，服务间内部面非客户端契约，报告 token env 未配置=路由不注册恒 404）；服务端实现同批落地（httpapi/internal_relayusage.go+路由装配 token 门控+自报校验面 superseded 分支+offer 面 sid_map 落库）。版本 v1.5→v1.6。
 
 > 2026-10-03 PC-01（REVISION/MINOR）：§3.6 resume-state file_id 查表收紧（M1 纯转发→归属校验，404/400 负例三入契）。版本 v1.6→v1.7。
+
+> 2026-10-03 PC-02（REVISION/MINOR）：§3.6 candidates 载荷增可选 `probe_port`（体检探针端口随候选交换，PC-02 链路体检批；1-65535，缺省/0=缺席=现行为零语义变；域外 400 `VALIDATION_FAILED` details.fields=["probe_port"]，非整数走反序列化失败通用 400 形；kept 原文透传故 `connect.candidates` WS 载荷与 GET candidates 响应同形状携带）。版本 v1.7→v1.8。
