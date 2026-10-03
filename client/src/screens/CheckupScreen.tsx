@@ -194,9 +194,12 @@ export function CheckupReportCard(props: { report: CheckupReportDto; pendingByte
           ③ 预计耗时
         </div>
         <div data-checkup="eta">
-          {eta === ""
-            ? `无实测吞吐，无法估计（待发总量 ${formatBytes(pendingBytes)}）`
-            : `以当前待发总量 ${formatBytes(pendingBytes)} 计：${eta}（按推荐路径吞吐实测折算）`}
+          {/* 空值归因分离（C7 审查 LOW-1）：总量为零≠无实测——真因分报 */}
+          {pendingBytes === 0
+            ? "待发总量为零，无需估计（路径吞吐已实测）"
+            : eta === ""
+              ? `无实测吞吐，无法估计（待发总量 ${formatBytes(pendingBytes)}）`
+              : `以当前待发总量 ${formatBytes(pendingBytes)} 计：${eta}（按推荐路径吞吐实测折算）`}
         </div>
 
         {/* 区四：推荐+理由 */}
