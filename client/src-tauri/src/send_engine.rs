@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aerofold_send::{
     build_manifest, run_send, EventSink, FileEntry, MirrorCache, SendConfig, SendError, SendEvent,
@@ -546,6 +546,21 @@ fn assemble_transfer(
 ) -> Result<(Vec<FileEntry>, MirrorCache, Option<SessionState>), CmdError> {
     let manifest = build_manifest(paths, CHUNK_SIZE)
         .map_err(|e| CmdError::internal(format!("build manifest: {e}")))?;
+    // T3 件②：发送前空间预清（契约矩阵壳接线行）。need = Σ FileEntry.size + 64MiB 余量；
+    // 治理 = 尽力而为面：evict 自身执行错误 eprintln! 一行吞掉不阻断（壳内无 tracing
+    // 门面先例）；空间不足路径不经此——空间最终判定归引擎 ensure_space 既有守门，C12
+    // 「暂停并提示不降级」语义原样。self 传原始 session_id：evict 内部 san 化（与
+    // MirrorCache::new 同源 sanitize_session_id，pub(crate) 复用点；过滤幂等两次同值）
+    let need_bytes: u64 = manifest.iter().map(|e| e.size).sum::<u64>() + 64 * 1024 * 1024;
+    if let Err(e) = aerofold_send::cache_gov::evict_for_space(
+        cache_root,
+        session_id,
+        need_bytes,
+        aerofold_send::cache_gov::MIRROR_TTL,
+        SystemTime::now(),
+    ) {
+        eprintln!("mirror cache pre-send evict failed: {e:?}");
+    }
     // C-9：MirrorCache::new 即 mkdir -p 会话目录；state.json 存在则恢复——一致性校验在
     // 引擎侧（run_send check_prior，不符 = StateCorrupt 终局），壳层不预判
     let cache = MirrorCache::new(cache_root, session_id)

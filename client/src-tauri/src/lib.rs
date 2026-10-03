@@ -165,6 +165,31 @@ pub fn run() {
             // U-R-03 T1（C-2/F15）：密钥轮换后台循环启动（token 缺失 60s 退避自愈；
             // 暂停面经 keyring_set_paused 由前端桥接——FR-3.6b）
             crate::keyring::start(app.handle().clone());
+            // T3 件②：镜像缓存生命周期治理后台清扫（启动即扫一次，契约矩阵壳接线行）：
+            // sweep_ttl 摘 7 天外镜像数据（保 state.json）→ enforce_cap 按 4GiB 容量
+            // LRU 整目录收紧。治理 = 尽力而为面：Err 仅 eprintln! 兜底（逐字消息），禁
+            // 拖垮启动；root 经 default_cache_root 既有三分支派生（env 注入通道同源）
+            {
+                let cache_root = crate::send_engine::default_cache_root(app.handle());
+                std::thread::spawn(move || {
+                    let now = std::time::SystemTime::now();
+                    if let Err(e) = aerofold_send::cache_gov::sweep_ttl(
+                        &cache_root,
+                        aerofold_send::cache_gov::MIRROR_TTL,
+                        now,
+                    ) {
+                        eprintln!("mirror cache sweep failed: {e:?}");
+                    }
+                    if let Err(e) = aerofold_send::cache_gov::enforce_cap(
+                        &cache_root,
+                        aerofold_send::cache_gov::MIRROR_CAP_BYTES,
+                        aerofold_send::cache_gov::MIRROR_TTL,
+                        now,
+                    ) {
+                        eprintln!("mirror cache sweep failed: {e:?}");
+                    }
+                });
+            }
             Ok(())
         })
         // 关窗=隐藏驻留（FR-5.2 常驻面）：prevent_close 拦截销毁 + hide——退出唯一
