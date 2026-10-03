@@ -51,9 +51,17 @@ pub fn sweep_ttl(root: &Path, ttl: Duration, now: SystemTime) -> Result<SweepRep
         let mut removed_any = false;
         for fdir in MirrorCache::f_dirs(&v.dir)? {
             let freed = bin_bytes_in(&fdir)?;
-            fs::remove_dir_all(&fdir).map_err(SendError::CacheIo)?;
-            report.bytes_freed += freed;
-            removed_any = true;
+            match remove_dir_tolerant(&fdir)? {
+                RemoveOutcome::Removed => {
+                    // 只记本方实际删除的释放字节：并发方已删者记在并发方时点，禁双计
+                    report.bytes_freed += freed;
+                    removed_any = true;
+                }
+                // 并发方已删 = 数据确实消失，计入本会话摘除
+                RemoveOutcome::Gone => removed_any = true,
+                // delete-pending/占用中间态：本会话不计数，留给下一轮治理周期重试
+                RemoveOutcome::Busy => {}
+            }
         }
         // 只计真删了数据目录的会话：纯 state.json 残壳重复扫不虚增计数
         if removed_any {
@@ -89,10 +97,21 @@ pub fn enforce_cap(
         if total <= cap {
             break;
         }
-        fs::remove_dir_all(&v.dir).map_err(SendError::CacheIo)?;
-        total -= v.bytes;
-        report.evicted_sessions += 1;
-        report.bytes_freed += v.bytes;
+        match remove_dir_tolerant(&v.dir)? {
+            // NotFound = 已被并发方删除：按契约「可计为已驱逐」（终态一致），释放字节
+            // 仅记在本方实际删除时点防双计
+            RemoveOutcome::Removed => {
+                report.bytes_freed += v.bytes;
+                report.evicted_sessions += 1;
+                total -= v.bytes;
+            }
+            RemoveOutcome::Gone => {
+                report.evicted_sessions += 1;
+                total -= v.bytes;
+            }
+            // delete-pending/占用：目录仍在——不计数不扣总，下轮重试
+            RemoveOutcome::Busy => {}
+        }
     }
     Ok(report)
 }
@@ -123,8 +142,12 @@ pub fn evict_for_space(
         return Ok(0);
     }
     for v in candidates {
-        fs::remove_dir_all(&v.dir).map_err(SendError::CacheIo)?;
-        evicted += 1;
+        // Gone = 并发方已删：同样计入驱逐数（契约「可计为已驱逐」；本面无 bytes 报表）；
+        // Busy = delete-pending/占用：跳过不计，继续下一候选
+        match remove_dir_tolerant(&v.dir)? {
+            RemoveOutcome::Removed | RemoveOutcome::Gone => evicted += 1,
+            RemoveOutcome::Busy => {}
+        }
         // 逐个复测：达标即停（契约矩阵「删除并复测」逐字）
         if available_space_ok(root, need)? {
             break;
@@ -149,13 +172,48 @@ use std::path::PathBuf;
 fn scan_sessions(root: &Path) -> Result<Vec<Victim>, SendError> {
     let rd = match fs::read_dir(root) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        // NotFound = 缺失根（启动先于首次 mkdir）；PermissionDenied = delete-pending
+        // 窗口：同按空集处理（审查修复 1/2 同面）
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(SendError::CacheIo(e)),
     };
     let mut out = Vec::new();
     for entry in rd {
-        let entry = entry.map_err(SendError::CacheIo)?;
-        if !entry.file_type().map_err(SendError::CacheIo)?.is_dir() {
+        // 迭代/取类型两步之间目录项被并发方整目录删走（Unix fstatat 即 ENOENT；
+        // Windows delete-pending 即 ACCESS_DENIED）= 跳过该项而非上抛（审查修复 1
+        // 同面：删除方已计数，终态一致）
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                break;
+            }
+            Err(e) => return Err(SendError::CacheIo(e)),
+        };
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(SendError::CacheIo(e)),
+        };
+        if !ft.is_dir() {
             continue;
         }
         let p = entry.path();
@@ -163,7 +221,16 @@ fn scan_sessions(root: &Path) -> Result<Vec<Victim>, SendError> {
             // state.json 非常规文件（目录/符号链接残骸）：视同无，不触碰防误删
             Ok(m) if m.is_file() => m,
             Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // NotFound = 目录刚被并发方删走；PermissionDenied = delete-pending 窗口：
+            // 本轮视作不可扫描（stat 不了 = 不触碰），下轮重扫
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
             Err(e) => return Err(SendError::CacheIo(e)),
         };
         // mtime 取 fs::metadata().modified()（brief 逐字：候选判定唯一时钟源）
@@ -191,10 +258,39 @@ fn expired(mtime: SystemTime, ttl: Duration, now: SystemTime) -> bool {
     }
 }
 
-/// fs2 可用空间复测（R-6 跨平台实证面，ensure_space 同源依赖）。
+/// fs2 可用空间复测（R-6 跨平台实证面，ensure_space 同源依赖）。root 不存在（
+/// default_cache_root 纯派生不 mkdir，MirrorCache::new 在 evict 之后才建目录）=
+/// 无候选可驱逐 → 短路 false，evict_for_space 走空候选集提前 Ok(0)——全新环境首送
+/// 零噪声（审查修复 2：禁打 "pre-send evict failed" 假警）。
 fn available_space_ok(root: &Path, need: u64) -> Result<bool, SendError> {
-    let avail = fs2::available_space(root).map_err(SendError::CacheIo)?;
-    Ok(avail >= need)
+    match fs2::available_space(root) {
+        Ok(avail) => Ok(avail >= need),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(SendError::CacheIo(e)),
+    }
+}
+
+/// 整目录删除的并发容错边（审查修复 1）三态：NotFound = 已被并发清扫线程/首送 evict
+/// 删除（双写同一 TTL 外目录的后到方），按契约「可计为已驱逐」继续而非上抛停摆；
+/// PermissionDenied = Windows delete-pending 句柄窗口（并发方 RemoveDirectory 后句柄
+/// 未落，后到方 open 即 ACCESS_DENIED，回归用例实测）——同为并发清理中间态，跳过
+/// 留待下轮治理周期；其余错误仍上抛。
+enum RemoveOutcome {
+    /// 本方实际删除（计驱逐 + 记释放字节）。
+    Removed,
+    /// 并发方已删，终态消失（计驱逐；释放字节记在并发方时点防双计）。
+    Gone,
+    /// delete-pending/瞬时占用（跳过不计数，目录若仍在由下轮重试）。
+    Busy,
+}
+
+fn remove_dir_tolerant(dir: &Path) -> Result<RemoveOutcome, SendError> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(RemoveOutcome::Removed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoveOutcome::Gone),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(RemoveOutcome::Busy),
+        Err(e) => Err(SendError::CacheIo(e)),
+    }
 }
 
 #[cfg(test)]
@@ -305,6 +401,11 @@ mod tests {
 
     /// 用例三（brief 逐字）：驱逐候选排除自身（self 目录零触碰）；全 fresh 时 Ok(0)；
     /// 空间永不判错——候选耗尽仍不足也 Ok（空间最终判定不在本函数）。
+    ///
+    /// 驱逐臂 need 用 u64::MAX 而非 brief 的 avail+40：并行测试套件中其他用例创建/
+    /// 清理 temp 会让可用空间毫秒级上抬超 40B 余量，evict 首测即达标 → Ok(0) 假绿/
+    /// 假红抖动（实测复现）；u64::MAX 恒不可满足 → 恰驱逐全部非 self 候选（此处=1），
+    /// 断言集与 brief 同值且零空间测量依赖。
     #[test]
     fn space_eviction_excludes_self_and_ttl_fresh() {
         let root = temp_root("space-evict");
@@ -315,8 +416,7 @@ mod tests {
         // 同龄同被排除恰证明名字排除优先成立）
         let m_max = state_mtime(&root, "zz-self").max(state_mtime(&root, "aa-other"));
         let now = m_max + Duration::from_secs(8 * 24 * 3600);
-        let need = fs2::available_space(&root).unwrap() + 40;
-        let evicted = evict_for_space(&root, "zz-self", need, MIRROR_TTL, now).unwrap();
+        let evicted = evict_for_space(&root, "zz-self", u64::MAX, MIRROR_TTL, now).unwrap();
 
         assert_eq!(evicted, 1, "exactly the non-self expired dir is evicted");
         assert!(!other_bin.exists());
@@ -325,14 +425,8 @@ mod tests {
         assert_eq!(fs::read(&self_bin).unwrap(), vec![0xAAu8; 80]);
 
         // 全 fresh（now 不平移）→ 零候选 → Ok(0)，现存目录零触碰（brief 逐字）
-        let evicted = evict_for_space(
-            &root,
-            "zz-self",
-            fs2::available_space(&root).unwrap() + 40,
-            MIRROR_TTL,
-            SystemTime::now(),
-        )
-        .unwrap();
+        let evicted =
+            evict_for_space(&root, "zz-self", u64::MAX, MIRROR_TTL, SystemTime::now()).unwrap();
         assert_eq!(evicted, 0, "all-fresh root must evict nothing");
 
         // 候选耗尽仍不足（need=u64::MAX）→ Ok 而非 Err：空间判定归引擎 ensure_space
@@ -430,5 +524,99 @@ mod tests {
             !impl_src.contains(&needle_b),
             "cache_gov impl must not reference in-flight chunk files anywhere"
         );
+    }
+
+    /// 修复轮 MEDIUM（审查 1）：启动清扫线程与首送 evict 并发删同一 TTL 外目录——
+    /// 后到方对已消失目录曾按 CacheIo 上抛停摆。回归形态：双线程并发 evict 同一 root
+    /// （need=u64::MAX 逼双方走完全部候选），断言双方 Ok、合计驱逐 ≥ 目录数（每目录
+    /// 至少被「先列出它的扫描方」计 1——删除只由列出方发起，故每目录最少计一次）、
+    /// root 下会话目录清零。
+    #[test]
+    fn concurrent_eviction_double_delete_tolerated() {
+        let root = temp_root("concurrent-evict");
+        const N: usize = 4;
+        for name in ["cc-a", "cc-b", "cc-c", "cc-d"] {
+            make_session(&root, name, 80);
+        }
+        let m_max = ["cc-a", "cc-b", "cc-c", "cc-d"]
+            .iter()
+            .map(|n| state_mtime(&root, n))
+            .max()
+            .unwrap();
+        let now = m_max + Duration::from_secs(8 * 24 * 3600);
+
+        let r0 = root.clone();
+        let r1 = root.clone();
+        let h0 =
+            std::thread::spawn(move || evict_for_space(&r0, "none", u64::MAX, MIRROR_TTL, now));
+        let h1 =
+            std::thread::spawn(move || evict_for_space(&r1, "none", u64::MAX, MIRROR_TTL, now));
+        let mut total = h0.join().unwrap().expect("thread 0 must be Ok");
+        total += h1.join().unwrap().expect("thread 1 must be Ok");
+        assert!(
+            total >= N,
+            "each dir counted at least by its first scanner, got {total}"
+        );
+        for name in ["cc-a", "cc-b", "cc-c", "cc-d"] {
+            assert!(!root.join(name).exists(), "{name} must be gone");
+        }
+        assert!(root.is_dir(), "root itself must survive");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 修复轮 LOW（审查 3）：用例二双键同指零判别——反向构造：zz 先建（mtime 老）、
+    /// aa 后建（mtime 新），mtime 主键必须压过字典序（aa < zz）驱逐 zz。
+    #[test]
+    fn cap_eviction_mtime_primary_key_beats_name_order() {
+        let root = temp_root("cap-mtime-key");
+        make_session(&root, "zz", 80);
+        // 300ms ≈ 20× NTFS 时间戳粒度：保证 mtime 严格递增（前提断言守门，非静默）
+        std::thread::sleep(Duration::from_millis(300));
+        make_session(&root, "aa", 80);
+        let m_zz = state_mtime(&root, "zz");
+        let m_aa = state_mtime(&root, "aa");
+        assert!(
+            m_aa > m_zz,
+            "precondition: later creation must have later mtime"
+        );
+
+        let now = m_aa.max(m_zz) + Duration::from_secs(8 * 24 * 3600);
+        let report = enforce_cap(&root, 100, MIRROR_TTL, now).unwrap();
+
+        assert!(
+            !root.join("zz").exists(),
+            "mtime primary key: older dir wins over lexicographically-first dir"
+        );
+        assert!(root.join("aa").is_dir(), "newer dir survives at cap");
+        assert_eq!(report.evicted_sessions, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 修复轮 LOW（审查 2）：cache_root 不存在（default_cache_root 纯派生不 mkdir，
+    /// MirrorCache::new 在 evict 之后才建目录）——三入口全 Ok 空结果、evict Ok(0)、
+    /// 零副作用（根不得被顺手创建），全新环境首送零噪声路径。
+    #[test]
+    fn missing_cache_root_evicts_nothing_quietly() {
+        // 不经 temp_root：本用例前提就是根不存在（进程 id 命名防并行互踩）
+        let root =
+            std::env::temp_dir().join(format!("afsend-t3-gov-{}-missing", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        assert!(!root.exists(), "precondition: root must be absent");
+
+        let now = SystemTime::now();
+        let report = sweep_ttl(&root, MIRROR_TTL, now).unwrap();
+        assert_eq!(
+            report,
+            SweepReport {
+                ttl_removed_data_dirs: 0,
+                evicted_sessions: 0,
+                bytes_freed: 0
+            }
+        );
+        let report = enforce_cap(&root, 1, MIRROR_TTL, now).unwrap();
+        assert_eq!(report.evicted_sessions, 0);
+        let evicted = evict_for_space(&root, "any", u64::MAX, MIRROR_TTL, now).unwrap();
+        assert_eq!(evicted, 0, "missing root = no candidates, quiet Ok(0)");
+        assert!(!root.exists(), "evict must not create the missing root");
     }
 }
