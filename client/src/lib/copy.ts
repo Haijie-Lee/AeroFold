@@ -53,6 +53,9 @@ export const CODE_TEXT: Record<string, string> = {
   KEY_INVALID: "密钥无效或已过期", // keys.go:197 403（rotate 腿）
   KEY_ALREADY_USED: "密钥已被使用", // pair.go:396/sessions.go:244 409（GUI 验收 FI-4）
   SESSION_STATE_CONFLICT: "会话状态冲突", // relayoffer_handler.go:138 409（GUI 验收 FI-5 审查）
+  // 壳内本地态码（PC-02 C6 checkup_cmd_error——非契约码，IDENTITY_MISSING 判例同位）
+  CHECKUP_CANCELLED: "体检已取消", // checkup.rs Cancelled 臂（用户取消/令牌施放）
+  CHECKUP_COOLDOWN: "体检冷却中，请稍后再试", // checkup.rs CooldownActive 臂（冷却门禁）
 };
 
 /** phaseText：相位中文，未命中回退原串。 */

@@ -4,7 +4,7 @@ import Button from "../components/ui/Button";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import SessionCard from "../components/session/SessionCard";
 import AwaitingConsentDialog from "../components/session/AwaitingConsentDialog";
-import { useSenderStore, useSessionStore } from "../state/store";
+import { useAppStore, useSenderStore, useSessionStore } from "../state/store";
 import { pair, pairPrepare } from "../lib/api/rest";
 import {
   isTauri,
@@ -23,7 +23,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 
 /* 发送屏：hifi.html #sub-send 骨架保真 + U-UI-03 真数据接线
-   （拖拽负路径/在线门控/发起配对；链路体检按钮保持置灰 = 挂起②） */
+   （拖拽负路径/在线门控/发起配对；链路体检入口已解封=PC-02 C7：在线才亮+transferring 置灰） */
 
 const MAX_FILES = 9;
 const MSG_TOO_MANY = "单次最多 9 个文件";
@@ -150,6 +150,8 @@ export function SendScreen() {
   const setNeedConfirm = useSenderStore((s) => s.setNeedConfirm);
 
   const receiverOnline = useSessionStore((s) => s.receiverOnline);
+  const sessionState = useSessionStore((s) => s.state);
+  const setView = useAppStore((s) => s.setView);
 
   const [dragOver, setDragOver] = useState(false);
   const [rejectMsg, setRejectMsg] = useState<string | null>(null);
@@ -703,11 +705,20 @@ export function SendScreen() {
               flexWrap: "wrap",
             }}
           >
-            <Button variant="default" disabled>
-              网络体检
+            {/* 体检入口解封（PC-02 C7/UI-17，FR-9.2）：对端在线才亮；transferring 硬置灰
+                （F-1：30s 全速探针与在途传输争带宽——主防线=UI 置灰，同 CheckupScreen 运行钮） */}
+            <Button
+              variant="default"
+              data-demo="checkup-entry"
+              disabled={!receiverOnline || sessionState === "transferring"}
+              onClick={() => setView("checkup")}
+            >
+              测试传输通道
             </Button>
             <span style={{ fontSize: "var(--fs-12)", color: "var(--color-text-secondary)" }}>
-              链路体检暂不可用（诊断接口未接入）；未体检时发送后自动探测路径
+              {sessionState === "transferring"
+                ? "传输进行中：体检已锁定（全速探针会与在途传输争带宽）"
+                : "对端在线可用；体检结果 30 分钟内作为选路先验。未体检时发送后自动探测路径"}
             </span>
           </div>
           <div
