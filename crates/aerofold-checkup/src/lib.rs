@@ -79,9 +79,8 @@ impl std::error::Error for CheckupError {
     }
 }
 
-/// 体检入参（plan 契约矩阵行逐字落位）。`cands` 元素类型 CandProbe 为 C3 契约，
-/// 本任务最小占位（空结构）——CheckupOptions 逐字引用了它，无法不声明而编译；
-/// 字段族由 C3 定义，本任务不抢。
+/// 体检入参（plan 契约矩阵行逐字落位）。`cands` 元素类型 CandProbe 携
+/// `probe_port: Option<u16>`（None=对端未公告探针口，Layer B 不探测该候选）。
 #[derive(Debug)]
 pub struct CheckupOptions {
     pub session_tag: [u8; 16],
@@ -234,25 +233,42 @@ pub async fn run_checkup(
     if !opts.layer_a_only {
         // Layer B（C3）：tag=CheckupOptions.session_tag 透传（与 probe_responder
         // expected_tag 同源——recv_answer.rs:373 demux_tag(&sid)，壳注入同值）；
-        // Ta/预算 = 生产常量（契约 Ta=50ms 错峰 / 总预算 10s 硬顶）
-        let results = layer_b::probe_candidates(
-            &opts.cands,
-            opts.session_tag,
-            layer_b::LAYER_B_TA,
-            layer_b::LAYER_B_BUDGET,
-            &cancel,
-        )
-        .await;
+        // Ta/预算 = 生产常量（契约 Ta=50ms 错峰 / 总预算 10s 硬顶）。
+        // UDP 面门（C3 审查 M-2）：Layer A 已判 udp_outbound=false 时跳过探测——
+        // 候选保持 undetermined 且不计预算耗尽（本端环境故障≠预算耗尽，FR-9.3
+        // 归因不混淆；layer_b 内 bind 失败同为双错罕见残余，见其注释）。
+        let results = if layer_a.udp_outbound {
+            layer_b::probe_candidates(
+                &opts.cands,
+                opts.session_tag,
+                layer_b::LAYER_B_TA,
+                layer_b::LAYER_B_BUDGET,
+                &cancel,
+            )
+            .await
+        } else {
+            opts.cands
+                .iter()
+                .map(|c| CandResult {
+                    addr: c.addr,
+                    reachable: None,
+                    rtt_ms: None,
+                    punch_time_ms: None,
+                })
+                .collect()
+        };
         if cancel.is_cancelled() {
             return Err(CheckupError::Cancelled);
         }
         // budget_exhausted 派生：有探针口的候选仍未决 = 预算耗尽未决（probe_port=None
-        // 的「未公告」候选同为 None 但不占此式；zip 按位对齐 probe_candidates 等长同序契约）
-        let budget_exhausted = opts
-            .cands
-            .iter()
-            .zip(results.iter())
-            .any(|(c, r)| c.probe_port.is_some() && r.reachable.is_none());
+        // 的「未公告」候选同为 None 但不占此式；zip 按位对齐 probe_candidates 等长同序
+        // 契约）。UDP 面死门下不计（C3 审查 M-2：环境故障不冒充预算耗尽）。
+        let budget_exhausted = layer_a.udp_outbound
+            && opts
+                .cands
+                .iter()
+                .zip(results.iter())
+                .any(|(c, r)| c.probe_port.is_some() && r.reachable.is_none());
         let layer_b_report = LayerBReport {
             results,
             budget_exhausted,

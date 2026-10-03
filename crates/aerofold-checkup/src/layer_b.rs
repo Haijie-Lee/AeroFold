@@ -82,7 +82,10 @@ pub async fn probe_candidates(
     }
     let sock = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
         Ok(s) => s,
-        // 本端 socket 建不出=环境故障，非任何候选的可达性事实——全体保持 None
+        // 本端 socket 建不出=环境故障，非任何候选的可达性事实——全体保持 None。
+        // 双错罕见残余：run_checkup 已按 Layer A udp_outbound 前置跳过本层
+        // （C3 审查 M-2），至此仍 bind 失败=刚才能发现在不能发，budget 归因
+        // 由 lib.rs 门控兜住，此处不重复判。
         Err(_) => return results,
     };
 
@@ -346,14 +349,17 @@ mod tests {
             "first-packet spacing {gap:?} must be ≥ ta-slop"
         );
         // 全发送相位：3 eligible×8 包 round-robin，mock_a 末包在第 21 拍——跨 21ta 禁突发
-        // （守卫作用域收窄：MutexGuard 禁跨 await——clippy await_holding_lock 判例）
+        // （守卫作用域收窄：MutexGuard 禁跨 await——clippy await_holding_lock 判例）。
+        // slop=整拍：stamps 是 mock 接收侧时戳，首包到达抖动（并行负载实测 ~13ms）
+        // 会压缩量程——发送侧绝对锚保证真 span≥21ta，此处容忍首戳一拍抖动；
+        // 真突发（无节拍）span 塌到 ≪20ta 仍必炸，守卫不损（C3 审查后抖动实证修）。
         let span = {
             let sa = stamps_a.lock().unwrap();
             sa[PROBE_PACKETS - 1] - sa[0]
         };
         assert!(
-            span >= ta * 21 - slop,
-            "paced span {span:?} must cover 21 slots of {ta:?}"
+            span >= ta * 21 - ta,
+            "paced span {span:?} must cover 21 slots of {ta:?} (1-slot arrival slop)",
         );
 
         // ⑥ undetermined：deadline(300ms) 先于逐候选 2.5s 耗尽 → None，且不等满静默窗
