@@ -1,6 +1,6 @@
 # AeroFold API 契约 v1.8（定版）
 
-> 版本：v1.8（2026-10-03，PC-02 REVISION/MINOR：§3.6 candidates 载荷增可选 `probe_port`——体检探针端口随候选交换，1-65535 域校验入契）
+> 版本：v1.8（2026-10-03，PC-02 REVISION/MINOR：§3.6 candidates 载荷增可选 `probe_port`——体检探针端口随候选交换，1-65535 域校验入契；§3.9 新增 `POST /checkup/relay-offer`——体检伪会话票对端点，C9）
 > 版本：v1.7（2026-10-03，PC-01 REVISION/MINOR：§3.6 resume-state file_id 查表收紧——M1 纯转发→归属校验，404/400 负例三入契）
 > 版本：v1.6（2026-10-02，SEC-05 MINOR：§2.2 新增 AUTH_FAILED（服务间内部面）/§3.6 relay-usage recorded=false 权威取代行为注/新增 §3.10 internal relay-usage（服务间内部面，非客户端契约））
 > 版本：v1.5（2026-10-02，SEC-02：§2.2 PAYLOAD_TOO_LARGE 语义扩展与新增 DEVICE_REVOKED/§2.3 IP 限额同步 200/§3.2 register 吊销语义）
@@ -176,6 +176,7 @@
 | `POST` | `/diag/checks` | 发起体检：`{profile:"quick"\|"standard"\|"deep", include_relay_baseline?:bool}`（`include_relay_baseline` 默认 `false`，用户显式开启，D17）→ `{check_id, est_bytes, est_seconds}`；深度档且蜂窝网络 → 服务端标记 `need_confirm:true`（FR-9.11/C10），客户端须二次确认后 WS 才会推 `diag.started` |
 | `GET` | `/diag/checks/{id}` | 查询体检结果快照：`{check_id, status, recommended_path, bottleneck, uplink_mbps, downlink_mbps, est_seconds, probe_bytes:{up,down,via_relay}, nat_type}`；`nat_type` ∈ `nat1\|nat2\|nat3\|nat4\|unknown`（MINOR 兼容增量——客户端须忽略未知响应字段，§0；来源 = U-M2-04 diag NAT 分类） |
 | `GET` | `/diag/policy` | 服务端下发体检默认档位与单设备中继流量配额（SRS §8.2）：`{default_profile, relay_quota_bytes, cellular_confirm_required}` |
+| `POST` | `/checkup/relay-offer` | 体检中继对照腿取票（PC-02 C9，2026-10-03 首载）：`{session_id}`（须为本设备当事方的既有会话）→ `200 {relay_urls:[...], host_ticket, guest_ticket}`——**checkup 伪会话票对**：服务端以 crypto/rand 新伪会话 id 经中继票 minter 同路派生 sid/fp（非真实会话凭证，票对双露合法；exp 短窗 ≤120s；伪 sid 与真实会话 sid 恒异——真实会话票面不外露不变量保持，禁从真实会话 UUID 直铸双票）；`relay_urls` 与 `GET /sessions/{id}/relay-offer` 同源同构。错误：404 `SESSION_NOT_FOUND`（非当事方/会话不存在，不泄露存在性）；400 `VALIDATION_FAILED`（`session_id` 缺失，details.fields=["session_id"]）；429 `RATE_LIMITED`（每设备限流，§2.3 receiver 维）或 429 `QUOTA_EXCEEDED`（relayquota 门槛，双方任一超额即拒，details.left）；503 文本 `ticket key not configured`（票 key 未配） |
 
 > 请求体含 `peer_device_id`（string，对端设备 ID，必填——缺失 400 VALIDATION_FAILED，实测锚=TODO 2026-09-25 行）。
 > 体检分层进度、单路径结果与失败归因走 WS `diag.*` 事件（§4），REST 只做发起与查询——与 SRS「WS 以事件推送为主」形态一致。
@@ -259,6 +260,7 @@
 | 会话票据（§1） | §6.1.3、NFR-4.x |
 | tus 降级（§3.7） | C8、FR-10.x、§6.5 注记 |
 | 体检族（§3.9 + `diag.*`） | C7、C10、D17、FR-9.4、FR-9.11、§8.2 |
+| 体检伪会话票对端点（§3.9 `/checkup/relay-offer`） | FR-9.6～FR-9.8（Layer C 中继对照腿，PC-02） |
 | 降级叙事/前置确认（§4.2） | C8、FR-10.10、NFR-2.12～2.14 |
 | 限流（§2.3） | §6.1.2、NFR-4.3 |
 | 错误码 `QUOTA_EXCEEDED` | C10、§8.2 配额 |
@@ -283,4 +285,4 @@
 
 > 2026-10-03 PC-01（REVISION/MINOR）：§3.6 resume-state file_id 查表收紧（M1 纯转发→归属校验，404/400 负例三入契）。版本 v1.6→v1.7。
 
-> 2026-10-03 PC-02（REVISION/MINOR）：§3.6 candidates 载荷增可选 `probe_port`（体检探针端口随候选交换，PC-02 链路体检批；1-65535，缺省/0=缺席=现行为零语义变；域外 400 `VALIDATION_FAILED` details.fields=["probe_port"]，非整数走反序列化失败通用 400 形；kept 原文透传故 `connect.candidates` WS 载荷与 GET candidates 响应同形状携带）。版本 v1.7→v1.8。
+> 2026-10-03 PC-02（REVISION/MINOR）：§3.6 candidates 载荷增可选 `probe_port`（体检探针端口随候选交换，PC-02 链路体检批；1-65535，缺省/0=缺席=现行为零语义变；域外 400 `VALIDATION_FAILED` details.fields=["probe_port"]，非整数走反序列化失败通用 400 形；kept 原文透传故 `connect.candidates` WS 载荷与 GET candidates 响应同形状携带）；§3.9 新增 `POST /checkup/relay-offer` 体检伪会话票对端点（party+每设备限流+relayquota 门槛；crypto/rand 新伪会话 id 经同 minter 派生，exp≤120s 短窗，响应 `{relay_urls, host_ticket, guest_ticket}`；伪 sid 恒异于真实会话 sid——真实会话票面不外露不变量保持；非当事方 404 不泄露存在性）。版本 v1.7→v1.8。
