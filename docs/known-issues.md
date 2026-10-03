@@ -53,3 +53,4 @@
 | KI-043 | 2026-10-03 | PC-01 终审 fix 重审（收口后观察） | keyring.rs:19 doc 指针精度：「薄壳不测」裁定文本实存 commands.rs:269，新指针指向 testutil.rs（该文件无此裁定）——语义无误仅导航精度略降 | 文档 | 下次 docs 批或触及 keyring.rs 注释时顺手对齐 | open |
 | KI-044 | 2026-10-04 | PC-02 C10 审查 B①裁定 | 统一应答器 spawn 降级路径（derive_session_identity/from_std/endpoint 失败→死句柄）下 candidates POST 仍公告无监听者口：触发近零（确定性派生失败=本端环境故障）、后果自限（Layer B 误归因 Some(false) 而非 None，传输主面零损）——接受现况 | 边角降级 | 下次触及 recv_answer spawn 面或应答器生命周期单元：spawn 失败路径跳过公告（opts.probe_port 存活检查） | open |
 | KI-045 | 2026-10-04 | PC-02 C4B 复审 m-2 | echo_cap 用例对 FIN-vs-ApplicationClose 回归判别力有限（pump_recv total>0 的 Err 同样收场）——64MiB 到限关流路径已有 LIVE 面背书，单测面判别力弱 | 测试覆盖 | 下次触及 responder.rs 或 Layer C 测试面时强化（断言 close 帧错误码形态） | open |
+| KI-046 | 2026-10-04 | 通用文档批 scoped 重审范围外观察 | final-verify.md:7/:11 计数词「剥代理五件套」滞后——同句枚举已是 all_proxy+ALL_PROXY 六件（pre-existing，c902790 2026-09-28 引进口径），仅计数词未同步；本批已按六件口径写 dev-build-debug.md，权威件自身滞后 | 文档时效 | 下次触及 final-verify.md 的单元顺手把计数词改「六件套」 | open |
