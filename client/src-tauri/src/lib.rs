@@ -18,6 +18,9 @@ pub mod send_sessions;
 pub mod settings;
 // U-C-04 T2（C-4）：严格直连策略层（候选缓冲双结构 + T3 decide_connect 策略流）
 pub mod strict_direct;
+// PC-01 T4：测试专用 HTTP mock 单源（mock_http 三份收敛；无条件 pub——transport-quic
+// testutil 判例，生产路径禁用）
+pub mod testutil;
 // U-P-00 C-2（plan §4，KI-018b 对策）：PQ 共享装配模块（aws-lc-rs + X25519MLKEM768 置顶）
 pub mod tls_pq;
 

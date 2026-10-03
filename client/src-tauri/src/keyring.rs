@@ -370,8 +370,8 @@ pub fn start(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::test_http;
     use crate::rest::http_client_test;
+    use crate::testutil::spawn_server;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -604,7 +604,7 @@ mod tests {
             {"key_id":"k_cur","type":"temp","prefix":"Curr","created_at":"2026-09-27T09:00:00Z","expires_at":"2099-01-01T00:00:00Z","state":"active","rotated_from":null},
             {"key_id":"k_old","type":"temp","prefix":"OldA","created_at":"2026-09-27T08:00:00Z","expires_at":"2099-01-01T00:00:00Z","state":"active","rotated_from":"k_cur"}
         ],"cursor":""}"#;
-        let (base, log) = test_http::spawn_server(vec![(200, body.to_string())]).await;
+        let (base, log) = spawn_server(vec![(200, body.to_string())]).await;
         let dir = identity_dir("fetch", "tok-1");
         let k = fetch_current(&rest_for(&dir, &base))
             .await
@@ -625,7 +625,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_current_empty_list_returns_none() {
         let (base, _log) =
-            test_http::spawn_server(vec![(200, r#"{"keys":[],"cursor":""}"#.to_string())]).await;
+            spawn_server(vec![(200, r#"{"keys":[],"cursor":""}"#.to_string())]).await;
         let dir = identity_dir("fetchempty", "tok");
         assert!(fetch_current(&rest_for(&dir, &base))
             .await
@@ -639,7 +639,7 @@ mod tests {
     /// 按钮与后台轮换自此免疫死令牌。
     #[tokio::test]
     async fn fetch_current_401_refreshes_and_retries() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -676,7 +676,7 @@ mod tests {
     async fn rotate_key_body_shapes_and_response_parse() {
         let resp = r#"{"key":{"key_id":"k_new","type":"temp","prefix":"NewP","plaintext":"NewPlaintext1234","expires_at":"2099-01-01T00:00:00Z"},"old_key":{"key_id":"k_old","state":"grace"}}"#;
         for immediate in [true, false] {
-            let (base, log) = test_http::spawn_server(vec![(200, resp.to_string())]).await;
+            let (base, log) = spawn_server(vec![(200, resp.to_string())]).await;
             let dir = identity_dir("rotate", "tok-2");
             let k = rotate_key(&rest_for(&dir, &base), "k_old", immediate)
                 .await
@@ -700,7 +700,7 @@ mod tests {
     /// create 自举腿：body {"type":"temp","ttl_seconds":600}（钳面内）；201 响应明文随行
     #[tokio::test]
     async fn create_key_bootstrap_body_and_parse() {
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             201,
             r#"{"key_id":"k_boot","type":"temp","prefix":"Boot","plaintext":"BootPlaintext99","expires_at":"2099-01-01T00:00:00Z"}"#.to_string(),
         )])
@@ -729,7 +729,7 @@ mod tests {
             (Duration::from_secs(30), 60),
             (Duration::from_secs(7200), 3600),
         ] {
-            let (base, log) = test_http::spawn_server(vec![(
+            let (base, log) = spawn_server(vec![(
                 201,
                 r#"{"key_id":"k","type":"temp","prefix":"P","plaintext":"Plain0000","expires_at":"2099-01-01T00:00:00Z"}"#.to_string(),
             )])

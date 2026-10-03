@@ -357,8 +357,7 @@ mod ws_tests {
     async fn auth_frame_flat_three_keys_verifiable() {
         let dir = identity_dir("authframe");
         let (rest_base, _log) =
-            crate::commands::test_http::spawn_server(vec![(200, r#"{"nonce":"n1"}"#.to_string())])
-                .await;
+            crate::testutil::spawn_server(vec![(200, r#"{"nonce":"n1"}"#.to_string())]).await;
         let frames = Arc::new(StdMutex::new(Vec::new()));
         let ws_addr = spawn_ws(vec![Directive::AuthOk], frames.clone(), default_beats()).await;
 
@@ -408,7 +407,7 @@ mod ws_tests {
     #[tokio::test]
     async fn heartbeat_interval_bounded() {
         let dir = identity_dir("beats");
-        let (rest_base, _log) = crate::commands::test_http::spawn_server(vec![
+        let (rest_base, _log) = crate::testutil::spawn_server(vec![
             (200, r#"{"nonce":"n1"}"#.to_string()),
             (200, r#"{"nonce":"n2"}"#.to_string()),
         ])
@@ -453,7 +452,7 @@ mod ws_tests {
     #[tokio::test]
     async fn reconnect_emits_offline_online() {
         let dir = identity_dir("reconnect");
-        let (rest_base, _log) = crate::commands::test_http::spawn_server(vec![
+        let (rest_base, _log) = crate::testutil::spawn_server(vec![
             (200, r#"{"nonce":"n1"}"#.to_string()),
             (200, r#"{"nonce":"n2"}"#.to_string()),
         ])
@@ -491,7 +490,7 @@ mod ws_tests {
     #[tokio::test]
     async fn challenge_401_emits_offline_and_errors() {
         let dir = identity_dir("c401");
-        let (rest_base, _log) = crate::commands::test_http::spawn_server(vec![(
+        let (rest_base, _log) = crate::testutil::spawn_server(vec![(
             401,
             r#"{"error":"DEVICE_AUTH_FAILED","message":"device not found or revoked"}"#.to_string(),
         )])

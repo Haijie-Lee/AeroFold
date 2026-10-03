@@ -1004,7 +1004,7 @@ mod tests {
     /// 挂载（应答器只验路径与 body）。应答 200 → Ok 恰一次 POST。
     #[tokio::test]
     async fn usage_post_single_success() {
-        let (base, log) = crate::commands::test_http::spawn_server(vec![(
+        let (base, log) = crate::testutil::spawn_server(vec![(
             200,
             r#"{"quota_bytes":0,"used":9,"left":0,"unlimited":true}"#.to_string(),
         )])
@@ -1030,7 +1030,7 @@ mod tests {
     /// C-5 重试：两次 500 后第三次 200（backoffs 毫秒级注入）→ Ok 恰 3 次连接。
     #[tokio::test]
     async fn usage_retry_succeeds_within_budget() {
-        let (base, log) = crate::commands::test_http::spawn_server(vec![
+        let (base, log) = crate::testutil::spawn_server(vec![
             (500, "boom".to_string()),
             (500, "boom".to_string()),
             (200, "{}".to_string()),
@@ -1047,7 +1047,7 @@ mod tests {
     /// usage-report-failed 的收口在 report_relay_usage（需 AppHandle，不入单测）。
     #[tokio::test]
     async fn usage_retry_exhausted_returns_err() {
-        let (base, log) = crate::commands::test_http::spawn_server(vec![
+        let (base, log) = crate::testutil::spawn_server(vec![
             (500, "e".to_string()),
             (500, "e".to_string()),
             (500, "e".to_string()),

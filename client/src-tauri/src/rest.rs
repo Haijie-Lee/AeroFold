@@ -373,10 +373,10 @@ pub(crate) fn http_client_test() -> reqwest::Client {
 mod tests {
     //! authed 统一层直测（2026-09-28 hotfix 七段）：三包装点 ⑭⑮⑱ 测的是「经统一层
     //! 后的核行为」，此处锁统一层本身的 401 重试/透传/头再生语义（mock = commands
-    //! ::test_http 手卷应答器）。
+    //! crate::testutil::spawn_server 手卷应答器）。
 
     use super::*;
-    use crate::commands::test_http;
+    use crate::testutil::spawn_server;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// 隔离身份目录：落盘带指定 token 的合法身份（authed 面现取 token 的供给源）。
@@ -399,7 +399,7 @@ mod tests {
     /// 恰一次成功；重试 Bearer=新 token（首击=旧），共恰四请求；返回新 token。
     #[tokio::test]
     async fn authed_get_json_401_refreshes_and_retries_once() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
@@ -430,7 +430,7 @@ mod tests {
     /// 身份缺失 → IDENTITY_MISSING 且零出站。
     #[tokio::test]
     async fn authed_passthrough_non_401_and_identity_missing() {
-        let (base, log) = test_http::spawn_server(vec![(
+        let (base, log) = spawn_server(vec![(
             403,
             r#"{"error":"KEY_SLOT_LIMIT_REACHED","message":"fixed key slot limit reached"}"#
                 .to_string(),
@@ -461,7 +461,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let (base2, log2) = test_http::spawn_server(vec![]).await;
+        let (base2, log2) = spawn_server(vec![]).await;
         let rest2 = RestClient::with_identity(http_client_test(), &base2, &missing_dir);
         let err: CmdError = rest2
             .authed_get_json::<serde_json::Value>("/api/v1/receive/keys")
@@ -475,7 +475,7 @@ mod tests {
     /// 不同（401=未受理，重试按「新发起」出键，契约 §2.4）。
     #[tokio::test]
     async fn authed_headers_regenerated_per_attempt() {
-        let (base, log) = test_http::spawn_server(vec![
+        let (base, log) = spawn_server(vec![
             (
                 401,
                 r#"{"error":"DEVICE_AUTH_FAILED","message":"token expired"}"#.to_string(),
