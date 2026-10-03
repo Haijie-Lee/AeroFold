@@ -22,6 +22,10 @@ aerofold-transport = { path = "../aerofold-transport" }
 # 全部复用 transport-quic pub 常量与校验器，保持同构；rcgen 自签同参 ECDSA P-256）
 rustls = { workspace = true }
 rcgen = { workspace = true }
+# C5：path_profile.json 持久化序列化（两件均已在 [workspace.dependencies] 钉版——
+# aerofold-report 运行时依赖判例，零新版本零新外部依赖）
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 # C4 环回用例：fake_relay::start_piped 双腿管道（test-util feature 门控——生产构建

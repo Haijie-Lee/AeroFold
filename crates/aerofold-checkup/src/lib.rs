@@ -1,7 +1,8 @@
-//! aerofold-checkup —— 链路体检引擎 crate（PC-02 C2/C3/C4）：三层状态机骨架 + Layer A
-//! 本机画像（网卡/MTU/默认出口/UDP 出站+STUN RTT/RFC5780-lite NAT 分类/CGNAT+
-//! 多层启发）+ Layer B 逐候选探测（src/layer_b.rs）+ Layer C 双向测速+中继环回+
-//! 每秒分桶+冷却门禁（src/layer_c.rs，C4）。plan =
+//! aerofold-checkup —— 链路体检引擎 crate（PC-02 C2/C3/C4/C5）：三层状态机骨架 +
+//! Layer A 本机画像（网卡/MTU/默认出口/UDP 出站+STUN RTT/RFC5780-lite NAT 分类/
+//! CGNAT+多层启发）+ Layer B 逐候选探测（src/layer_b.rs）+ Layer C 双向测速+中继
+//! 环回+每秒分桶+冷却门禁（src/layer_c.rs，C4）+ path profile 持久化（src/profile.rs，
+//! C5：选路先验缓存，TTL 30min+失效四件，损坏静默弃）。plan =
 //! docs/plans/2026-10-03-pc02-link-checkup-plan.md；错误归因枚举对齐 FR-9.3。
 //!
 //! 零新外部依赖（workspace 钉版纪律）：STUN 编解码 crate 内自实现（src/stun.rs，
@@ -14,6 +15,7 @@ mod ifaces;
 mod layer_a;
 mod layer_b;
 mod layer_c;
+mod profile;
 mod responder;
 mod stun;
 
@@ -23,6 +25,7 @@ pub use layer_c::{
     bucketize, measure_direct, measure_relay_loop, Direction, QuicTarget, LAYER_C_DUR,
     LAYER_C_FAST_DUR,
 };
+pub use profile::{load_valid, save, PathProfile, PATH_PROFILE_FILE, PATH_PROFILE_TTL_MS};
 pub use responder::{probe_counts, UnifiedResponder};
 
 use std::net::SocketAddr;
