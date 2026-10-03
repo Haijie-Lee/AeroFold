@@ -24,10 +24,7 @@ impl MirrorCache {
     /// `..`/`/`/`:` 等一概不得进入文件系统路径）；san 化后为空则拒（空目录名会把 state.json
     /// 落到 cache_root 根，破坏 C-9 布局不变量，防御性拒绝而非静默降级）。
     pub fn new(root: &Path, session_id: &str) -> Result<Self, SendError> {
-        let session_id_san: String = session_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
+        let session_id_san = sanitize_session_id(session_id);
         if session_id_san.is_empty() {
             return Err(SendError::CacheIo(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -59,15 +56,7 @@ impl MirrorCache {
     pub fn mirrored_bytes(&self) -> Result<u64, SendError> {
         let mut total = 0u64;
         for fdir in Self::f_dirs(&self.session_dir())? {
-            for entry in fs::read_dir(&fdir).map_err(SendError::CacheIo)? {
-                let entry = entry.map_err(SendError::CacheIo)?;
-                let p = entry.path();
-                // 只计 .bin：崩在 tmp+rename 之间的 .tmp 半截不占口径
-                if p.extension().map(|e| e == "bin").unwrap_or(false) && p.is_file() {
-                    let len = entry.metadata().map_err(SendError::CacheIo)?.len();
-                    total += len;
-                }
-            }
+            total += bin_bytes_in(&fdir)?;
         }
         Ok(total)
     }
@@ -125,7 +114,8 @@ impl MirrorCache {
 
     /// 会话目录下全部 `f*` 子目录（名字以 'f' 起头且确为目录——与 mirror_chunk 的产物形态
     /// 互为镜像）；会话目录不存在 = 空集（cleanup/mirrored_bytes 的幂等边）。
-    fn f_dirs(session_dir: &Path) -> Result<Vec<PathBuf>, SendError> {
+    /// pub(crate)：cache_gov 扫描/清扫复用同一目录形态判定（T3），禁双副本漂移。
+    pub(crate) fn f_dirs(session_dir: &Path) -> Result<Vec<PathBuf>, SendError> {
         let rd = match fs::read_dir(session_dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -143,6 +133,32 @@ impl MirrorCache {
         }
         Ok(dirs)
     }
+}
+
+/// session_id san 化（C-9 防路径穿越）：剔除 `[A-Za-z0-9_-]` 外字符——服务端 id 是不
+/// 透明串，`..`/`/`/`:` 等一概不得进入文件系统路径。pub(crate) 供 MirrorCache::new 与
+/// cache_gov 驱逐路径两处复用（T3；过滤幂等，重复 san 化同值），壳外零暴露。
+pub(crate) fn sanitize_session_id(session_id: &str) -> String {
+    session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+/// `f*` 目录内 `*.bin` 字节和——镜像字节口径唯一落位点（cache.rs:59 原逻辑原样迁址）：
+/// 只计 `.bin`，崩在 tmp+rename 之间的半截不占口径。pub(crate) 供 cache_gov 的 cap 口径
+/// 与 freed 统计复用（T3），禁双副本漂移。
+pub(crate) fn bin_bytes_in(fdir: &Path) -> Result<u64, SendError> {
+    let mut total = 0u64;
+    for entry in fs::read_dir(fdir).map_err(SendError::CacheIo)? {
+        let entry = entry.map_err(SendError::CacheIo)?;
+        let p = entry.path();
+        if p.extension().map(|e| e == "bin").unwrap_or(false) && p.is_file() {
+            let len = entry.metadata().map_err(SendError::CacheIo)?.len();
+            total += len;
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]
