@@ -324,6 +324,8 @@ fn windows_cost_hint_raw() -> Option<u8> {
         over_data_limit: u8,
         roaming: u8,
     }
+    // 布局保险（C6 审查 LOW）：误按 1B/位域改声明时编译期即红，不再靠运行时 AV
+    const _: () = assert!(std::mem::size_of::<NlConnectivityHint>() == 12);
     #[link(name = "iphlpapi")]
     extern "system" {
         fn GetNetworkConnectivityHint(hint: *mut NlConnectivityHint) -> u32;
@@ -582,7 +584,11 @@ pub(crate) async fn checkup_run_core(
     progress: &(dyn Fn(CheckupProgress) + Send + Sync),
 ) -> Result<CheckupReportDto, CmdError> {
     let token = arm_checkup_token()?;
-    run_with_token(client, dir, server, session_id, deep, token, progress).await
+    // 清槽单点在 core 包络（Ok/Err 双路+一切早退 `?` 全覆盖——C6 审查 HIGH：
+    // 身份闸早退曾绕过深层清槽致槽泄漏恒 "already running"）
+    let out = run_with_token(client, dir, server, session_id, deep, token, progress).await;
+    clear_checkup_token();
+    out
 }
 
 /// 组装 + spawn + 终局面（占位清槽 Ok/Err 双路必达）。layer_a_only = session_id 空
@@ -639,9 +645,9 @@ pub(crate) async fn run_with_token(
         layer_a_only,
     };
     // run_checkup spawn 在 tokio 后续句柄上（tokio::spawn = Handle::current().spawn
-    // ——tauri async 命令运行于其 tokio 运行时）
+    // ——tauri async 命令运行于其 tokio 运行时）；终局清槽归 checkup_run_core
+    // 包络单点（见其注释）
     let joined = tokio::spawn(run_checkup_task(opts, token.clone())).await;
-    clear_checkup_token();
     match joined {
         Ok(Ok(report)) => {
             for p in progress_sequence(&report, layer_a_only) {
@@ -869,6 +875,32 @@ mod tests {
             ],
             "A running 起手 + Err 补发当前层 failed: {ev:?}"
         );
+        clear_checkup_token();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// C6 审查 HIGH：身份闸 `?` 早退不得泄漏取消槽——IDENTITY_MISSING 后再次
+    /// checkup_run_core 必须仍可起跑（同错重现），不得恒 "checkup already
+    /// running"（清槽单点移 checkup_run_core 包络后，一切早退路径全覆盖）。
+    #[tokio::test]
+    async fn identity_gate_failure_does_not_leak_slot() {
+        let _seq = test_seq().await;
+        let dir = temp_dir("idgate");
+        let client = test_client();
+        let log: EventLog = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..2 {
+            let err = checkup_run_core(
+                &client,
+                &dir,
+                "http://127.0.0.1:1",
+                "sess_probe_leak",
+                false,
+                &event_sink(&log),
+            )
+            .await
+            .expect_err("无身份会话模式必须显错");
+            assert_eq!(err.code, "IDENTITY_MISSING", "第{}次: {err:?}", i + 1);
+        }
         clear_checkup_token();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1365,6 +1397,12 @@ mod tests {
         )
         .await
         .expect("fast 档会话跑必须 Ok（空候选零 Layer C 出站）");
+        // G3/G4 纵深（C6 审查 LOW）：DTO 序列化本体不得携带会话标识面
+        let dto_json = serde_json::to_string(&dto).expect("DTO serde");
+        assert!(
+            !dto_json.contains("sess_save00000000001"),
+            "DTO 不得泄 sid: {dto_json}"
+        );
         // save 落盘锚（C6⑥）：文件在场 + exit_ip=default_route 直通 + digest 非空
         assert!(dir.join(PATH_PROFILE_FILE).exists(), "profile 必须落盘");
         let prof = load_valid(&dir, unix_ms(), dto.layer_a.default_route.as_deref())
