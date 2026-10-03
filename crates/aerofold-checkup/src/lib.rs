@@ -1,9 +1,9 @@
-//! aerofold-checkup —— 链路体检引擎 crate（PC-02 C2）：三层状态机骨架 + Layer A
+//! aerofold-checkup —— 链路体检引擎 crate（PC-02 C2/C3）：三层状态机骨架 + Layer A
 //! 本机画像（网卡/MTU/默认出口/UDP 出站+STUN RTT/RFC5780-lite NAT 分类/CGNAT+
-//! 多层启发）。plan = docs/plans/2026-10-03-pc02-link-checkup-plan.md 任务块 C2；
-//! 错误归因枚举对齐 FR-9.3。Layer B/C 函数面（probe_candidates/measure_direct/
-//! measure_relay_loop 及 CandProbe/CandResult 字段族）归 C3/C4——本 crate 只留
-//! 契约类型占位与 run_checkup 的 todo!() 段，不抢契约。
+//! 多层启发）+ Layer B 逐候选探测（src/layer_b.rs，C3 落地）。plan =
+//! docs/plans/2026-10-03-pc02-link-checkup-plan.md；错误归因枚举对齐 FR-9.3。
+//! Layer C 函数面（measure_direct/measure_relay_loop）归 C4——run_checkup 的
+//! Layer C 段仍为 todo!() 占位。
 //!
 //! 零新外部依赖（workspace 钉版纪律）：STUN 编解码 crate 内自实现（src/stun.rs，
 //! 协议参照 server/internal/stunobs/）；取消令牌为 tokio::sync::Notify 自封装
@@ -13,9 +13,13 @@
 mod cancel;
 mod ifaces;
 mod layer_a;
+mod layer_b;
 mod stun;
 
 pub use cancel::CancellationToken;
+pub use layer_b::{probe_candidates, PROBE_PACKETS};
+
+use std::net::SocketAddr;
 
 /// 无会话模式默认 STUN 面（契约：`pub const DEFAULT_STUN_SERVERS: &[&str]`）。
 ///
@@ -97,15 +101,32 @@ pub struct RelayLeg {
     pub rate_hint: Option<u16>,
 }
 
-/// Layer B candidates 探针参数（C3 契约，本任务最小占位——CheckupOptions 逐字
-/// 引用所致；字段族 C3 落地，见 lib.rs 头注「不抢契约」）。
+/// Layer B candidates 探针参数（plan 契约矩阵 Layer B 行逐字）。probe_port =
+/// 对端公告的体检探针口（C1 candidates 扩列随候选交换）；None = 对端未公告探针口
+/// → 该候选不发包不发计数，结果恒 reachable=None（归因「未公告」，与预算耗尽
+/// undetermined 同值不同因——见 CandResult doc）。
 #[derive(Debug, Clone, Copy)]
-pub struct CandProbe {}
+pub struct CandProbe {
+    pub addr: SocketAddr,
+    pub probe_port: Option<u16>,
+}
 
-/// Layer B candidate 探测结果（C3 契约，本任务最小占位——LayerBReport 逐字
-/// 引用所致；字段族 C3 落地）。
+/// Layer B candidate 探测结果（plan 契约矩阵 Layer B 行逐字）。
+/// reachable 三值语义：Some(true)=探针 ACK echo 命中（双向可达事实）；
+/// Some(false)=静默候选（逐候选 2.5s 窗内零 ACK）；None=undetermined，两种归因——
+/// ①probe_port=None（对端未公告，未探测）、②Layer B 总预算（10s 硬顶）耗尽未决。
 #[derive(Debug, Clone, Copy)]
-pub struct CandResult {}
+pub struct CandResult {
+    pub addr: SocketAddr,
+    pub reachable: Option<bool>,
+    /// 首发→首 ACK echo 往返时延（ms）。
+    pub rtt_ms: Option<u32>,
+    /// **纯预测值**（FR-9.12 doc 钉，plan C3 ④成文）：测量值同 rtt_ms，语义是
+    /// 「若此刻建链」的打洞耗时预测。探测走独立探针口，探测成功≠建链成功——
+    /// 正式 punch 的端口轮换会杀掉本次探测建立的 NAT 映射，「体检即预热」是错觉；
+    /// 报告面只可作量级参考，禁作建链承诺。
+    pub punch_time_ms: Option<u32>,
+}
 
 /// Layer A 本机画像（plan 契约矩阵行逐字落位）。
 #[derive(Debug)]
@@ -135,7 +156,8 @@ pub enum NatType {
     Unknown,
 }
 
-/// Layer B 报告（plan 契约矩阵行逐字落位；results 元素 = C3 占位，本任务恒空）。
+/// Layer B 报告（plan 契约矩阵行逐字落位）。budget_exhausted = deadline 到点仍有
+/// 未决候选（reachable=None 且 probe_port=Some——「未公告」候选不占此式）。
 #[derive(Debug)]
 pub struct LayerBReport {
     pub results: Vec<CandResult>,
@@ -186,11 +208,13 @@ pub(crate) fn cooldown_gate() -> Result<(), CheckupError> {
 
 /// 体检状态机入口（plan 契约行逐字：三层顺序 + Failed 短路 + Cancel 传播）。
 ///
-/// 骨架语义（C2）：
+/// 状态（C2 骨架 + C3 Layer B）：
 /// - Cancel 门前检先于冷却门——已取消的体检不应再报 CooldownActive（归因唯一性）；
 /// - Layer A 软失败（UDP 不通/STUN 不可达）不短路——诊断报告自带 UdpBlocked/Unknown
 ///   归因位承载；硬失败仅 Cancelled（Cancelled 传播见 src/layer_a.rs 各 await 点）；
-/// - Layer B/C 段 = todo!() 占位（C3/C4 落地）；layer_a_only=true 路径本任务全通。
+/// - Layer B = layer_b::probe_candidates 真调用（C3）；probe_candidates 契约返回
+///   Vec 无 Err 位，Cancelled 归因经取消位在此补（禁静默吞——layer_a 同纪律）；
+/// - Layer C 段 = todo!() 占位（C4 落地）；layer_a_only=true 路径本任务全通。
 pub async fn run_checkup(
     opts: CheckupOptions,
     cancel: CancellationToken,
@@ -208,9 +232,35 @@ pub async fn run_checkup(
     };
     let (layer_a, bytes_up_est, bytes_down_est) = layer_a::probe(&stun_servers, &cancel).await?;
     if !opts.layer_a_only {
-        // Layer B（candidates probe / direct-relay 竞速）= C3 落地；Layer C（双向
-        // 吞吐 + relay loop）= C4 落地。Failed 短路语义随两者错误面一并定义。
-        todo!("Layer B/C 由 C3/C4 落地")
+        // Layer B（C3）：tag=CheckupOptions.session_tag 透传（与 probe_responder
+        // expected_tag 同源——recv_answer.rs:373 demux_tag(&sid)，壳注入同值）；
+        // Ta/预算 = 生产常量（契约 Ta=50ms 错峰 / 总预算 10s 硬顶）
+        let results = layer_b::probe_candidates(
+            &opts.cands,
+            opts.session_tag,
+            layer_b::LAYER_B_TA,
+            layer_b::LAYER_B_BUDGET,
+            &cancel,
+        )
+        .await;
+        if cancel.is_cancelled() {
+            return Err(CheckupError::Cancelled);
+        }
+        // budget_exhausted 派生：有探针口的候选仍未决 = 预算耗尽未决（probe_port=None
+        // 的「未公告」候选同为 None 但不占此式；zip 按位对齐 probe_candidates 等长同序契约）
+        let budget_exhausted = opts
+            .cands
+            .iter()
+            .zip(results.iter())
+            .any(|(c, r)| c.probe_port.is_some() && r.reachable.is_none());
+        let layer_b_report = LayerBReport {
+            results,
+            budget_exhausted,
+        };
+        // Layer C（双向吞吐+中继环回）= C4 落地；落地前 full 档到此硬停（禁静默降级
+        // 成缺 Layer C 的「完整」报告——诚实呈现 FR-9.14）。Layer B 已决结果随 panic
+        // 消息带出（诊断可用）。
+        todo!("Layer C 由 C4 落地（Layer B 已决：{layer_b_report:?}）")
     }
     let meta = CheckupMeta {
         started_ms,
