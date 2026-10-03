@@ -5,8 +5,16 @@
    G3：消费 DTO=壳侧已封口面（checkup.rs tests 断言零 sid），本模块零新增标识字段。 */
 import type { CheckupReportDto } from "./api/invoke";
 
-/** 档位（meta.tier 同值域；tier="fast"|"deep" 契约）。 */
+/** UI 档位（radio/缺省勾选/确认闸本地词汇 fast|deep）。
+ *  注意：DTO meta.tier 是引擎值域 "fast"|"full"|"layer_a_only"（C4 三值），
+ *  与 UI 词汇不同——跨界面经 dtoTier() 归一（终审 Important-1：曾直比致
+ *  deep 档报告头错标「快速档」）。 */
 export type CheckupTier = "fast" | "deep";
+
+/** DTO 引擎 tier → UI 档位归一（full=深度档；layer_a_only/fast→快速档面）。 */
+export function dtoTier(tier: string): CheckupTier {
+  return tier === "full" ? "deep" : "fast";
+}
 
 /** 50MB 阈值（FR-9.13：待发总量<50MB 默认快速档、≥50MB 默认深度档；契约常量逐字）。 */
 export const DEEP_TIER_THRESHOLD_BYTES = 50 * 1024 * 1024;
@@ -261,7 +269,7 @@ export function recommendation(report: CheckupReportDto): { path: string; reason
     假精确；量级与 C4 dur 派生对齐：fast=10s 单向上行、deep=双向各 30s+环回+冷却）。 */
 export const TIER_COST_NOTE: Record<CheckupTier, string> = {
   fast: "快速档前置成本：约 10 秒单向上行满速探测，计量网络下预计消耗流量至多数十 MB。",
-  deep: "深度档前置成本：约 65 秒双向满速探测+中继环回对照，计量网络下预计消耗流量可达数百 MB。",
+  deep: "深度档前置成本：约 100 秒双向满速探测+中继环回对照（30 秒×3 顺序：双向两腿+环回，另 Layer A/B），计量网络下预计消耗流量可达数百 MB。",
 };
 
 /** 蜂窝/深度档二次确认闸：metered 且 deep 才弹（CostHint known=false 仍按计量处理
@@ -291,7 +299,7 @@ export function reportToHuman(report: CheckupReportDto): string {
   };
   const lines = [
     "== AeroFold 链路体检（人读） ==",
-    `档位：${report.meta.tier} · 用时 ${Math.round(report.meta.duration_ms / 1000)} 秒`,
+    `档位：${dtoTier(report.meta.tier) === "deep" ? "深度档" : "快速档"} · 用时 ${Math.round(report.meta.duration_ms / 1000)} 秒`,
     `[画像 Layer A] UDP 出站：${a.udp_outbound ? "通" : "停"} · NAT：${a.nat_type} · CGNAT：${boolCn(a.cgnat)} · MTU：${optCn(a.mtu, "")} · 信令 RTT：${optCn(a.signaling_rtt_ms, "ms")}`,
     `[路径 Layer B] 候选 ${b.results.length} 条（可达 ${reach.yes} · 不可达 ${reach.no} · 未定 ${reach.unknown}）· 预算耗尽：${boolCn(b.budget_exhausted)}`,
   ];

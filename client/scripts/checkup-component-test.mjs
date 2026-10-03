@@ -122,7 +122,7 @@ function report(over = {}) {
     meta: {
       started_ms: 0,
       duration_ms: 70000,
-      tier: "deep",
+      tier: "full",
       bytes_up_est: 30000,
       bytes_down_est: 30000,
     },

@@ -28,6 +28,7 @@ import {
   aggregateBuckets,
   confirmNeeded,
   decayNarrative,
+  dtoTier,
   defaultTier,
   diagnoseBottleneck,
   formatEta,
@@ -120,7 +121,7 @@ export function CheckupReportCard(props: { report: CheckupReportDto; pendingByte
       <div className="af-card-h">
         <span className="af-card-t">体检报告</span>
         <span className="af-tag">
-          {report.meta.tier === "deep" ? "深度档" : "快速档"} · 用时{" "}
+          {dtoTier(report.meta.tier) === "deep" ? "深度档" : "快速档"} · 用时{" "}
           {Math.round(report.meta.duration_ms / 1000)} 秒
         </span>
         <div className="af-card-h-right">
@@ -399,7 +400,7 @@ export function CheckupScreen() {
                 checked={tier === "deep"}
                 onChange={() => setTier("deep")}
               />
-              深度档（约 65 秒 · 双向+中继对照）
+              深度档（约 100 秒 · 双向+中继对照）
             </label>
           </div>
           {/* NFR-2.9：按档静态前置成本文案，无条件一行（选中档跟随切换） */}
