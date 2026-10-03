@@ -58,9 +58,9 @@ aerofold-send = { path = "../../crates/aerofold-send" }
 # U-R-02 T1（plan C-2 前置）：接收应答引擎 run_recv/RecvEvent 面接入；path 依赖禁写版本字段（同上判例）
 aerofold-recv = { path = "../../crates/aerofold-recv" }
 aerofold-wire = { path = "../../crates/aerofold-wire" }
-# PC-02 C4：体检应答半侧 CheckupResponder（recv_answer spawn 区挂载，probe_responder
-# 同判例）+ C6 的 run_checkup 发起面；C3 时挂 dev-dependencies（互喂测试），C4 起升格
-# 产品面（checkup_responder 为生产代码）；path 依赖禁写版本字段（同上判例）
+# PC-02 C4/C4B：体检应答半侧 UnifiedResponder（单 socket 同口分诊 punch 回显+QUIC，
+# recv_answer spawn 区挂载；probe_responder 已退役收编）+ C6 的 run_checkup 发起面；
+# C3 时挂 dev-dependencies（互喂测试），C4 起升格产品面；path 依赖禁写版本字段（同上判例）
 aerofold-checkup = { path = "../../crates/aerofold-checkup" }
 
 # U-P-00 C-2（spike 8a2072a 收编）：dev-dependencies 不进 cargo build（产品面零涟漪）；

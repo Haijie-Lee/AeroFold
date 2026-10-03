@@ -11,12 +11,13 @@
 //!
 //! 复用锚与同源：
 //! - punch codec 单源复用 = `aerofold_transport_quic::punch` encode/decode——与产品
-//!   应答面 probe_responder（client/src-tauri/src/probe_responder.rs:20）同 codec 面，
-//!   线协议 29B/37B 帧互通（互喂用例锁死于 src-tauri tests/probe_interop.rs）。
-//! - tag 同源 = [`crate::CheckupOptions::session_tag`] 透传，与 probe_responder
-//!   expected_tag 同为会话 punch tag（recv_answer.rs:373 demux_tag(&sid)，壳注入）。
-//! - 目标口 = 候选 IP + probe_port（探针应答面独立于候选口——probe_responder 自绑
-//!   独立 socket，与其 answer punch race socket 无关）。
+//!   应答面 UnifiedResponder 回显臂（client/src-tauri spawn 区，C4B 退役旧
+//!   probe_responder 后收编）同 codec 面，线协议 29B/37B 帧互通（互喂用例锁死于
+//!   src-tauri tests/probe_interop.rs）。
+//! - tag 同源 = [`crate::CheckupOptions::session_tag`] 透传，与应答面 expected_tag
+//!   同为会话 punch tag（recv_answer.rs:373 demux_tag(&sid)，壳注入）。
+//! - 目标口 = 候选 IP + probe_port（统一应答器自绑独立 socket 同口分诊——与其
+//!   answer punch race socket 无关）。
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
