@@ -8,9 +8,11 @@ package httpapi
 //
 // 校验链（序不可换——R-I3 同源排序纪律）：token 401 → 解码 400（decodeJSON 内置
 // 1MiB MaxBytesReader，SEC-02 形态，禁二次包裹）→ bytes_total≤0 400 →
-// LookupSIDMap 404 → GetParties 404（同码不泄露缺失阶段）→ RecordAuthoritative
-// （replace 语义，防双计——SEC-S4 核心）→ 200 {"recorded":<bool>}。PG 非查无错误
-// 如实 503——上报面不做 fail-open 假 200（relayusage.go 同口径）。
+// LookupSIDMap 404 → checkup 分支（C9B：伪会话登记命中 → 记 (伪会话 id,'checkup')
+// 独立幂等槽归 requester，跳过 GetParties）→ GetParties 404（同码不泄露缺失阶段）
+// → RecordAuthoritative（replace 语义，防双计——SEC-S4 核心）→ 200
+// {"recorded":<bool>}。PG 非查无错误如实 503——上报面不做 fail-open 假 200
+//（relayusage.go 同口径）。
 
 import (
 	"crypto/subtle"
@@ -62,6 +64,27 @@ func internalRelayUsageHandler(d sessionDeps, token string) http.HandlerFunc {
 				writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "unknown relay session", nil)
 				return
 			}
+			writeError(w, r, http.StatusServiceUnavailable, "INTERNAL_ERROR", "relay usage ledger unavailable", nil)
+			return
+		}
+		// C9B checkup 分支：第一跳命中且伪会话登记命中（TTL 内）→ 权威计量改记
+		// (伪会话 id,'checkup') 独立幂等槽、月账归 requester 设备，跳过 GetParties
+		//（伪会话 id 非真实会话，原路必 404；与真实 (真实会话,'relay') 槽物理隔离）。
+		// reporter='checkup' 扩 0005 闭集（'host'|'guest'|'diag'|'relay'|'checkup'，
+		// kind 维度单列=看板可分，FR-9.11）；Record 复用事件+月账同事务幂等双保险。
+		// 配额口径裁定（C9B 首跑核实）：事件入账制——checkup 字节入 requester 月配额
+		// 池，mint 侧仅 EvaluatePair 判定无预扣（既有 offer 消费面同构，防体检旁路）。
+		// 未命中新表 = 原路径零变（真实会话解析链不动）。
+		if requesterID, lookupErr := d.Pool.LookupCheckupRelayOffer(r.Context(), sessionID, time.Now().UTC()); lookupErr == nil {
+			recorded, recordErr := d.RelayQuota.Record(r.Context(), requesterID, sessionID, "checkup", req.BytesTotal, time.Now().UTC())
+			if recordErr != nil {
+				// 上报路径如实 503（账未落，m2relay 可重试——原路径同口径）
+				writeError(w, r, http.StatusServiceUnavailable, "INTERNAL_ERROR", "relay usage ledger unavailable", nil)
+				return
+			}
+			writeJSON(w, http.StatusOK, internalRelayUsageResponse{Recorded: recorded})
+			return
+		} else if !errors.Is(lookupErr, pgx.ErrNoRows) {
 			writeError(w, r, http.StatusServiceUnavailable, "INTERNAL_ERROR", "relay usage ledger unavailable", nil)
 			return
 		}

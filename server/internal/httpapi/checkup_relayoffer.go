@@ -8,6 +8,12 @@ package httpapi
 // 票面不外露」不变量；禁从真实会话 UUID 直铸双票，那才是泄漏）。响应恰三字段
 // {relay_urls, host_ticket, guest_ticket}，relay_urls 与 GET 面同源同构（同一
 // Service.URLs）。鉴权由路由装配处 auth.Middleware 承载。
+//
+// C9B 计量闭合：铸币成功时同请求路径落双行——checkup_relay_offers（伪会话登记，
+// internal relay-usage 解析链第二跳判定面）+ relay_sid_map 伪行（伪 sid→伪会话 id，
+// m2relay 上报第一跳素材）。禁令：伪行 session_id 列恒为伪会话 id，永不指真实
+// session_id——否则占 (真实会话,'relay') 幂等槽毁该会话权威计量（relayquota
+// RecordAuthoritative ON CONFLICT DO NOTHING）。
 
 import (
 	"crypto/rand"
@@ -21,6 +27,7 @@ import (
 	"github.com/Haijie-Lee/AeroFold/server/internal/obs"
 	"github.com/Haijie-Lee/AeroFold/server/internal/ratelimit"
 	"github.com/Haijie-Lee/AeroFold/server/internal/relayquota"
+	"github.com/Haijie-Lee/AeroFold/server/internal/session"
 )
 
 // checkupTicketTTL 体检伪会话票窗上界（brief 钉死 ≤120s：Layer C 30s 上界+冷却
@@ -60,9 +67,9 @@ func newCheckupPseudoSessionID() (string, error) {
 // resume-state「归属已确定后 Check」同位同款；404 不计数同口径）→ key 未配 503
 // 文本 `ticket key not configured`（GET 面同字面）→ relayquota 配额门槛（GET
 // relay-offer 逐字同款缺省/评估形态：「扣减」判例=既有 offer 消费面即 mint 时点
-// 判定，真实扣减仍在 usage 记账侧）→ 铸伪会话票对 → 200。无状态门槛：体检骑
-// accepted 起四态会话（plan 决策点 1），pending 亦可（对端在线由入口 UI 置灰
-// FR-9.2 承担，非本端点职责）。
+// 判定，真实扣减仍在 usage 记账侧）→ 铸伪会话票对 → 200。状态门槛（C9 审查
+// Minor ⑤折入，原「pending 亦可」裁定废止）：体检骑 accepted 起四态会话
+// （candidates 门同 idiom），pending/终态 → 404 同形。
 func checkupRelayOfferHandler(d sessionDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		deviceID, ok := authedDeviceID(w, r)
@@ -87,6 +94,15 @@ func checkupRelayOfferHandler(d sessionDeps) http.HandlerFunc {
 		if !ok {
 			return // 404 不计数（candidates/resume-state 同口径）
 		}
+		// 会话状态门槛（C9 审查 Minor ⑤折入）：candidates.go:207-211 判例同 idiom
+		// 四态开关——体检骑 accepted 起四态会话；pending/终态 → 404 同形（与查无/
+		// 非当事方同码，不泄露状态面），404 不计数同口径
+		switch rec.State {
+		case session.StateAccepted, session.StateConnecting, session.StateTransferring, session.StatePaused:
+		default:
+			writeError(w, r, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil)
+			return
+		}
 		// 每设备限流（brief 钉「每设备限流」）：KindReceiver 是 receiver 维窗口
 		// 计数（10/60s 全计数），pair accept 与 resume-state 已共享该桶——第三
 		// 消费者沿共享预算先例（更保守向：滥用更难非更易）。拒绝出口双维留痕
@@ -105,6 +121,10 @@ func checkupRelayOfferHandler(d sessionDeps) http.HandlerFunc {
 		}
 		if !d.RelayOffer.Configured() {
 			warnTicketKeyOnce()
+			// 业务拒绝记窗（C9 审查 Minor ⑥折入：resume-state 判例——业务拒绝均
+			// recordReceiverFailure；key 未配属服务侧缺陷暴露，窗上记该设备失败与
+			// GET 面同类暴露更宽的既有口径对齐，本处只对齐判例不扩 GET）
+			d.recordReceiverFailure(r, deviceID, now)
 			// GET relay-offer 同款：http.Error 纯文本（非 JSON 信封），同 m2relay 字面
 			http.Error(w, "ticket key not configured", http.StatusServiceUnavailable)
 			return
@@ -117,6 +137,9 @@ func checkupRelayOfferHandler(d sessionDeps) http.HandlerFunc {
 		}
 		if !v.Unlimited && v.Left <= 0 {
 			obs.CountRelayQuotaRejection("quota")
+			// 业务拒绝记窗（Minor ⑥同上：429 配额尽属归属已确定的业务拒绝——
+			// resume-state 判例「业务拒绝均记窗」）
+			d.recordReceiverFailure(r, deviceID, now)
 			writeError(w, r, http.StatusTooManyRequests, "QUOTA_EXCEEDED",
 				"relay quota exceeded for session party", map[string]any{"left": v.Left})
 			return
@@ -135,7 +158,7 @@ func checkupRelayOfferHandler(d sessionDeps) http.HandlerFunc {
 		}
 		minter := *d.RelayOffer
 		minter.TTL = checkupTicketTTL
-		_, hostTicket, guestTicket, _, err := minter.Pair(pseudoID)
+		pseudoSID, hostTicket, guestTicket, expiresAt, err := minter.Pair(pseudoID)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error", nil)
 			return
@@ -157,6 +180,18 @@ func checkupRelayOfferHandler(d sessionDeps) http.HandlerFunc {
 			if !d.recordIPSuccess(w, r, now) {
 				return
 			}
+		}
+		// C9B 计量闭合插行（与铸币同请求路径；置于成功留痕后——500 出口不留孤儿行，
+		// Pool 由路由挂载门保证在场，router.go checkup 组 mount 前置）。失败 warn 不
+		// 阻断主面（relayoffer GET/push 双点 sid_map 落库同款降级语义）——该伪会话
+		// 权威上报将走原路径 404→m2relay drop，与真实会话落库失败同构。次序=登记行
+		// 先落（第二跳判定面）、伪 sid_map 行后落（第一跳解析面）；session_id 列恒
+		// 伪会话 id（禁令：指真实 id 即占 (真实会话,'relay') 幂等槽毁权威计量）
+		if err := d.Pool.InsertCheckupRelayOffer(r.Context(), pseudoID, rec.ID, deviceID, expiresAt); err != nil {
+			slog.Warn("checkup relay offer insert failed", "session_id", rec.ID, "err", err)
+		}
+		if err := d.Pool.InsertSIDMap(r.Context(), pseudoSID, pseudoID); err != nil {
+			slog.Warn("relay sid map insert failed", "session_id", rec.ID, "err", err)
 		}
 		obs.CountRelayOffer("minted")
 		writeJSON(w, http.StatusOK, checkupRelayOfferResponse{
