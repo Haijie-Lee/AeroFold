@@ -167,6 +167,15 @@ where
     // poll_shutdown 旧注记自证形态）→ 发端 VerifyWait 收 4002 → SendError::Io 误报。
     // shutdown=排干写管道再 close；失败不改写 recv 终态（传输已完整，关闭尽力而为）。
     let _ = wr.shutdown().await;
+    // 收尾宽限窗（2026-10-04 strict 直连腿实锤）：2026-10-01 修复只覆盖「写泵 abort」
+    // 一跳（relay 腿），strict 直连腿另有 connection 层超车——run_recv 返回即 conn
+    // Drop = quinn CONNECTION_CLOSE 背靠背 FIN 出发，对端 VerifyWait 尚未读出 VERIFY
+    // 即被 stream reset（S 端实测：全量 acked+done_sent 后 1s 内 Err，usage 全量）。
+    // shutdown 不改写终态同款纪律：仅 Ok 路径持连宽限，等对端读走终帧再放行 Drop；
+    // Err 路径即时返回收口（对端已判败，宽限无意义）。测试面 close_grace_ms=0 免拖。
+    if config.close_grace_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(config.close_grace_ms)).await;
+    }
     Ok(core.finish())
 }
 
@@ -603,6 +612,14 @@ fn validate_hello_names(files: &[HelloFile]) -> Result<(), RecvError> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Ok 收尾测试免宽限拖慢（close_grace_ms=0——宽限语义见 config 字段注）。
+    fn test_cfg() -> crate::RecvConfig {
+        crate::RecvConfig {
+            close_grace_ms: 0,
+            ..crate::RecvConfig::default()
+        }
+    }
     use super::*;
     use crate::event::VecSink;
     use aerofold_wire::transfer::{
@@ -737,15 +754,9 @@ mod tests {
         client.write_all(&chunk_frame(1, 0, &c1)).await.unwrap();
         client.write_all(&done_frame(1)).await.unwrap();
         let sink = SharedSink::default();
-        let report = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            sink.clone(),
-        )
-        .await
-        .unwrap();
+        let report = run_recv(server, root.clone(), None, test_cfg(), sink.clone())
+            .await
+            .unwrap();
         assert_eq!(
             report,
             RecvReport {
@@ -837,15 +848,9 @@ mod tests {
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&chunk_frame(0, 0, &c0)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         let expect = encode_frame(
             FrameType::Bitmap,
             &encode_bitmap(&Bitmap {
@@ -896,15 +901,9 @@ mod tests {
             .await
             .unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        let report = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        let report = run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         assert_eq!(
             report,
             RecvReport {
@@ -979,15 +978,9 @@ mod tests {
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&chunk_frame(0, 0, &c0)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         assert!(
             decode_bitmap(&next_frame(&mut client).await.1)
                 .unwrap()
@@ -1032,7 +1025,7 @@ mod tests {
         other.chunk_size = 2_097_152;
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&other)).await.unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1052,7 +1045,7 @@ mod tests {
         other.files[0].size = 101;
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&other)).await.unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1074,7 +1067,7 @@ mod tests {
         let other = hello_for(&[&[0u8; 100]], 1_048_576);
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&other)).await.unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1094,7 +1087,7 @@ mod tests {
             server,
             root.clone(),
             Some("sess-other"),
-            RecvConfig::default(),
+            test_cfg(),
             VecSink::new(),
         )
         .await
@@ -1121,15 +1114,9 @@ mod tests {
         h.files[1].name = "recv.db".into();
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
-        let err = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap_err();
+        let err = run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap_err();
         assert!(
             matches!(
                 err,
@@ -1155,7 +1142,7 @@ mod tests {
         let chunk = chunk_frame(0, 0, b"xx");
         let (mut client, server) = duplex_pair();
         client.write_all(&chunk).await.unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1167,7 +1154,7 @@ mod tests {
         let root = temp_dir("eof-first");
         let (client, server) = duplex(64);
         drop(client);
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1222,15 +1209,9 @@ mod tests {
         client.write_all(&chunk_frame(0, 0, &good)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
         let sink = SharedSink::default();
-        let report = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            sink.clone(),
-        )
-        .await
-        .unwrap();
+        let report = run_recv(server, root.clone(), None, test_cfg(), sink.clone())
+            .await
+            .unwrap();
         assert_eq!(
             report,
             RecvReport {
@@ -1289,7 +1270,7 @@ mod tests {
             .write_all(&chunk_frame(5, 0, &[0u8; 16]))
             .await
             .unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1306,7 +1287,7 @@ mod tests {
             .write_all(&chunk_frame(0, 1, &[0u8; 16]))
             .await
             .unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1320,7 +1301,7 @@ mod tests {
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&done_frame(9)).await.unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1343,7 +1324,7 @@ mod tests {
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&stray).await.unwrap();
-        let err = run_recv(server, root, None, RecvConfig::default(), VecSink::new())
+        let err = run_recv(server, root, None, test_cfg(), VecSink::new())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1364,15 +1345,9 @@ mod tests {
         client.write_all(&chunk_frame(0, 0, &good)).await.unwrap();
         client.write_all(&chunk_frame(0, 0, &good)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        let report = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        let report = run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         assert_eq!(
             report,
             RecvReport {
@@ -1425,15 +1400,9 @@ mod tests {
                 .unwrap();
         }
         client.write_all(&done_frame(0)).await.unwrap();
-        let report = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        let report = run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         assert_eq!(report.chunks_acked, 3);
         let (t, _) = next_frame(&mut client).await; // BITMAP
         assert_eq!(t, FrameType::Bitmap);
@@ -1459,7 +1428,7 @@ mod tests {
         let h = hello_for(&[&good], CS);
         let cfg = RecvConfig {
             ack_batch_n: 2,
-            ..RecvConfig::default()
+            ..test_cfg()
         };
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
@@ -1510,7 +1479,7 @@ mod tests {
             server,
             root.clone(),
             None,
-            RecvConfig::default(),
+            test_cfg(),
             VecSink::new(),
         ));
         client.write_all(&hello_frame(&h)).await.unwrap();
@@ -1560,7 +1529,7 @@ mod tests {
         let h = hello_for(&[&good], CS);
         let cfg = RecvConfig {
             rehash_segment_bytes: 4,
-            ..RecvConfig::default()
+            ..test_cfg()
         };
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
@@ -1613,7 +1582,7 @@ mod tests {
             server,
             root.clone(),
             None,
-            RecvConfig::default(),
+            test_cfg(),
             sink.clone(),
         ));
         let (t, _) = next_frame(&mut client).await; // BITMAP（空）
@@ -1699,7 +1668,7 @@ mod tests {
         let h = hello_for(&[&good_anchor], CS);
         let cfg = RecvConfig {
             retry_max: 1,
-            ..RecvConfig::default()
+            ..test_cfg()
         };
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
@@ -1761,15 +1730,9 @@ mod tests {
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         let (t, p) = next_frame(&mut client).await; // BITMAP（满，从 store 出）
         assert_eq!(t, FrameType::Bitmap);
         assert_eq!(decode_bitmap(&p).unwrap().chunks.len(), 1);
@@ -1806,15 +1769,9 @@ mod tests {
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         let (t, _) = next_frame(&mut client).await; // BITMAP
         assert_eq!(t, FrameType::Bitmap);
         let (t, p) = next_frame(&mut client).await;
@@ -1844,15 +1801,9 @@ mod tests {
         let (mut client, server) = duplex_pair();
         client.write_all(&hello_frame(&h)).await.unwrap();
         client.write_all(&done_frame(0)).await.unwrap();
-        run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        )
-        .await
-        .unwrap();
+        run_recv(server, root.clone(), None, test_cfg(), VecSink::new())
+            .await
+            .unwrap();
         let (t, _) = next_frame(&mut client).await;
         assert_eq!(t, FrameType::Bitmap);
         let (t, p) = next_frame(&mut client).await;
@@ -1886,15 +1837,9 @@ mod tests {
         client.write_all(&chunk_frame(1, 0, &c1)).await.unwrap();
         client.write_all(&done_frame(1)).await.unwrap();
         let sink = SharedSink::default();
-        let report = run_recv(
-            server,
-            root.clone(),
-            None,
-            RecvConfig::default(),
-            sink.clone(),
-        )
-        .await
-        .unwrap();
+        let report = run_recv(server, root.clone(), None, test_cfg(), sink.clone())
+            .await
+            .unwrap();
         assert_eq!(
             report,
             RecvReport {
@@ -1945,13 +1890,7 @@ mod tests {
         let root = temp_dir("eof-mid");
         let h = hello_for(&[&[1u8, 2, 3]], 1_048_576);
         let (mut client, server) = duplex_pair();
-        let task = tokio::spawn(run_recv(
-            server,
-            root,
-            None,
-            RecvConfig::default(),
-            VecSink::new(),
-        ));
+        let task = tokio::spawn(run_recv(server, root, None, test_cfg(), VecSink::new()));
         client.write_all(&hello_frame(&h)).await.unwrap();
         let (t, _) = next_frame(&mut client).await;
         assert_eq!(t, FrameType::Bitmap);

@@ -15,6 +15,12 @@ pub struct RecvConfig {
     /// 整文件 BLAKE3 流式复算的分段字节（C-8 保活：段间发空 ACK 帧，防长文件复算期
     /// 对端超时；段粒度钉为可注入参数 = 测试面）。
     pub rehash_segment_bytes: u64,
+    /// Ok 收尾宽限窗（PC-02 GUI 验收 2026-10-04 实锤）：VERIFY 已 FIN 写出后，连接
+    /// Drop（strict 直连腿 = quinn Connection drop → CONNECTION_CLOSE）背靠背出发，
+    /// 对端 VerifyWait 可能尚未读出 VERIFY 即收 close → stream reset → 发端
+    /// SendError 误报「传输失败」（数据全量已确认，纯收尾误判）。宽限 = shutdown 后
+    /// 持连等待对端读走终帧再放行 Drop；仅 Ok 路径生效（Err 路径即时收口）。
+    pub close_grace_ms: u64,
 }
 
 impl Default for RecvConfig {
@@ -24,6 +30,7 @@ impl Default for RecvConfig {
             ack_batch_n: 16,
             ack_flush_interval: Duration::from_secs(1),
             rehash_segment_bytes: 64 * 1024 * 1024,
+            close_grace_ms: 2_000,
         }
     }
 }
@@ -44,5 +51,6 @@ mod tests {
             "ack_flush_interval"
         );
         assert_eq!(c.rehash_segment_bytes, 64 * 1024 * 1024, "rehash_segment");
+        assert_eq!(c.close_grace_ms, 2_000, "close_grace_ms");
     }
 }

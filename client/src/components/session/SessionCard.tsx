@@ -383,6 +383,13 @@ export default function SessionCard() {
                 )}
               </div>
             )}
+            {/* 引擎变体码判别行（PC-02 GUI 验收实证：失败卡无详情抹掉唯一判别信息
+                ——lastReason 为变体名级错误码（G4），STRICT 三分类外的码原样小字直显） */}
+            {state === "failed" && lastReason !== null && !lastReason.startsWith("重试中") && (
+              <div className="af-mono" style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)", marginTop: "4px" }}>
+                {lastReason}
+              </div>
+            )}
             {state === "failed" && lastReason === "strict_mode_blocked" && (
               <div style={{ color: "var(--color-state-danger)", marginTop: "4px" }}>
                 已按你的严格直连选择终止：无法建立直连（strict_mode_blocked）
