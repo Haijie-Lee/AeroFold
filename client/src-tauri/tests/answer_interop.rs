@@ -33,13 +33,13 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aerofold_checkup::UnifiedResponder;
 use aerofold_recv::{run_recv, RecvConfig, RecvEvent, RecvEventSink, RecvReport};
 use aerofold_send::{
     build_manifest, run_send, EventSink, MirrorCache, SendConfig, SendEvent, SendReport,
 };
 use aerofold_transport_quic::punch::{demux_tag, race, Role};
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
-use aerofold_checkup::UnifiedResponder;
 use aerofold_ui_lib::recv_answer;
 use aerofold_ui_lib::strict_direct::{
     decide_connect_with_sock, push_peer_candidates, take_rx, Decision, StrictOpts,
@@ -236,6 +236,8 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
         device_token: "tok-interop-test".to_string(),
         // 回环 lan-only（无 STUN——上报恰单 lan 项，punch 地址即注入 socket 实绑端口）
         stun_servers: Vec::new(),
+        // 回环腿无产品应答器（C10 公告位缺席语义；guest_opts 经 ..host_opts.clone() 同值）
+        probe_port: None,
     };
     let guest_opts = StrictOpts {
         role: Role::Guest,

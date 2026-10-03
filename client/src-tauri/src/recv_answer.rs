@@ -367,15 +367,22 @@ pub async fn answer_start(
     // 统一应答器（PC-02 C4B 裁定一）：单 socket 自绑 0.0.0.0:0 同口分诊——punch
     // 29B/37B 探测帧（tag 匹配）→ 1:1 回显（Layer B 面，原 probe_responder 职责
     // 收编退役）；QUIC 包 → quinn endpoint（Layer C 面）。probe_port 公告位即此口
-    // （C1 schema 零变、C10 接线形状零变）。身份由会话 tag 派生（demux_tag(&sid)——
-    // 与发起侧 CheckupOptions.session_tag 同源同值，零新授权零 HTTP）。strict 链前
-    // 起跑；绑定/派生失败降级 None——辅助面禁拖垮 answer 会话；终局由下方 spawn
-    // 任务 shutdown + Drop 兜底
-    let checkup = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
-        .ok()
-        .map(|sock| {
-            aerofold_checkup::UnifiedResponder::spawn(sock, demux_tag(&sid), short.clone())
-        });
+    // （C1 schema 零变）。身份由会话 tag 派生（demux_tag(&sid)——与发起侧
+    // CheckupOptions.session_tag 同源同值，零新授权零 HTTP）。strict 链前起跑；
+    // 绑定/派生失败降级 None——辅助面禁拖垮 answer 会话；终局由下方 spawn 任务
+    // shutdown + Drop 兜底
+    let bound = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).ok();
+    // C10 公告口捕获：port 于 bind 时钉死，spawn 前 local_addr 读出即应答口——
+    // spawn 按值消费 socket 不回传口，brief 锚定调用侧捕获而非重新 bind 探测。
+    // 时序安全 = candidates POST（run_strict 步②尾）恒后于本捕获（spawn 在 strict
+    // 链前）。None = 候选载荷不带 probe_port 键（缺席语义，C1 契约 0=缺席）
+    let probe_port = bound
+        .as_ref()
+        .and_then(|s| s.local_addr().ok())
+        .map(|a| a.port());
+    let checkup = bound.map(|sock| {
+        aerofold_checkup::UnifiedResponder::spawn(sock, demux_tag(&sid), short.clone())
+    });
 
     let conn: RecvConn = if strict {
         // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
@@ -393,6 +400,8 @@ pub async fn answer_start(
             base_url: crate::commands::server_base(),
             device_token: crate::commands::device_token(&app)?,
             stun_servers,
+            // C10 公告位：应答器口随候选上报（None = 绑定/读口失败降级，缺席语义）
+            probe_port,
         };
         let http = crate::rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
         match strict_direct::decide_connect_with_sock(

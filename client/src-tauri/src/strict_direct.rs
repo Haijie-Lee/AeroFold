@@ -33,8 +33,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-/// 单条候选（server candidates.Candidate 镜像：type/ip/port/priority 四键）。
-/// type 闭集 = lan|ipv4_srflx|ipv6|relay，权威校验在服务端 shape 闸——壳内不重复
+/// 单条候选（server candidates.Candidate 镜像：type/ip/port/priority 四键 + C1 可选
+/// probe_port）。type 闭集 = lan|ipv4_srflx|ipv6|relay，权威校验在服务端 shape 闸——壳内不重复
 /// 闭集校验（转发载荷为服务端 kept 原文，T3 peers 过滤按 allowlist 取用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cand {
@@ -43,6 +43,11 @@ pub struct Cand {
     pub ip: String,
     pub port: u16,
     pub priority: u32,
+    /// C1/C10 公告位：对端体检探针目标口 = 本端统一应答器口（全条目同值）。序列化
+    /// 缺席 = skip_serializing_if（C1 契约 0=缺席语义对齐）；反序列化缺键 → None
+    /// （对端帧/回读面，punch 消费侧不读此键）。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub probe_port: Option<u16>,
 }
 
 /// pending 表条目：帧归属会话（UUID）+ 批内候选。session_id 匹配校验的挂点。
@@ -193,6 +198,9 @@ pub struct StrictOpts {
     pub device_token: String,
     /// STUN 服务器表（host:port 字面/域名两形态；解析失败项记弃因后弃——探测降级为 lan-only）。
     pub stun_servers: Vec<String>,
+    /// C10 公告位：本端统一应答器口（answer 侧 spawn 面捕获；None = 发起侧/绑定
+    /// 失败降级——candidates 每条目不带 probe_port 键，C1 契约 0=缺席语义对齐）。
+    pub probe_port: Option<u16>,
 }
 
 /// 严格直连决策产物（C-2/F2 Decision 枚举；Relay 变体携带句柄回交——所有权形态：
@@ -474,6 +482,9 @@ pub(crate) async fn generate_candidates(
         ip: lan_ip.to_string(),
         port: local.port(),
         priority: PRIORITY_LAN,
+        // 公告位于上报面统一注入（report_candidates 按 opts.probe_port 覆写）——
+        // 生成面不感知应答器存在（收发两侧共用本函数）
+        probe_port: None,
     }];
     let mut mapped: Vec<SocketAddr> = Vec::new();
     for srv in stun {
@@ -504,6 +515,7 @@ pub(crate) async fn generate_candidates(
             ip: m.ip().to_string(),
             port: m.port(),
             priority: PRIORITY_SRFLX,
+            probe_port: None, // 同 lan 项：公告位于 report_candidates 统一注入
         });
     }
     Ok(cands)
@@ -588,7 +600,15 @@ pub(crate) async fn report_candidates(
         .post(url)
         .bearer_auth(&opts.device_token)
         .header("Idempotency-Key", idem_key())
-        .json(&serde_json::json!({ "candidates": cands }))
+        // C10 公告位注入（POST 构造点单面收口）：每条目 probe_port = 本端统一应答器
+        // 口（同值）；None = 不带键（skip_serializing_if——应答器未运行/绑定失败缺席
+        // 语义，C1 契约 0=缺席）
+        .json(&serde_json::json!({
+            "candidates": cands
+                .iter()
+                .map(|c| Cand { probe_port: opts.probe_port, ..c.clone() })
+                .collect::<Vec<_>>()
+        }))
         .send()
         .await
         .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("candidates report: {e}")))?;
@@ -667,6 +687,7 @@ mod tests {
             ip: ip.to_string(),
             port,
             priority: 100,
+            probe_port: None, // 本地生成面初值：公告位于 report_candidates 注入
         }
     }
 
@@ -683,6 +704,7 @@ mod tests {
             base_url: base.to_string(),
             device_token: "tok-t3-test".to_string(),
             stun_servers: Vec::new(),
+            probe_port: None, // C10 公告位缺省；公告用例逐项覆写为 Some(实口)
         }
     }
 
@@ -1121,5 +1143,99 @@ mod tests {
             vec![want, want],
             "字面与域名两形态都必须解析出 127.0.0.1:3478（localhost 走真系统解析）"
         );
+    }
+
+    /// ⑯ C10 公告位·answer 流程（recv_answer → decide_connect_with_sock → run_strict
+    /// 同链，壳层零复刻）：应答器在场时 candidates POST 每条目携 probe_port = 统一
+    /// 应答器实际口（lan+srflx 全条目同值；口捕获序与 recv_answer 生产同形——bind →
+    /// local_addr 读口 → spawn）。
+    #[tokio::test]
+    async fn candidates_payload_announces_responder_probe_port() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        // 应答器实口：port 于 bind 钉死，spawn 前即确定（recv_answer C10 捕获序同形）
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("responder bind");
+        let probe_port = sock.local_addr().expect("responder addr").port();
+        let mut responder = aerofold_checkup::UnifiedResponder::spawn(
+            sock,
+            demux_tag("sess-c10-ann"),
+            "c10ann".to_string(),
+        );
+        // 单 STUN mock → lan+srflx 两条目，「全条目同值」断言才有分量
+        let stun = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 21), 41021)).await;
+        let mut opts = strict_opts("sess-c10-ann", &base);
+        opts.role = Role::Guest; // answer 侧角色（接收端公告面）
+        opts.stun_servers = vec![stun.to_string()];
+        opts.probe_port = Some(probe_port);
+        // 本会话腿空载：上报（步②尾）后于 peers 等待窗超时收场，载荷已落账
+        let rx = take_rx("sess-c10-ann");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let e = match run_strict(
+            std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）
+            Box::into_pin(ra),
+            opts,
+            rx,
+            Duration::from_millis(200),
+            &crate::rest::http_client_test(),
+        )
+        .await
+        {
+            Err(e) => e,
+            // QuicConn 无 Debug——match 而非 expect_err（⑪ 同手法）
+            Ok(_) => panic!("empty peers must end in punch_timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        let rec = log.lock().unwrap();
+        assert_eq!(rec.len(), 1, "恰一次 candidates REST 上报");
+        let body: JsonValue = serde_json::from_str(&rec[0].body).expect("payload json");
+        let entries = body["candidates"].as_array().expect("candidates array");
+        assert_eq!(entries.len(), 2, "lan+srflx 恰两条目");
+        for entry in entries {
+            assert_eq!(
+                entry["probe_port"],
+                serde_json::json!(probe_port),
+                "每条目 probe_port = 统一应答器实际口（同值）: {entry}"
+            );
+        }
+        responder.shutdown();
+    }
+
+    /// ⑰ C10 缺席语义：应答器未运行（probe_port=None，生产 = 绑定/读口失败降级）→
+    /// 载荷不带 probe_port 键（C1 契约 0=缺席对齐，现行为零回归）。
+    #[tokio::test]
+    async fn candidates_payload_omits_probe_port_without_responder() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let mut opts = strict_opts("sess-c10-abs", &base);
+        opts.role = Role::Guest;
+        opts.probe_port = None;
+        let rx = take_rx("sess-c10-abs");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let e = match run_strict(
+            std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+            Box::into_pin(ra),
+            opts,
+            rx,
+            Duration::from_millis(200),
+            &crate::rest::http_client_test(),
+        )
+        .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("empty peers must end in punch_timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        let rec = log.lock().unwrap();
+        assert_eq!(rec.len(), 1, "恰一次 candidates REST 上报");
+        let body: JsonValue = serde_json::from_str(&rec[0].body).expect("payload json");
+        for entry in body["candidates"].as_array().expect("candidates array") {
+            assert!(
+                entry.get("probe_port").is_none(),
+                "无应答器：probe_port 键必须缺席: {entry}"
+            );
+        }
     }
 }
