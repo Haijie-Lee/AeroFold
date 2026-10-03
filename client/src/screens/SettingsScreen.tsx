@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
+import Button from "../components/ui/Button";
 import {
+  checkupRun,
   getServerBase,
   getSettings,
   isTauri,
+  onCheckupProgress,
   onPresenceStatus,
   presenceStatus,
   setSettings,
   toCmdError,
   toggleAutostart,
+  type CheckupLayerADto,
 } from "../lib/api/invoke";
 import { maskSids } from "../lib/format";
 import { codeText } from "../lib/copy";
@@ -24,6 +28,48 @@ export function SettingsScreen() {
   const [online, setOnline] = useState<boolean | null>(null);
   // UI-01：开关乐观置位失败时的行内错误短码（null=无错；回滚语义见 plan UI-01）
   const [errCode, setErrCode] = useState<string | null>(null);
+  // Layer A 自检（PC-02 C7 设置页腿，壳 session_id 空=Layer A-only 语义单源）：
+  // running 探测态 + 画像结果 + 行内错误面；进度订阅仅活本次 run（CheckupScreen 同形）
+  const [aPhase, setAPhase] = useState<"idle" | "running" | "done" | "error">("idle");
+  const [aState, setAState] = useState<string | null>(null);
+  const [aResult, setAResult] = useState<CheckupLayerADto | null>(null);
+  const [aErr, setAErr] = useState<string | null>(null);
+
+  const runLayerA = () => {
+    if (!isTauri() || aPhase === "running") return;
+    setAPhase("running");
+    setAState(null);
+    setAResult(null);
+    setAErr(null);
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void onCheckupProgress((p) => {
+      if (p.layer === "A") setAState(p.state);
+    }).then((u) => {
+      if (alive) unlisten = u;
+      else u();
+    });
+    // 卸订收口非 IIFE 内联（unlisten 收窄问题，CheckupScreen finishRun 同源注记）
+    const finish = () => {
+      alive = false;
+      unlisten?.();
+    };
+    void checkupRun("", false)
+      .then((dto) => {
+        setAResult(dto.layer_a);
+        setAPhase("done");
+      })
+      .catch((e) => {
+        const ce = toCmdError(e);
+        // 取消同义归位 idle（本腿无取消钮，防御 CHECKUP_CANCELLED 残留为错面）
+        if (ce.code === "CHECKUP_CANCELLED") setAPhase("idle");
+        else {
+          setAErr(`${codeText(ce.code)}：${maskSids(ce.message)}`);
+          setAPhase("error");
+        }
+      })
+      .finally(finish);
+  };
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -200,6 +246,82 @@ export function SettingsScreen() {
             <div className="af-annot">
               IPv6 机会性路径、UDP 端口轮换、控制帧冗余、回切策略：随直连/路径优化批提供（规划中）。
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Layer A 自检入口（PC-02 C7，FR-9.4 无需对端注册前可用）：仅本机画像零带宽探针，
+          不占带宽无 transferring 闸；进度/结果行内呈现（诊断接口=壳 checkup_run 空会话腿） */}
+      <div className="af-card" style={{ marginTop: "var(--space-18)" }}>
+        <div className="af-card-h">
+          <span className="af-card-t">本机网络画像自检</span>
+          <span className="af-card-d">Layer A · 无需对端 · 数秒完成</span>
+        </div>
+        <div className="af-card-b">
+          <div style={{ display: "flex", gap: "var(--space-14)", alignItems: "center" }}>
+            <Button
+              variant="default"
+              data-demo="layer-a-run"
+              disabled={!isTauri() || aPhase === "running"}
+              onClick={runLayerA}
+            >
+              {aPhase === "running" ? "探测中…" : aPhase === "done" ? "重新自检" : "运行自检"}
+            </Button>
+            {aState !== null && aPhase !== "idle" && (
+              <b>
+                Layer A：
+                {aState === "running"
+                  ? "探测中"
+                  : aState === "ok"
+                    ? "正常"
+                    : aState === "degraded"
+                      ? "受限"
+                      : "失败"}
+              </b>
+            )}
+          </div>
+          {aPhase === "error" && aErr !== null && (
+            <div
+              role="alert"
+              style={{
+                marginTop: "var(--space-10)",
+                color: "var(--color-state-danger)",
+                fontSize: "var(--fs-13)",
+              }}
+            >
+              {aErr}
+            </div>
+          )}
+          {aResult !== null && (
+            <dl className="af-kv" style={{ marginTop: "var(--space-14)" }}>
+              <dt>UDP 出站</dt>
+              <dd className="inline-flex items-center gap-2">
+                <StatusDot state={aResult.udp_outbound ? "online" : "offline"} />
+                {aResult.udp_outbound ? "通" : "停"}
+              </dd>
+              <dt>NAT 类型</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>
+                {aResult.nat_type}
+                {aResult.cgnat && (
+                  <span className="af-tag" style={{ marginLeft: "var(--space-8)" }}>
+                    CGNAT
+                  </span>
+                )}
+              </dd>
+              <dt>MTU</dt>
+              <dd className="af-num">{aResult.mtu === null ? "—" : aResult.mtu}</dd>
+              <dt>信令 RTT</dt>
+              <dd className="af-num">
+                {aResult.signaling_rtt_ms === null ? "—" : `${aResult.signaling_rtt_ms} ms`}
+              </dd>
+              <dt>默认路由</dt>
+              <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>
+                {aResult.default_route ?? "—"}
+              </dd>
+            </dl>
+          )}
+          <div className="af-annot" style={{ marginTop: "var(--space-12)" }}>
+            仅探测本机出网能力与 NAT 形态，不含带宽实测；完整体检（路径+带宽）见「链路体检」页。
           </div>
         </div>
       </div>

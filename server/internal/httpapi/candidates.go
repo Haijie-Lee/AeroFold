@@ -36,12 +36,15 @@ const eventConnectCandidates = "connect.candidates"
 
 // candidateInput POST candidates 请求批内条目（Q10 shape 校验面）。Priority 用
 // int64 承接：负值/uint32 溢出须落入 shape 校验（400 fields=["candidates"]）而
-// 非 decode 失败——两级分离的可观测差别，R-I3 成对断言依赖此形态。
+// 非 decode 失败——两级分离的可观测差别，R-I3 成对断言依赖此形态。ProbePort =
+// 体检探针端口（PC-02 C1 可选扩列）：int 承接非整数（"abc"）落 decodeJSON 既有
+// 通用 400 形，域校验（0=缺席免检，1-65535）归 reportCandidates 独立 face。
 type candidateInput struct {
-	Type     string `json:"type"`
-	IP       string `json:"ip"`
-	Port     int    `json:"port"`
-	Priority int64  `json:"priority"`
+	Type      string `json:"type"`
+	IP        string `json:"ip"`
+	Port      int    `json:"port"`
+	Priority  int64  `json:"priority"`
+	ProbePort int    `json:"probe_port,omitempty"`
 }
 
 // candidatesReportRequest POST candidates 请求体（§4 端点表逐字键名）。IPv6Enabled
@@ -94,11 +97,12 @@ func validateCandidateShape(batch []candidateInput) bool {
 }
 
 // toCandidates shape 已过的请求批 → Store/Filter 输入形状（R-M2 同构转换；调用
-// 前置 = validateCandidateShape 已通过，uint32 收窄安全）。
+// 前置 = validateCandidateShape 已通过，uint32 收窄安全）。ProbePort 原文透传
+// （kept 逐字转发面的一部分，PC-02 C1）。
 func toCandidates(batch []candidateInput) []candidates.Candidate {
 	out := make([]candidates.Candidate, len(batch))
 	for i, c := range batch {
-		out[i] = candidates.Candidate{Type: c.Type, IP: c.IP, Port: c.Port, Priority: uint32(c.Priority)}
+		out[i] = candidates.Candidate{Type: c.Type, IP: c.IP, Port: c.Port, Priority: uint32(c.Priority), ProbePort: c.ProbePort}
 	}
 	return out
 }
@@ -117,8 +121,9 @@ func peerOf(rec session.Record, deviceID string) string {
 // 条数）。当前两调用方均不消费——留作核心返回形状的契约锚（断言即文档）。
 type reportResult struct{ Kept int }
 
-// reportErrorKind 上报错误五值分类（§3.2 逐字：shape|state_gate|state_conflict|
-// notfound|internal）。两种 409 细分 state_gate/state_conflict 是为让 REST 壳层
+// reportErrorKind 上报错误六值分类（§3.2 逐字五值：shape|state_gate|state_conflict|
+// notfound|internal + PC-02 C1 增 probe_port——独立 fields 面要求新 kind）。
+// 两种 409 细分 state_gate/state_conflict 是为让 REST 壳层
 // 按 kind 还原既有两种 message 体（读门槛 vs 迁移冲突，字面不同）。
 type reportErrorKind string
 
@@ -127,6 +132,7 @@ const (
 	reportStateGate     reportErrorKind = "state_gate"     // 状态门槛（读取面）→ 409「does not accept candidates」
 	reportStateConflict reportErrorKind = "state_conflict" // 迁移冲突（并发面）→ 409「is not accepted」
 	reportNotFound      reportErrorKind = "notfound"       // 查无/非当事方 → 404（不泄露存在性）
+	reportProbePort     reportErrorKind = "probe_port"     // probe_port 域外 → 400 VALIDATION_FAILED fields=["probe_port"]
 	reportInternal      reportErrorKind = "internal"       // 基础设施错误 → 500
 )
 
@@ -152,6 +158,8 @@ func reportResponseOf(kind reportErrorKind) (status int, code, message string, f
 	switch kind {
 	case reportShape:
 		return http.StatusBadRequest, "VALIDATION_FAILED", "candidates validation failed", []string{"candidates"}, true
+	case reportProbePort:
+		return http.StatusBadRequest, "VALIDATION_FAILED", "candidates validation failed", []string{"probe_port"}, true
 	case reportStateGate:
 		return http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not accept candidates", nil, true
 	case reportStateConflict:
@@ -191,7 +199,8 @@ func writeReportError(w http.ResponseWriter, r *http.Request, d sessionDeps, err
 // 零计数。
 // 转发门槛 = Store 去重后确有新增（added>0）：Trickle 客户端会重报（store.go
 // 包注逐字），REST+WS 双通道重报同批经 Store 去重后对端恰收一次推送（plan §4-T3
-// 验收逐字）——纯重复批静默成功不推送。错误恒为 *reportError（kind 五值）。
+// 验收逐字）——纯重复批静默成功不推送。错误恒为 *reportError（kind 六值，
+// PC-02 C1 增 probe_port）。
 func reportCandidates(ctx context.Context, d sessionDeps, deviceID, sessionID string, req candidatesReportRequest) (reportResult, error) {
 	rec, err := d.Sessions.Get(ctx, sessionID, deviceID)
 	if errors.Is(err, session.ErrNotFound) {
@@ -217,6 +226,15 @@ func reportCandidates(ctx context.Context, d sessionDeps, deviceID, sessionID st
 		len(req.Candidates) < 1 || len(req.Candidates) > candidates.MaxCandidatesPerParty {
 		return reportResult{}, &reportError{kind: reportShape,
 			err: errors.New("candidates batch failed shape or size validation")}
+	}
+	// probe_port 可选域校验（PC-02 C1）：0=缺席免检，携则 1-65535——独立于批级
+	// shape face（fields=["candidates"]），契约钉 fields=["probe_port"]（400 不落
+	// 库锚点）；位于一切副作用之前（R-I3 排序纪律：拒绝路径零迁移零计数）
+	for _, c := range req.Candidates {
+		if c.ProbePort < 0 || c.ProbePort > 65535 {
+			return reportResult{}, &reportError{kind: reportProbePort,
+				err: errors.New("candidates probe_port out of range")}
+		}
 	}
 	// 过滤级两连：Q6 幽灵族剔条 + Q11 ipv6_enabled=false 再剔 type=ipv6——
 	// 同口径计入 ghost，剔条不拒批（Trickle 语义）
@@ -280,7 +298,7 @@ func reportCandidates(ctx context.Context, d sessionDeps, deviceID, sessionID st
 
 // candidatesInboundHandler connect.candidates 入站闭包（U-M2-03 T3 步骤③；
 // 注册点 = router.go ws 挂载段）。解 wsCandidatesRequest → reportCandidates
-// （与 REST 单源）；载荷解析失败与五值错误分类一律仅 warn + bad 计数，不回
+// （与 REST 单源）；载荷解析失败与六值错误分类一律仅 warn + bad 计数，不回
 // 错误帧（G6 坏帧不断链——WS 面无 HTTP 信封可写，补报归客户端 Trickle 语义）。
 // 本闭包同时是该 type 帧唯一的 result 记账点（ok/bad 按内容级结果二选一；
 // 分发面不预记 ok——每帧恰一次自增，终审 P1-1）。

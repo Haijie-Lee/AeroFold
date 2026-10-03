@@ -887,10 +887,11 @@ pub fn answer_cancel(session_id: String) -> bool {
 }
 
 /// probe_counts 薄壳（U-R-02 T2，C-4）：探针接收器全局计数表读取（无会话/未登记 0；
-/// shutdown 后条目保留——会话终态后仍可查终值，见 probe_responder registry 注）。
+/// shutdown 后条目保留——会话终态后仍可查终值，见 aerofold_checkup 统一应答器
+/// registry 注；C4B 裁定一后应答器本体在 checkup crate，短号换算仍归壳层单源）。
 #[tauri::command]
 pub fn probe_counts(session_id: String) -> u64 {
-    crate::probe_responder::counts(&session_id)
+    aerofold_checkup::probe_counts(&crate::recv_answer::short_id(&session_id))
 }
 
 // ---- presence 命令（T8）：状态镜像 + presence://status 事件广播 ----

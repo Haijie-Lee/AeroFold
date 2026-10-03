@@ -2,7 +2,7 @@ package httpapi
 
 // WS 入站分发单测（U-M2-03 T3，纯内存无 DB、无 build tag）：Inbound 注册表路由
 // 断言（命中/未注册/解帧失败/device.online 内联/桶超限）、每连接令牌桶（容量=
-// 速率、线性回流、出厂默认）、kind→契约码体五值逐值还原、入站外层结构解包与
+// 速率、线性回流、出厂默认）、kind→契约码体六值逐值还原、入站外层结构解包与
 // 闭包坏载荷计数、每帧恰一次 result 自增锁死（终审 P1-1）。真 PG/Redis 的
 // 端到端链路归 ws_inbound_integration_test.go（integration tag；两文件同包
 // 编译，标识符命名互相避让）。
@@ -255,9 +255,10 @@ func TestWSInboundRegisteredFrameCountedOncePerFrame(t *testing.T) {
 	}
 }
 
-// TestReportErrorKindToResponseMapping kind→契约码体五值逐值（§3.2：REST 壳层
+// TestReportErrorKindToResponseMapping kind→契约码体六值逐值（§3.2：REST 壳层
 // 按 kind 还原原码与 message——U-M1-04 既有出口逐字对齐；两种 409 message 体
-// 分别还原）。fields/countIP 同面断言（404/500 不计 IP 失败留痕）。
+// 分别还原；PC-02 C1 增 probe_port 行）。fields/countIP 同面断言（404/500 不计
+// IP 失败留痕）。
 func TestReportErrorKindToResponseMapping(t *testing.T) {
 	for _, tc := range []struct {
 		kind    reportErrorKind
@@ -268,6 +269,7 @@ func TestReportErrorKindToResponseMapping(t *testing.T) {
 		countIP bool
 	}{
 		{reportShape, http.StatusBadRequest, "VALIDATION_FAILED", "candidates validation failed", []string{"candidates"}, true},
+		{reportProbePort, http.StatusBadRequest, "VALIDATION_FAILED", "candidates validation failed", []string{"probe_port"}, true},
 		{reportStateGate, http.StatusConflict, "SESSION_STATE_CONFLICT", "session state does not accept candidates", nil, true},
 		{reportStateConflict, http.StatusConflict, "SESSION_STATE_CONFLICT", "session is not accepted", nil, true},
 		{reportNotFound, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found", nil, false},

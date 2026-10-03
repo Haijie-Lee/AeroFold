@@ -322,6 +322,25 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		})
 	}
 
+	// checkup 组（PC-02 C9）：POST /relay-offer 体检伪会话票对——GET relay-offer
+	// 单票裁剪不变量使取票对无数据源（plan 决策点 2 重开修订产物），独立端点
+	// 铸伪会话票对（真实会话票面不外露不变量保持，见 checkup_relayoffer.go）。
+	// 挂载前置 = Pool+Signer+Sessions+RelayOffer 四者齐备（nil 容忍沿 sessions 组
+	// 判例——party 查询与 minter 是端点本体，缺席不挂）；RelayQuota/Limiter 缺席
+	// 由 handler 侧 nil 跳过（A3 口径——GET relay-offer 同款缺省放行形态）。
+	if cfg.Pool != nil && cfg.Signer != nil && cfg.Sessions != nil && cfg.RelayOffer != nil {
+		r.Route("/api/v1/checkup", func(cr chi.Router) {
+			cr.Use(auth.Middleware(cfg.Signer, cfg.Pool))
+			cr.Post("/relay-offer", checkupRelayOfferHandler(sessionDeps{
+				Pool:       cfg.Pool,
+				Sessions:   cfg.Sessions,
+				Limiter:    cfg.Limiter,
+				RelayOffer: cfg.RelayOffer,
+				RelayQuota: cfg.RelayQuota,
+			}))
+		})
+	}
+
 	// uploads 组（U-M1-05 T3）：tus 1.0 降级信令四方法——POST /（Creation 语义，
 	// Q2 补契约缺口）与 PATCH/HEAD/DELETE /{upload_id}，全组挂 auth.Middleware
 	//（契约 :23 豁免表无 uploads 行）；零限流（Q11）。挂载前置 = Pool+Signer+Tus

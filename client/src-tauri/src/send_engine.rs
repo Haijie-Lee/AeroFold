@@ -440,6 +440,8 @@ pub async fn start_send(
             base_url: crate::commands::server_base(),
             device_token: crate::commands::device_token(&app)?,
             stun_servers,
+            // 发起侧不公告（C10：体检发起侧探测的是对端应答器口，本端无应答器）
+            probe_port: None,
         };
         let http = crate::rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
         match strict_direct::decide_connect(

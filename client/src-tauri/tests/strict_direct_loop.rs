@@ -219,6 +219,8 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
         device_token: "tok-loop-test".to_string(),
         // 回环场景 lan-only（无 STUN——生成面恰单 lan 项，punch 地址即上报项）
         stun_servers: Vec::new(),
+        // 回环腿无产品应答器（C10 公告位缺席语义）
+        probe_port: None,
     };
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))

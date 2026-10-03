@@ -5,7 +5,7 @@
    旧 TS 源——U-C-03 T2 已归一：Tauri 形态 apiFetch/ws 基址与 Authorization 均取
    本面（get_server_base/get_device_token），浏览器形态仍走旧源（demo 线专用）。 */
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type { UnlistenFn };
 
@@ -722,6 +722,112 @@ export interface MeInfo {
 /** GET /api/v1/devices/me（server 取 server_base 单源；401 自愈在 Rust authed 统一层）。 */
 export function getMe(): Promise<MeInfo> {
   return invoke<MeInfo>("get_me");
+}
+
+/* ---- PC-02 C7（UI-17 解封）：链路体检命令面 + 进度事件订阅 + 取消 emit ----
+   DTO 逐键镜像 src-tauri/src/checkup.rs 报告族（serde snake_case 平铺零改写，禁本地
+   改名）；G3：壳侧已结构性封口 sid/ticket 面（checkup.rs tests 安全断言），本面零新增
+   标识字段。reachable 三态语义：null=undetermined（未公告/预算耗尽，归因区分按
+   layer_b.budget_exhausted）；relay_loop=null=对照腿缺席（直连两腿仍在）。 */
+
+/** 单桶每秒采样（Layer C 引擎 30 格=30s 上界不足补零；UI 桶聚合口径在 lib/checkup.ts）。 */
+export interface CheckupBucketedDto {
+  per_second: number[];
+  bytes_total: number;
+}
+
+/** Layer B 单候选结果。punch_time_ms 为纯预测值（引擎 doc 钉：禁作建链承诺）。 */
+export interface CheckupCandResultDto {
+  addr: string;
+  reachable: boolean | null;
+  rtt_ms: number | null;
+  punch_time_ms: number | null;
+}
+
+/** Layer A 本机网络画像（nat_type = 壳侧小写 snake 单源字符串）。 */
+export interface CheckupLayerADto {
+  ipv4_private: string[];
+  ipv6_gua: string[];
+  mtu: number | null;
+  default_route: string | null;
+  udp_outbound: boolean;
+  signaling_rtt_ms: number | null;
+  nat_type: string;
+  cgnat: boolean;
+  multi_nat_heuristic: boolean | null;
+}
+
+export interface CheckupLayerBDto {
+  results: CheckupCandResultDto[];
+  budget_exhausted: boolean;
+}
+
+/** Layer C 双向+环回（fast 档/直连两腿败 → layer_c=null 诚实缺席）。 */
+export interface CheckupLayerCDto {
+  send_to_recv: CheckupBucketedDto;
+  recv_to_send: CheckupBucketedDto;
+  relay_loop: CheckupBucketedDto | null;
+  probe_selfharm_note: boolean;
+}
+
+export interface CheckupMetaDto {
+  started_ms: number;
+  duration_ms: number;
+  tier: string;
+  bytes_up_est: number;
+  bytes_down_est: number;
+}
+
+export interface CheckupReportDto {
+  layer_a: CheckupLayerADto;
+  layer_b: CheckupLayerBDto;
+  layer_c: CheckupLayerCDto | null;
+  meta: CheckupMetaDto;
+}
+
+/** checkup-progress 载荷（壳 checkup.rs ProgressLayer/ProgressState serde 值域逐字：
+    layer 大写单字母 × state 四态小写；Failed=壳侧 Err 补发专有）。 */
+export type CheckupProgressPayload = {
+  layer: "A" | "B" | "C";
+  state: "running" | "ok" | "degraded" | "failed";
+};
+
+/** CostHint{metered, known}（契约逐字）：蜂窝 unknown → (true,false) 诚实未知；
+    API 不可用降级=恒 (true,true) 确认计量。 */
+export interface CostHint {
+  metered: boolean;
+  known: boolean;
+}
+
+/** 体检运行（session_id 空 = Layer A-only 设置页腿——壳 C6⑦ 语义单源；
+    sessionId 顶层参 camelCase 映射，sendStart 同判例）。 */
+export function checkupRun(sessionId: string, deep: boolean): Promise<CheckupReportDto> {
+  return invoke<CheckupReportDto>("checkup_run", { sessionId, deep });
+}
+
+/** path profile 先验在档（30min TTL+出口 IP 变更失效在壳内判定；true=发送页可选路先验）。 */
+export function checkupProfileValid(): Promise<boolean> {
+  return invoke<boolean>("checkup_profile_valid");
+}
+
+/** 网络计量提示（恒成功：降级在值域内表达，见 CostHint 注）。 */
+export function networkCostHint(): Promise<CostHint> {
+  return invoke<CostHint>("network_cost_hint");
+}
+
+/** 订阅 checkup-progress（壳 AppHandle 广播；CheckupScreen 与设置页 Layer A 自检
+    多播并存——onRecvEvent 同判例）。 */
+export function onCheckupProgress(
+  handler: (p: CheckupProgressPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<CheckupProgressPayload>("checkup-progress", (e) => handler(e.payload));
+}
+
+/** 取消运行中体检（壳 listen checkup-cancel → CancellationToken.cancel，单槽幂等：
+    无在册 run 为静默 no-op）。方向与仓内先例相反（前端 emit/壳 listen），壳侧
+    register_cancel_listener 为框架正典注册面。 */
+export function checkupCancel(): Promise<void> {
+  return emit("checkup-cancel");
 }
 
 /** PATCH /api/v1/devices/me body 恒恰 {"receiving_paused":<bool>}——单键禁捎带 name

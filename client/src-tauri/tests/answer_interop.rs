@@ -14,7 +14,7 @@
 //!    （connect_with_params 的测试等价物——内存对即建连产物），不经 punch；
 //! ③ answer_cancel 生命周期：cancel 表引擎核直调（recv_answer::test_register_session
 //!    测试钩子——形态报备：doc(hidden) pub，answer_start 注册形态的引擎层等价入口）；
-//! ④ probe 互证增量：probe_responder ↔ 真 punch::race 对打（T2 单测为手卷单帧，此处
+//! ④ probe 互证增量：统一应答器 ↔ 真 punch::race 对打（T2 单测为手卷单帧，此处
 //!    race 真发包节奏/nonce 空间/echo 确认判据全活体）；
 //! ⑤ host 零回归 = strict_direct_loop.rs 原样随套运行（本文件零触碰它）。
 //!
@@ -33,13 +33,13 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aerofold_checkup::UnifiedResponder;
 use aerofold_recv::{run_recv, RecvConfig, RecvEvent, RecvEventSink, RecvReport};
 use aerofold_send::{
     build_manifest, run_send, EventSink, MirrorCache, SendConfig, SendEvent, SendReport,
 };
 use aerofold_transport_quic::punch::{demux_tag, race, Role};
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
-use aerofold_ui_lib::probe_responder::ProbeResponder;
 use aerofold_ui_lib::recv_answer;
 use aerofold_ui_lib::strict_direct::{
     decide_connect_with_sock, push_peer_candidates, take_rx, Decision, StrictOpts,
@@ -236,6 +236,8 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
         device_token: "tok-interop-test".to_string(),
         // 回环 lan-only（无 STUN——上报恰单 lan 项，punch 地址即注入 socket 实绑端口）
         stun_servers: Vec::new(),
+        // 回环腿无产品应答器（C10 公告位缺席语义；guest_opts 经 ..host_opts.clone() 同值）
+        probe_port: None,
     };
     let guest_opts = StrictOpts {
         role: Role::Guest,
@@ -547,11 +549,11 @@ fn answer_cancel_lifecycle_engine_core() {
     assert_eq!(recv_answer::answer_status(&session), "done");
 }
 
-/// 场景④（C-6 ②增量）：probe_responder ↔ 真 punch::race 对打——race 的真发包节奏
+/// 场景④（C-6 ②增量）：统一应答器 ↔ 真 punch::race 对打——race 的真发包节奏
 /// （8 包/轮×100ms）、nonce 空间（进程时钟基单调递增）、echo 命中判据全活体，命中
 /// responder 的 tag 匹配回显（T2 单测为手卷单帧，此处为线协议真形态互证）。
 #[tokio::test(flavor = "multi_thread")]
-async fn probe_responder_answers_real_race_packets() {
+async fn unified_responder_answers_real_race_packets() {
     let sid = format!(
         "sess-interop-probe-{}",
         SystemTime::now()
@@ -562,7 +564,7 @@ async fn probe_responder_answers_real_race_packets() {
     let tag = demux_tag(&sid);
     let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let probe_addr = sock.local_addr().unwrap();
-    let mut probe = ProbeResponder::spawn(sock, tag, "interop4".to_string());
+    let mut probe = UnifiedResponder::spawn(sock, tag, "interop4".to_string());
 
     // race 真发包（Role::Host 形态——Layer B 发起侧角色）：对 responder 单候选竞速，
     // 回显 ACK 的 echo ∈ 已发 nonce 全集 → 双向确认
@@ -581,7 +583,7 @@ async fn probe_responder_answers_real_race_packets() {
     )
     .await
     .expect("race guard")
-    .expect("race must confirm against probe responder");
+    .expect("race must confirm against unified responder");
     assert_eq!(
         raced.confirmed_addr, probe_addr,
         "确认地址 = 探针 socket 真实源（prflx）"

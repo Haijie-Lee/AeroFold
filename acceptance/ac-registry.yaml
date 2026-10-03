@@ -111,7 +111,7 @@
   refs: "FR-8"
   env_class: product
   skeleton: campaign/acceptance/ac-16-link-visibility.py
-  status: blocked-impl
+  status: blocked-env  # 2026-10-04 blocked-impl→blocked-env：实现就绪（PC-02 C1-C10），阈值=真人窗口抓包对比
 - id: AC-17
   title: "链路择优正确性"
   source: "§8.3 条目 17（C5 新增）"

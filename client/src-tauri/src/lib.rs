@@ -1,12 +1,13 @@
+pub mod checkup;
 pub mod commands;
 pub mod identity;
 // U-R-03 T1（plan §5-T1/C-2）：临时密钥轮换器（decide 纯函数+rotate 端点+暂停桥）；
 // 命令三件注册见 generate_handler，后台循环在 setup 启动
 pub mod keyring;
 pub mod presence;
-// U-R-02 T2（plan §5-T2/C-3）：探针接收器（punch 帧回显+计数，1:1 禁放大）；
-// probe_counts 命令注册见 generate_handler
-pub mod probe_responder;
+// U-R-02 T2 探针接收器本体已迁 aerofold_checkup 统一应答器（PC-02 C4B 裁定一：
+// 单 socket 同口分诊）；probe_counts 命令经 commands::probe_counts 委托，注册见
+// generate_handler
 pub mod rest;
 // U-R-02 T1（plan §5-T1/C-2）：接收应答引擎壳层组装模块；answer 两命令注册见 generate_handler
 pub mod recv_answer;
@@ -168,6 +169,9 @@ pub fn run() {
             // U-R-03 T1（C-2/F15）：密钥轮换后台循环启动（token 缺失 60s 退避自愈；
             // 暂停面经 keyring_set_paused 由前端桥接——FR-3.6b）
             crate::keyring::start(app.handle().clone());
+            // PC-02 C6：体检取消链单点注册（前端 emit `checkup-cancel` → 在册 run
+            // 令牌 cancel()）；挂后台链启动区与 keyring::start 同列，一次注册无重入
+            crate::checkup::register_cancel_listener(app.handle().clone());
             // T3 件②：镜像缓存生命周期治理后台清扫（启动即扫一次，契约矩阵壳接线行）：
             // sweep_ttl 摘 7 天外镜像数据（保 state.json）→ enforce_cap 按 4GiB 容量
             // LRU 整目录收紧。治理 = 尽力而为面：Err 仅 eprintln! 兜底（逐字消息），禁
@@ -285,7 +289,12 @@ pub fn run() {
             commands::me_set_receiving_paused,
             // RB-02 C3：发送会话 file_paths 持久化读面（跨重启续传——漏注册=command not found）
             commands::send_session_paths,
-            commands::send_session_list
+            commands::send_session_list,
+            // PC-02 C6：体检命令面三件（run=会话/Layer A-only 双模式+profile 读+
+            // 成本提示——漏注册=command not found）
+            checkup::checkup_run,
+            checkup::checkup_profile_valid,
+            checkup::network_cost_hint
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

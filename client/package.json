@@ -1,7 +1,7 @@
 {
   "name": "aerofold-ui",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
     "format": "prettier --write src",
     "format:check": "prettier --check src",
     "check:no-mock": "node scripts/check-no-mock.mjs",
+    "test:checkup": "node scripts/checkup-component-test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

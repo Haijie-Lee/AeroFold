@@ -1,0 +1,35 @@
+[package]
+name = "aerofold-checkup"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "AeroFold 链路体检引擎：三层状态机 + Layer A 本机画像 + Layer B 逐候选探测 + Layer C 双向测速（PC-02 C2/C3/C4）"
+
+[dependencies]
+# 依赖一律经 [workspace.dependencies] workspace = true 引用（照 transport-quic 先例；零新外部依赖）。
+# quinn = Layer C 短会话数据面（C4：measure_direct 自装端点 + QuicFailed 归因位）。
+quinn = { workspace = true }
+tokio = { workspace = true }
+# ring = 事务 ID 随机源（RFC 5389 §5）+ 会话派生身份的 SHA-256 摘要（C4 layer_c.rs）
+ring = { workspace = true }
+# C3：punch codec 单源复用（encode/decode，29B/37B 帧）——与 probe_responder 同面
+# （client/src-tauri/src/probe_responder.rs:20）；仓内 path 依赖同判例（禁版本字段）
+aerofold-transport-quic = { path = "../aerofold-transport-quic" }
+# C4：中继环回腿（connect_with_params/RelayConn/ConnectOpts 消费；引擎零 HTTP，票对由壳注入）
+aerofold-transport-relay = { path = "../aerofold-transport-relay" }
+aerofold-transport = { path = "../aerofold-transport" }
+# C4：会话派生身份的 rustls TLS1.3 装配面（layer_c.rs——provider/ALPN/pin_verifier
+# 全部复用 transport-quic pub 常量与校验器，保持同构；rcgen 自签同参 ECDSA P-256）
+rustls = { workspace = true }
+rcgen = { workspace = true }
+# C5：path_profile.json 持久化序列化（两件均已在 [workspace.dependencies] 钉版——
+# aerofold-report 运行时依赖判例，零新版本零新外部依赖）
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# C4 环回用例：fake_relay::start_piped 双腿管道（test-util feature 门控——生产构建
+# 零测试件字节；本机无 docker，m2relay 容器不可用，brief 钦定优先 fake_relay 扩展）
+aerofold-transport-relay = { path = "../aerofold-transport-relay", features = ["test-util"] }
+# 环回用例票对铸造（transport-relay tests.rs fake_ticket 同构；R1-RA13 客户端不验签）
+base64 = { workspace = true }

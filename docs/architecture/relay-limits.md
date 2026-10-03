@@ -29,8 +29,17 @@
 | relay-usage 上报/查询（REST） | 记账+余量面（T1） | 不适用 |
 | m2relay `/pair` WS 升级前 | breaker 503（T4） | 不适用 |
 | **WS 自动推送面（`connect.session_offer`）** | **配额不前置执法——执法点维持三处（pair accept/relay-offer GET/relay-usage 记账），D-15 裁定** | **rate_hint 已填充（U-M2-08）** |
+| `POST /checkup/relay-offer`（PC-02 C9） | 429（每设备限流+relayquota 双方任一超额，mint 前置门槛） | 不适用（伪会话票对无 rate_hint 消费面） |
 
 > WS 推送面裁定（2026-09-26 U-M2-08，D-15）：推送面已补 rate_hint 填充；配额不前置执法——执法点维持 pair accept / relay-offer GET / relay-usage 记账三处。
+
+## 体检面（PC-02，[MODIFIED 2026-10-04]）
+
+体检（checkup）中继对照腿进入双闸与计量口径——探针流量不豁免、不旁路：
+
+- **环回路径经 shaper**：Layer C solo 环回 = 本机双 RelayConn（host+guest）经 m2relay 真中继路径，环回流量**经 shaper 整形**——测得的中继对照吞吐即整形后画像（非裸中继能力上限，报告解读口径）。
+- **计量口径 `kind='checkup'`**：checkup 伪会话票对（`POST /checkup/relay-offer` 铸，伪 sid 与真实会话 sid 恒异）经 m2relay 走 internal relay-usage（§3.10 契约面）上报时，解析链命中 `0007_checkup_relay_offers` 表 → `relay_usage_events` 落 **`kind='checkup'` 独立幂等槽**（与真实会话 `(session_id,'relay')` 权威槽互不占用——sid_map 禁指真实 session_id，占槽毁权威计量）。
+- **月账归请求设备**：checkup 字节归属 = `requester_device_id`（mint 时记录，跳过 GetParties）——`device_relay_usage` 月账与配额同池扣减（防体检旁路配额）。
 
 ## env 表
 

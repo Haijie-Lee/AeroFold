@@ -33,12 +33,15 @@ const (
 
 // Candidate 单条连接候选（plan §6 逐字形状）。json 标签 = connect.candidates
 // WS 载荷与 GET candidates 响应键名逐字（Q9），Task 3 handler 直接复用免二次
-// 映射。
+// 映射。ProbePort = 体检探针端口（PC-02 C1 可选扩列）：omitempty 使 0（缺席）
+// 不序列化——既有载荷线格式零变化（转发/存储零语义变），域校验归 handler shape
+// 面（本包只消费已过校验的输入，Q10 两级分离同源）。
 type Candidate struct {
-	Type     string `json:"type"`
-	IP       string `json:"ip"`
-	Port     int    `json:"port"`
-	Priority uint32 `json:"priority"`
+	Type      string `json:"type"`
+	IP        string `json:"ip"`
+	Port      int    `json:"port"`
+	Priority  uint32 `json:"priority"`
+	ProbePort int    `json:"probe_port,omitempty"`
 }
 
 // candKey 去重键（R-M1：type+ip+port，priority 不参与——重报仅变 priority 视

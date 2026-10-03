@@ -771,6 +771,7 @@ async fn strict_direct_live() {
             base_url: SERVER.to_string(),
             device_token: h_token_t,
             stun_servers,
+            probe_port: None, // 回环腿无产品应答器（C10 公告位缺席语义）
         };
         decide_connect(true, host_relay, opts, rx, PUNCH_WINDOW_LIVE, &client_t).await
     });

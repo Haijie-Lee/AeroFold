@@ -16,8 +16,10 @@ mod pipe;
 mod reattach;
 mod report;
 
-#[cfg(test)]
-mod fake_relay;
+// test-util：PC-02 C4 环回测试件面（start_piped 双腿管道）——下游 dev-dep 消费，
+// 生产构建（无 feature 无 test）零测试件字节
+#[cfg(any(test, feature = "test-util"))]
+pub mod fake_relay;
 #[cfg(test)]
 mod tests;
 

@@ -1059,6 +1059,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
             base_url: server.clone(),
             device_token: host.token.clone(),
             stun_servers: host_offer.stun_servers.clone(),
+            probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
         let guest_opts = StrictOpts {
             session_id: session_id.clone(),
@@ -1067,6 +1068,7 @@ async fn cmd_selfloop(cli: Cli) -> Report {
             base_url: server.clone(),
             device_token: guest.token.clone(),
             stun_servers: guest_offer.stun_servers.clone(),
+            probe_port: None,
         };
         let guest_leg = tokio::spawn(strict_leg(guest_ctrl, guest_opts, client.clone()));
         let host_q = step!(run, strict_leg(host_ctrl, host_opts, client.clone()).await);
@@ -1277,6 +1279,7 @@ async fn cmd_sender(cli: Cli) -> Report {
             base_url: server.clone(),
             device_token: host.token.clone(),
             stun_servers: host_offer.stun_servers.clone(),
+            probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
         let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         drop(feed);
@@ -1411,6 +1414,7 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
             base_url: server.clone(),
             device_token: host.token.clone(),
             stun_servers: offer.stun_servers.clone(),
+            probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
         let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         t0 = Instant::now();
@@ -1597,6 +1601,7 @@ async fn cmd_receiver(cli: Cli) -> Report {
             base_url: server.clone(),
             device_token: guest.token.clone(),
             stun_servers: guest_offer.stun_servers.clone(),
+            probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
         let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         drop(feed);
