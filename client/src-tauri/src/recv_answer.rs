@@ -373,6 +373,14 @@ pub async fn answer_start(
             crate::probe_responder::ProbeResponder::spawn(sock, demux_tag(&sid), short.clone())
         });
 
+    // 体检应答半侧（PC-02 C4 接线，probe_responder 同挂点判例）：独立 socket 自绑
+    // 0.0.0.0:0（QUIC 端点承载），身份由会话 tag 派生（demux_tag(&sid)——与发起侧
+    // CheckupOptions.session_tag 同源同值，零新授权零 HTTP）；绑定/派生失败降级
+    // None——辅助面禁拖垮 answer 会话；终局由下方 spawn 任务 shutdown + Drop 兜底
+    let checkup = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        .ok()
+        .map(|sock| aerofold_checkup::CheckupResponder::spawn(sock, demux_tag(&sid)));
+
     let conn: RecvConn = if strict {
         // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
@@ -448,9 +456,13 @@ pub async fn answer_start(
                 let _ = app.emit(RECV_EVENT, report_payload(r));
             }
         }
-        // 探针随会话终局（cancel/终态两臂共达此行；shutdown 清 abort 句柄，Drop 双保险）
+        // 探针/体检应答随会话终局（cancel/终态两臂共达此行；shutdown 清 abort
+        // 句柄，Drop 双保险）
         if let Some(mut p) = probe {
             p.shutdown();
+        }
+        if let Some(mut c) = checkup {
+            c.shutdown();
         }
     });
     Ok(())

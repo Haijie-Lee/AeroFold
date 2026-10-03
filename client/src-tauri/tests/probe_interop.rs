@@ -16,7 +16,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aerofold_checkup::{probe_candidates, CandProbe, CancellationToken};
+use aerofold_checkup::{probe_candidates, CancellationToken, CandProbe};
 use aerofold_transport_quic::punch::demux_tag;
 use aerofold_ui_lib::probe_responder::ProbeResponder;
 use tokio::time::timeout;

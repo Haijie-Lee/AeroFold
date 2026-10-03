@@ -16,9 +16,14 @@ dependencies = [
 name = "aerofold-checkup"
 version = "0.1.0"
 dependencies = [
+ "aerofold-transport",
  "aerofold-transport-quic",
+ "aerofold-transport-relay",
+ "base64 0.23.1",
  "quinn",
+ "rcgen",
  "ring",
+ "rustls",
  "tokio",
 ]
 

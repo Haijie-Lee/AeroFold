@@ -58,13 +58,13 @@ aerofold-send = { path = "../../crates/aerofold-send" }
 # U-R-02 T1（plan C-2 前置）：接收应答引擎 run_recv/RecvEvent 面接入；path 依赖禁写版本字段（同上判例）
 aerofold-recv = { path = "../../crates/aerofold-recv" }
 aerofold-wire = { path = "../../crates/aerofold-wire" }
+# PC-02 C4：体检应答半侧 CheckupResponder（recv_answer spawn 区挂载，probe_responder
+# 同判例）+ C6 的 run_checkup 发起面；C3 时挂 dev-dependencies（互喂测试），C4 起升格
+# 产品面（checkup_responder 为生产代码）；path 依赖禁写版本字段（同上判例）
+aerofold-checkup = { path = "../../crates/aerofold-checkup" }
 
 # U-P-00 C-2（spike 8a2072a 收编）：dev-dependencies 不进 cargo build（产品面零涟漪）；
 # spike 的 dev rustls 项已收敛进产品 [dependencies]（终态行同基座 aws_lc_rs，无版本漂移），
 # 此处仅留 e2e 在用的 env_logger（rustls trace 倾倒的证据链 logger）
 [dev-dependencies]
 env_logger = "0.11"
-# PC-02 C3（plan C3 步骤③）：体检发起侧 probe_candidates ↔ 产品应答面 probe_responder
-# 互喂真环回用例（tests/probe_interop.rs）——仅测试面消费，产品面零涟漪；path 依赖
-# 禁写版本字段（同上判例）
-aerofold-checkup = { path = "../../crates/aerofold-checkup" }

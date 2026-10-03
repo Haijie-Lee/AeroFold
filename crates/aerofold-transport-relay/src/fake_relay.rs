@@ -4,14 +4,25 @@
 //! 又在对端位置完成 Noise 握手（角色 = 客户端 ticket role 的反面——与 connect 侧
 //! EG-4 对偶）。TLS 不设（ws:// 回环），升级语义与 wss 同路径（client_async_tls 的
 //! Mode::Plain 分支），生产 TLS 面由 T8 ECS 自环覆盖。
+//!
+//! C4 环回扩展（`start_piped`）：双腿同 sid 环回管道——本进程退化为纯哑管，两腿 WS
+//! Binary 消息裸转发（E2E Noise 握手在两腿 RelayConn 之间端到端完成，本进程不解密）。
+//!
+//! 测试件模块整体 allow(dead_code)：test-util feature 构建（下游 dev-dep 消费面）里
+//! 仅 start_piped 管道面被外部使用，单腿脚本面（LegScript/HandshakeBehavior 等）
+//! 不进该构建的可达集——逐项 cfg_attr 噪声大于收益（模块本体 cfg 门控已限暴露面）。
 
-use std::collections::VecDeque;
+#![allow(dead_code)]
+
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use std::result::Result as StdResult;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_hdr_async_with_config;
@@ -35,6 +46,8 @@ use crate::jwt::{self, Role};
 pub(crate) const MIB: usize = 1024 * 1024;
 /// 首灌 = min(BURST, POOL_CAP) = 2MiB（§3.4；credit-initial-2mib 向量同值）
 pub(crate) const FIRST_GRANT_2MIB: u64 = 2_097_152;
+/// 环回管道腿首灌：u56 域顶格（进程内环回速率无上界，顶格灌防信用闸压扁吞吐）
+const PIPE_GRANT: u64 = (1 << 56) - 1;
 
 /// 握手期行为面（可编程故障注入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +108,7 @@ impl Default for LegScript {
     }
 }
 
-pub(crate) struct FakeRelay {
+pub struct FakeRelay {
     port: u16,
     accept_task: JoinHandle<()>,
     /// 各腿升级请求 URI（到达序）；T8 回归断言 connect 自动拼 ticket query 的捕获面
@@ -104,7 +117,8 @@ pub(crate) struct FakeRelay {
 
 impl FakeRelay {
     /// 每条腿弹出一个脚本（耗尽后回 Default）；Drop 即停听并 abort 在途腿。
-    pub async fn start(scripts: Vec<LegScript>) -> Self {
+    /// pub(crate)：LegScript 为 crate 内测试件类型，不进 test-util 外部面。
+    pub(crate) async fn start(scripts: Vec<LegScript>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback");
@@ -133,14 +147,138 @@ impl FakeRelay {
         self.port
     }
 
+    /// 双腿同 sid 环回管道（PC-02 C4 体检环回用例）：**TCP 层字节拼接**——中继
+    /// 哑管语义的本职形态：完成 WS 升级握手（101 + Sec-WebSocket-Accept）后，两腿
+    /// socket 裸字节互拷（WS 帧对字节中继透明，E2E Noise 在两腿 RelayConn 间端到端
+    /// 完成）。每腿升级后注入一条 WS binary 帧（u56 顶格 CREDIT，server→client
+    /// 未掩码，RELAYED 语义标记）。双方向各一个 copy 任务，互不阻塞。
+    ///
+    /// 不走 tungstenite 转发的缘由（首跑核实记录）：单任务同步转发会被一个方向的
+    /// TCP 背压卡死泵体、饿死另一方向（环回洪流 b→a 仅转发 1 条后停摆实证，详见
+    /// task-C4-report）。
+    pub async fn start_piped() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        // sid → 首腿 socket 交付口；次腿到达即取走合流（仅 accept 任务访问，锁零竞争）
+        let pending: Arc<Mutex<HashMap<String, oneshot::Sender<TcpStream>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let pending = Arc::clone(&pending);
+                tokio::spawn(async move {
+                    // 读 HTTP 升级请求头（至 \r\n\r\n）
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let n = tcp.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        head.extend_from_slice(&buf[..n]);
+                        if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head);
+                    // sid ← 请求行 path 的 ticket query
+                    let path = head.split_whitespace().nth(1).unwrap_or("");
+                    let Some(sid) = path
+                        .split("ticket=")
+                        .nth(1)
+                        .and_then(|t| t.split('&').next())
+                        .and_then(|t| jwt::parse_ticket(t).ok())
+                        .map(|info| info.sid)
+                    else {
+                        return;
+                    };
+                    // 101 响应（Sec-WebSocket-Accept = derive_accept_key(Key)）
+                    let key = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("sec-websocket-key")
+                                .then(|| v.trim().to_string())
+                        })
+                        .unwrap_or_default();
+                    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(
+                        key.as_bytes(),
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    );
+                    let mut tcp = tcp;
+                    if tcp.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    // 首灌 CREDIT 注入（裸 WS binary 帧：FIN|opcode2 = 0x82 + 8B payload，
+                    // server→client 未掩码；RELAYED 语义标记——客户端握手读循环旁路入账）
+                    let frame = encode_credit(PIPE_GRANT).expect("grant fits u56 domain");
+                    let mut wire = vec![0x82, 0x08];
+                    wire.extend_from_slice(&frame);
+                    if tcp.write_all(&wire).await.is_err() {
+                        return;
+                    }
+                    // 配对：首腿挂起等待次腿，到达即双 copy（两条腿向互不阻塞）
+                    enum Leg {
+                        First(oneshot::Receiver<TcpStream>),
+                        Second(oneshot::Sender<TcpStream>),
+                    }
+                    let leg = {
+                        let mut map = pending.lock().unwrap();
+                        if let Some(tx) = map.remove(&sid) {
+                            Leg::Second(tx)
+                        } else {
+                            let (tx, rx) = oneshot::channel();
+                            map.insert(sid, tx);
+                            Leg::First(rx)
+                        }
+                    };
+                    match leg {
+                        Leg::Second(tx) => {
+                            let _ = tx.send(tcp);
+                        }
+                        Leg::First(rx) => {
+                            let Ok(peer) = rx.await else {
+                                return;
+                            };
+                            let (mut a_r, mut a_w) = tokio::io::split(tcp);
+                            let (mut b_r, mut b_w) = tokio::io::split(peer);
+                            // 帧级拼接（非裸字节）：WS 规定 client→server 帧必掩码，
+                            // 两腿都是客户端——裸字节互投会被对端以 masked-frame 拒收，
+                            // 须解掩码重组（与真实中继的 unmask-forward 等价）
+                            let ab = tokio::spawn(async move {
+                                let _ = splice_ws_frames(&mut a_r, &mut b_w).await;
+                            });
+                            let ba = tokio::spawn(async move {
+                                let _ = splice_ws_frames(&mut b_r, &mut a_w).await;
+                            });
+                            let _ = ab.await;
+                            let _ = ba.await;
+                        }
+                    }
+                });
+            }
+        });
+        FakeRelay {
+            port,
+            accept_task,
+            uris: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
     /// 已捕获的升级请求 URI 快照（每腿一条；CaptureUri 在读入请求头时写槽，
     /// 早于客户端 E2E 握手完成，connect 返回后读取无竞态）。
-    pub fn upgrade_uris(&self) -> Vec<String> {
+    pub(crate) fn upgrade_uris(&self) -> Vec<String> {
         self.uris.lock().unwrap().clone()
     }
 
     /// ws:// URL（query 携带 ticket；JWT = base64url unpadded，URL-safe 无需转义——litmus#5）
-    pub fn url_with_ticket(&self, ticket: &str) -> String {
+    pub(crate) fn url_with_ticket(&self, ticket: &str) -> String {
         format!(
             "ws://127.0.0.1:{}/m2relay/pair?ticket={}",
             self.port, ticket
@@ -164,6 +302,73 @@ impl Callback for CaptureUri {
     ) -> StdResult<Response, ErrorResponse> {
         *self.0.lock().unwrap() = Some(request.uri().to_string());
         Ok(response)
+    }
+}
+
+/// WS 帧级拼接：读一帧（解析头/掩码）→ 解掩码 → 去掩码位重组 → 写对侧。
+/// 长度域 7bit/16bit/64bit 全支持；64bit 域做 16MiB 上界守卫（A① 单消息 ≤4MiB，
+/// 留 4 倍余量防畸形帧耗内存）。控制帧（ping/pong/close）同变换透传。
+async fn splice_ws_frames(
+    from: &mut (impl tokio::io::AsyncRead + Unpin),
+    to: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    const MAX_FRAME: u64 = 16 << 20;
+    loop {
+        let mut head = [0u8; 2];
+        from.read_exact(&mut head).await?;
+        let (b0, b1) = (head[0], head[1]);
+        let masked = b1 & 0x80 != 0;
+        let len7 = (b1 & 0x7F) as u64;
+        let plen: u64 = match len7 {
+            126 => {
+                let mut l = [0u8; 2];
+                from.read_exact(&mut l).await?;
+                u16::from_be_bytes(l) as u64
+            }
+            127 => {
+                let mut l = [0u8; 8];
+                from.read_exact(&mut l).await?;
+                u64::from_be_bytes(l)
+            }
+            n => n,
+        };
+        if plen > MAX_FRAME {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "frame over splice guard",
+            ));
+        }
+        let mask = if masked {
+            let mut k = [0u8; 4];
+            from.read_exact(&mut k).await?;
+            Some(k)
+        } else {
+            None
+        };
+        let mut payload = vec![0u8; plen as usize];
+        from.read_exact(&mut payload).await?;
+        if let Some(k) = &mask {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= k[i % 4];
+            }
+        }
+        // 重组头：去掩码位，长度域取最短合法形
+        let mut out = vec![b0];
+        if plen < 126 {
+            out.push(plen as u8);
+        } else if plen <= 0xFFFF {
+            out.push(126);
+            out.extend_from_slice(&(plen as u16).to_be_bytes());
+        } else {
+            out.push(127);
+            out.extend_from_slice(&plen.to_be_bytes());
+        }
+        to.write_all(&out).await?;
+        to.write_all(&payload).await?;
+        // 每帧让位：#[tokio::test] 默认单线程运行时，恒 Ready 的转发循环不还
+        // Pending 就永不调度对向帧拼接任务（洪流饿死回向——环回零回读实证）
+        tokio::task::yield_now().await;
     }
 }
 

@@ -710,6 +710,9 @@ mod tests {
     /// 已逐行钉死矩阵行为）。
     #[tokio::test]
     async fn run_checkup_layer_a_only_loopback_mock() {
+        // 串行锚（C4）：冷却单槽为引擎级静态，过 run_checkup 门的测试共用
+        // checkup_seq 防并行互踩（lib.rs tests 注）
+        let _seq = crate::tests::checkup_seq().await;
         let (main, alt) = spawn_mock_pair().await;
         let opts = CheckupOptions {
             session_tag: [0u8; 16],
@@ -764,6 +767,8 @@ mod tests {
     /// （不等满 5×1s 超时序列——Cancel 传播穿透每个 await 点的实证锚）。
     #[tokio::test]
     async fn run_checkup_cancel_midflight_propagates() {
+        // 串行锚（C4）：同 checkup_seq 判例（冷却门禁并行互踩防）
+        let _seq = crate::tests::checkup_seq().await;
         let deaf = spawn_mock_deaf().await;
         let token = CancellationToken::new();
         let opts = CheckupOptions {

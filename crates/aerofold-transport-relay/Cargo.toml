@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 description = "AeroFold relay transport：WS over rustls + CREDIT 记账 + snow Noise_XX E2E（U-M2-02 T7）"
 
+[features]
+# PC-02 C4：环回测试件面（fake_relay::start_piped 双腿管道）暴露给下游 dev-dep——
+# 生产构建零测试件字节（模块本体 cfg(any(test, feature)) 门控）
+test-util = []
+
 [dependencies]
 # 依赖一律经 [workspace.dependencies] workspace = true 引用（litmus#8 钉形态；钉版出处 = T0 附录 A.1）。
 aerofold-transport = { path = "../aerofold-transport" }
