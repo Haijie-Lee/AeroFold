@@ -16,7 +16,7 @@
 //! authed 统一层（2026-09-28 hotfix 七段：401 死 token 重签回写就地自愈——后台轮换
 //! 与 key_rotate_now 手动刷新同享，原「token 从 identity 现读但死后全链 401」病灶
 //! 收敛单点；src/testutil.rs `spawn_server` 手卷应答器）；`KeyRing::start` 薄壳循环（setup
-//! 启动，壳不测——testutil 判例）。暂停桥：`AtomicBool` 静态单源（Rust 读不到
+//! 启动，壳不测——「薄壳不测」裁定见 commands.rs `server_base_from` 注）。暂停桥：`AtomicBool` 静态单源（Rust 读不到
 //! TS store，彩排 F2——TS 侧 App.tsx 桥接 invoke keyring_set_paused）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
