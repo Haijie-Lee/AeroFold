@@ -685,6 +685,7 @@ pub async fn session_complete(
 /// 真源=OS 注册项：注册失败即整令上抛（CmdError::internal——全仓命令唯一错误落点，
 /// 禁 String 面，彩排 F8），镜像不落；UI 侧不回滚翻转（同 strictDirect 判例，重进
 /// 设置屏以壳内值归一）。AppHandle 壳不入单测（commands.rs tests ⑤⑥ 判例）。
+#[cfg(desktop)]
 #[tauri::command]
 pub fn toggle_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdError> {
     use tauri_plugin_autostart::ManagerExt;
@@ -706,6 +707,17 @@ pub fn toggle_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdE
     };
     outcome.map_err(|e| CmdError::internal(e.to_string()))?;
     crate::settings::update(&app, |s| s.autostart = Some(enabled))
+        .map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(())
+}
+
+// AN-02 彩排 stub：移动端无 OS 自启注册面（tauri-plugin-autostart 2.6.0 全 crate
+// cfg(not(any(android,ios)))，vendored 实证），仅落 settings 镜像保 UI 语义；
+// 彩排临时形态，正式处置归 AN-06
+#[cfg(not(desktop))]
+#[tauri::command]
+pub fn toggle_autostart(_app: tauri::AppHandle, enabled: bool) -> Result<(), CmdError> {
+    crate::settings::update(&_app, |s| s.autostart = Some(enabled))
         .map_err(|e| CmdError::internal(e.to_string()))?;
     Ok(())
 }

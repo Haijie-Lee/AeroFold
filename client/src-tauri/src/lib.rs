@@ -39,132 +39,35 @@ fn flash_on(pending: bool, focused: bool) -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // U-P-03 T1（plan §4）：MacosLauncher 引入面（LaunchAgent=macOS 自启项通道）
+    #[cfg(desktop)]
     use tauri_plugin_autostart::MacosLauncher;
     // U-P-00 C-1（plan §4）：装配点必须最早且唯一——reqwest/tungstenite 均吃进程默认
     // provider，任何网络调用前不装齐 = ClientHello 形态退回无 PQ 组（KI-018b 切点复活）
     tls_pq::install_pq_provider();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // U-R-03 T0（C-1）：通知/对话框两插件接线（JS 面经 capabilities/default.json 五权限授权）
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init())
-        // U-P-03 T1（plan §4）：开机自启插件（消费面=commands::toggle_autostart 经
-        // ManagerExt；第二参 Option<Vec<&str>>=额外启动参数，None 即无——彩排 F4：
-        // 2.6.0 起签名收 Option，vec![] 必 E0308）
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            None,
-        ))
+        .plugin(tauri_plugin_dialog::init());
+    // U-P-03 T1（plan §4）：开机自启插件（消费面=commands::toggle_autostart 经
+    // ManagerExt；第二参 Option<Vec<&str>>=额外启动参数，None 即无——彩排 F4：
+    // 2.6.0 起签名收 Option，vec![] 必 E0308）
+    // AN-02 彩排：autostart 全 crate desktop-only（vendored cfg(not(any(android,ios))) 实证），
+    // 注册面 cfg 门控；正式形态归 AN-06
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        MacosLauncher::LaunchAgent,
+        None,
+    ));
+    builder
         // U-R-03 T0（C-1）：托盘常驻（FR-5.2 前置：关窗=隐藏驻留，托盘菜单显/隐/退出）。
         // setup 内建托盘（TrayIconBuilder feature="tray-icon"）；图标复用现有默认窗口
         // 图标（tauri.conf.json bundle.icon 的 icon.ico 编译期内嵌，R-2 不引新资源）。
         .setup(|app| {
-            use tauri::{
-                menu::{Menu, MenuItem},
-                tray::TrayIconBuilder,
-                Manager,
-            };
-            let show = MenuItem::with_id(app, "show", "显示", true, None::<&str>)?;
-            let hide = MenuItem::with_id(app, "hide", "隐藏", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
-            TrayIconBuilder::with_id("aerofold-tray")
-                .icon(
-                    app.default_window_icon()
-                        .expect("default icon embedded")
-                        .clone(),
-                )
-                .tooltip("AeroFold")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    // 显示：show+set_focus+unminimize 三连（最小化态回前台必须三步齐）
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    "hide" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.hide();
-                        }
-                    }
-                    // 退出走 app.exit（直接 std::process::exit 会跳过清理钩子）
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    // D3：左键单击回前台三连（与菜单「显示」臂逐字同三连）；右键
-                    // 经 show_menu_on_left_click(false) 后仍弹菜单（Windows 托盘惯例）
-                    if let tauri::tray::TrayIconEvent::Click {
-                        button: tauri::tray::MouseButton::Left,
-                        button_state: tauri::tray::MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                })
-                .build(app)?;
-            // UR-04 T1（用户点名 2026-09-28）：失焦 + 待确认请求 → 托盘红点/默认图标
-            // 交替闪烁；左键单击回前台（三连同菜单「显示」臂）并经 Focused 臂自然停闪。
-            // 备选图标程序化生成（D2：无 image-* 解码 feature，禁 PNG 资源）——32×32
-            // 实心圆 #DA291C（design-tokens --c-red，Danger/urgent 语义）。
-            let alt_rgba: Vec<u8> = (0..32)
-                .flat_map(|y| (0..32).map(move |x| (x, y)))
-                .flat_map(|(x, y)| {
-                    let dx = x as f64 - 15.5;
-                    let dy = y as f64 - 15.5;
-                    let inside = dx * dx + dy * dy <= 14.0 * 14.0;
-                    if inside {
-                        [218u8, 41, 28, 255]
-                    } else {
-                        [0, 0, 0, 0]
-                    }
-                })
-                .collect();
-            let alt_icon = tauri::image::Image::new_owned(alt_rgba, 32, 32);
-            // default_window_icon 返回 Option<&Image>（借用 app）——Cow::Borrowed 克隆
-            // 仍带借用生命周期，move 进线程 = E0373；必须 new_owned 重构 'static 拷贝
-            let d = app.default_window_icon().expect("default icon embedded");
-            let default_icon =
-                tauri::image::Image::new_owned(d.rgba().to_vec(), d.width(), d.height());
+            // AN-02 彩排：托盘构建+闪烁线程整体迁 setup_tray_desktop（desktop-only——
+            // tauri::tray/menu 在 android 目标无编译面）；正式形态归 AN-06
+            #[cfg(desktop)]
             {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    let mut phase = false;
-                    let mut was_flashing = false;
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_millis(600));
-                        use std::sync::atomic::Ordering;
-                        let flashing = flash_on(
-                            TRAY_PENDING.load(Ordering::Relaxed),
-                            WINDOW_FOCUSED.load(Ordering::Relaxed),
-                        );
-                        if flashing {
-                            phase = !phase;
-                            if let Some(tray) = handle.tray_by_id("aerofold-tray") {
-                                let _ = tray.set_icon(if phase {
-                                    Some(alt_icon.clone())
-                                } else {
-                                    Some(default_icon.clone())
-                                });
-                            }
-                        } else if was_flashing {
-                            // 磨边：从闪到不闪恢复默认图标一次，防停在红点态
-                            if let Some(tray) = handle.tray_by_id("aerofold-tray") {
-                                let _ = tray.set_icon(Some(default_icon.clone()));
-                            }
-                            phase = false;
-                        }
-                        was_flashing = flashing;
-                    }
-                });
+                setup_tray_desktop(app)?;
             }
             // U-R-03 T1（C-2/F15）：密钥轮换后台循环启动（token 缺失 60s 退避自愈；
             // 暂停面经 keyring_set_paused 由前端桥接——FR-3.6b）
@@ -298,6 +201,121 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+// AN-02 彩排：托盘构建+闪烁线程整体自 setup 迁出（desktop-only——tauri::tray/menu 在
+// android 目标无编译面）；彩排临时形态，正式处置归 AN-06
+#[cfg(desktop)]
+fn setup_tray_desktop(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::{
+        menu::{Menu, MenuItem},
+        tray::TrayIconBuilder,
+        Manager,
+    };
+    let show = MenuItem::with_id(app, "show", "显示", true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "hide", "隐藏", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
+    TrayIconBuilder::with_id("aerofold-tray")
+        .icon(
+            app.default_window_icon()
+                .expect("default icon embedded")
+                .clone(),
+        )
+        .tooltip("AeroFold")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            // 显示：show+set_focus+unminimize 三连（最小化态回前台必须三步齐）
+            "show" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            "hide" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            // 退出走 app.exit（直接 std::process::exit 会跳过清理钩子）
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            // D3：左键单击回前台三连（与菜单「显示」臂逐字同三连）；右键
+            // 经 show_menu_on_left_click(false) 后仍弹菜单（Windows 托盘惯例）
+            if let tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left,
+                button_state: tauri::tray::MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if let Some(w) = tray.app_handle().get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        })
+        .build(app)?;
+    // UR-04 T1（用户点名 2026-09-28）：失焦 + 待确认请求 → 托盘红点/默认图标
+    // 交替闪烁；左键单击回前台（三连同菜单「显示」臂）并经 Focused 臂自然停闪。
+    // 备选图标程序化生成（D2：无 image-* 解码 feature，禁 PNG 资源）——32×32
+    // 实心圆 #DA291C（design-tokens --c-red，Danger/urgent 语义）。
+    let alt_rgba: Vec<u8> = (0..32)
+        .flat_map(|y| (0..32).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let dx = x as f64 - 15.5;
+            let dy = y as f64 - 15.5;
+            let inside = dx * dx + dy * dy <= 14.0 * 14.0;
+            if inside {
+                [218u8, 41, 28, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        })
+        .collect();
+    let alt_icon = tauri::image::Image::new_owned(alt_rgba, 32, 32);
+    // default_window_icon 返回 Option<&Image>（借用 app）——Cow::Borrowed 克隆
+    // 仍带借用生命周期，move 进线程 = E0373；必须 new_owned 重构 'static 拷贝
+    let d = app.default_window_icon().expect("default icon embedded");
+    let default_icon =
+        tauri::image::Image::new_owned(d.rgba().to_vec(), d.width(), d.height());
+    {
+        let handle = app.handle().clone();
+        std::thread::spawn(move || {
+            let mut phase = false;
+            let mut was_flashing = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                use std::sync::atomic::Ordering;
+                let flashing = flash_on(
+                    TRAY_PENDING.load(Ordering::Relaxed),
+                    WINDOW_FOCUSED.load(Ordering::Relaxed),
+                );
+                if flashing {
+                    phase = !phase;
+                    if let Some(tray) = handle.tray_by_id("aerofold-tray") {
+                        let _ = tray.set_icon(if phase {
+                            Some(alt_icon.clone())
+                        } else {
+                            Some(default_icon.clone())
+                        });
+                    }
+                } else if was_flashing {
+                    // 磨边：从闪到不闪恢复默认图标一次，防停在红点态
+                    if let Some(tray) = handle.tray_by_id("aerofold-tray") {
+                        let _ = tray.set_icon(Some(default_icon.clone()));
+                    }
+                    phase = false;
+                }
+                was_flashing = flashing;
+            }
+        });
+    }
+    Ok(())
 }
 
 // T0（plan §5-T0 步骤 3，R-4）：最小测试钉住「src-tauri 独立 workspace 内 cargo test 可行」这一可行性本身
