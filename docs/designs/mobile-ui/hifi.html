@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AeroFold Mobile UI 高保真（AN-04 · 视觉/结构参照非生产代码）</title>
+<link rel="stylesheet" href="design-tokens.css">
+<style>
+/* 布局/形态样式——颜色/字号/行高/圆角/间距一律 var() 引用 token（GC1/GC2）；
+   几何值（宽高/描边宽）属组件级实现选择，AN-08 基线提取实测捕获，不入 token 刻度审计七族 */
+body{margin:0;background:var(--color-bg-muted);color:var(--color-text-primary);font-family:var(--font-body);line-height:var(--lh-body)}
+.topbar{display:flex;align-items:center;gap:var(--space-12);background:var(--color-action-primary);color:var(--color-text-inverse);padding:var(--space-12) var(--space-16)}
+.wordmark{font-family:var(--font-display);font-size:var(--fs-22);line-height:var(--lh-tight)}
+.subpage{background:var(--color-bg-page);padding:var(--space-16);border-bottom:1px solid var(--color-border)}
+.page-title{font-family:var(--font-display);font-size:var(--fs-24);line-height:var(--lh-tight);margin:0 0 var(--space-4)}
+.page-desc{color:var(--color-text-secondary);font-size:var(--fs-14);margin:0 0 var(--space-16)}
+.fr-anchor{font-family:var(--font-mono);font-size:var(--fs-11);color:var(--color-text-secondary)}
+.card{background:var(--color-bg-surface);border:1px solid var(--color-border);border-radius:var(--radius-card);padding:var(--space-16);margin-bottom:var(--space-16)}
+.card-title{font-size:var(--fs-16);font-weight:bold;margin:0 0 var(--space-8)}
+.card-desc{color:var(--color-text-secondary);font-size:var(--fs-13)}
+.btn{font-family:var(--font-body);font-size:var(--fs-14);line-height:normal;min-height:var(--m-tap-min);padding:0 var(--space-16);border-radius:var(--radius-control);border:1px solid var(--color-border);background:var(--color-bg-surface);color:var(--color-text-primary);cursor:pointer}
+.btn.primary{background:var(--color-action-primary);color:var(--color-text-inverse);border-color:var(--color-action-primary)}
+.btn.sm{min-height:var(--space-32);font-size:var(--fs-13);padding:0 var(--space-12)}
+.btn:focus-visible{outline:3px solid var(--color-focus-ring);outline-offset:2px}
+.btn.is-active{background:var(--color-action-primary-hover);color:var(--color-text-inverse)}
+.btn.is-selected{border-color:var(--color-action-primary);box-shadow:var(--shadow-modal)}
+.btn:disabled{opacity:0.5;cursor:not-allowed}
+.spin{display:inline-block;width:var(--space-16);height:var(--space-16);border-radius:var(--radius-pill);border:2px solid var(--color-border);border-top-color:var(--color-action-primary)}
+.tag{display:inline-block;font-size:var(--fs-11);line-height:var(--lh-body);border-radius:var(--radius-pill);padding:0 var(--space-8);background:var(--color-bg-muted);color:var(--color-text-secondary)}
+.badge{display:inline-block;font-size:var(--fs-11);line-height:var(--lh-body);border-radius:var(--radius-pill);padding:0 var(--space-8);background:var(--color-state-success);color:var(--color-text-inverse)}
+.badge.danger{background:var(--color-state-danger)}
+.alert{background:var(--color-bg-muted);border-left:4px solid var(--color-state-danger);padding:var(--space-12);margin-bottom:var(--space-16)}
+.alert-title{font-size:var(--fs-15);font-weight:bold;margin:0 0 var(--space-4)}
+.tbl{width:100%;border-collapse:collapse;font-size:var(--fs-13)}
+.tbl th,.tbl td{border-bottom:1px solid var(--color-border);padding:var(--space-8);text-align:left}
+.keycode{font-family:var(--font-mono);font-size:var(--fs-30);line-height:var(--lh-tight);letter-spacing:0.08em;text-align:center;padding:var(--space-16) 0}
+.ring{width:120px;height:120px;border-radius:var(--radius-pill);border:6px solid var(--color-bg-muted);border-top-color:var(--color-action-primary);margin:0 auto var(--space-12);display:flex;align-items:center;justify-content:center;font-size:var(--fs-11);color:var(--color-text-secondary)}
+.progress{height:var(--space-12);background:var(--color-bg-muted);border-radius:var(--radius-pill);overflow:hidden}
+.progress>span{display:block;height:100%;width:62%;background:var(--color-action-primary)}
+input{font-family:var(--font-body);font-size:var(--fs-14);line-height:normal;min-height:var(--m-tap-min);width:100%;box-sizing:border-box;border:1px solid var(--color-border);border-radius:var(--radius-control);padding:0 var(--space-12)}
+.list-row{display:flex;justify-content:space-between;align-items:center;gap:var(--space-12);border-bottom:1px solid var(--color-border);padding:var(--space-12) 0}
+.states{display:flex;flex-wrap:wrap;gap:var(--space-8);margin:var(--space-12) 0}
+.sheet{background:var(--color-bg-surface);border-top:2px solid var(--color-border);border-radius:var(--radius-card) var(--radius-card) 0 0;padding:var(--space-16)}
+.specimen{background:var(--color-bg-muted);border:2px dashed var(--color-border);border-radius:var(--radius-card);padding:var(--space-16);margin-bottom:var(--space-16)}
+.specimen-note{font-size:var(--fs-11);color:var(--color-text-secondary);margin-top:var(--space-8)}
+.notif{background:var(--color-bg-surface);border:1px solid var(--color-border);border-radius:var(--radius-card);padding:var(--space-12)}
+.nav-item{flex:1;min-height:var(--m-tap-min);display:flex;align-items:center;justify-content:center;font-family:var(--font-body);font-size:var(--fs-13);line-height:normal;background:var(--color-bg-surface);color:var(--color-text-secondary);border:none;border-top:2px solid var(--color-border)}
+.nav-on{color:var(--color-action-primary);border-bottom:2px solid var(--color-action-primary);padding-bottom:2px}
+.bottom-nav{display:flex;position:sticky;bottom:0}
+.empty-note{text-align:center;color:var(--color-text-secondary);font-size:var(--fs-13);padding:var(--space-24) 0}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="wordmark">AEROFOLD</div>
+  <div style="margin-left:auto"><span class="tag">Android v1</span> <span class="tag">iOS 面后置</span></div>
+</div>
+
+<section class="subpage on" id="sub-send">
+  <h1 class="page-title">发送</h1>
+  <p class="page-desc">选择或分享文件到对端；密钥可粘贴分享链接。<span class="fr-anchor">FR-11.1 / FR-11.5 / FR-4.x / TR-1</span></p>
+  <div class="card">
+    <h2 class="card-title">文件清单（≤9）</h2>
+    <p class="card-desc">SAF 系统选件读入，内容 URI→受控缓存翻译层；拖拽面移动端由分享落地承担。</p>
+    <div class="list-row"><span>照片_2026.jpg<span class="tag">2.1 MB</span></span><button class="btn sm">移除</button></div>
+    <div class="list-row"><span>行程单.pdf<span class="tag">480 KB</span></span><button class="btn sm">移除</button></div>
+    <div style="display:flex;gap:var(--space-8);margin-top:var(--space-12)">
+      <button class="btn">SAF 选件</button>
+      <button class="btn">全部清空</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2 class="card-title">对端密钥</h2>
+    <p class="card-desc">粘贴固定密钥或分享链接；扫码面已裁剪（TR-1）。</p>
+    <input type="text" placeholder="AF-… 或 aerofold://pair?c=…">
+    <div class="list-row" style="border-bottom:none"><span>接收端 · Redmi K40 <span class="badge">在线</span></span><button class="btn primary">发送</button></div>
+  </div>
+  <div class="states">
+    <button class="btn primary">常态</button>
+    <button class="btn primary is-active">active</button>
+    <button class="btn primary is-selected">selected</button>
+    <button class="btn primary" disabled>disabled（离线原因见下）</button>
+  </div>
+  <div class="alert"><h2 class="alert-title">离线原因 + 上线后提醒我</h2><p class="card-desc">禁用不可只靠灰：原因与恢复提醒并显（FR-4.6b/4.6c）。</p></div>
+</section>
+
+<section class="subpage" id="sub-standby">
+  <h1 class="page-title">接收待命</h1>
+  <p class="page-desc">临时密钥倒计时自动轮换；固定密钥 5 槽位。<span class="fr-anchor">FR-3.x / C2</span></p>
+  <div class="card">
+    <h2 class="card-title">临时密钥</h2>
+    <div class="keycode">AF7K-2M9Q</div>
+    <div class="ring">剩余 312s</div>
+    <div class="list-row" style="border-bottom:none">
+      <span class="card-desc">自动刷新开 · 手动刷新=旧钥立即失效</span>
+      <button class="btn sm">刷新</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2 class="card-title">固定密钥槽位</h2>
+    <p class="card-desc">管理型数据保留表格行形态（对拍锚 tbl）。</p>
+    <table class="tbl">
+      <tr><th>槽位</th><th>状态</th><th>操作</th></tr>
+      <tr><td>1 · 主力机</td><td><span class="badge">启用</span></td><td><button class="btn sm">更换</button></td></tr>
+      <tr><td>2 · 备用</td><td><span class="badge danger">禁用</span></td><td><button class="btn sm">启用</button></td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h2 class="card-title">白名单</h2>
+    <p class="card-desc">设备指纹登记；非白名单降级人工确认（C2）。</p>
+    <div class="list-row" style="border-bottom:none"><span class="fr-anchor">SHA256:9f2a…c41d</span><button class="btn sm">移除</button></div>
+  </div>
+</section>
+
+<section class="subpage" id="sub-transfer">
+  <h1 class="page-title">传输</h1>
+  <p class="page-desc">进度/速率/链路实测；计量网络先确认。<span class="fr-anchor">FR-11.7 / FR-11.12 / FR-9.16 / FR-8.7</span></p>
+  <div class="card">
+    <h2 class="card-title">会话 · 行程单.pdf</h2>
+    <p class="card-desc">局域网直连 · 62 Mbps · 不占服务端带宽</p>
+    <div class="progress"><span></span></div>
+    <div class="list-row" style="border-bottom:none"><span class="card-desc">62% · 剩余约 3s</span><button class="btn sm">取消</button></div>
+    <div class="states">
+      <button class="btn sm">loading 态</button>
+      <span class="spin"></span>
+      <button class="btn sm">error 态</button>
+      <span class="badge danger">failed</span>
+    </div>
+  </div>
+  <div class="card">
+    <h2 class="card-title">计量网络确认</h2>
+    <p class="card-desc">metered_awaiting_confirm：预估流量明示后继续/取消（WebView DOM 件，正常对拍对象）。</p>
+    <div class="list-row" style="border-bottom:none"><span class="tag">预估 320 MB</span><span><button class="btn sm">取消</button> <button class="btn primary sm">继续</button></span></div>
+  </div>
+  <div class="sheet">
+    <h2 class="card-title">知情确认（bottom sheet 形态）</h2>
+    <p class="card-desc">中继 3.2 Mbps 低于门槛：继续/取消/严格直连（FR-10.4）。</p>
+    <div style="display:flex;gap:var(--space-8)"><button class="btn">严格直连</button><button class="btn">取消</button><button class="btn primary">继续</button></div>
+    <p class="specimen-note">bottom sheet 组件锚 class="sheet"；dialog→sheet 移动形态。</p>
+  </div>
+</section>
+
+<section class="subpage" id="sub-checkup">
+  <h1 class="page-title">链路体检</h1>
+  <p class="page-desc">三层递进；计量网络下任一档启动前显式确认。<span class="fr-anchor">FR-11.12 / FR-9.x</span></p>
+  <div class="card"><h2 class="card-title">A · 本机画像</h2><p class="card-desc">NAT 类型 / 双层 NAT / UDP 出站 / IPv6 &lt;1s</p></div>
+  <div class="card"><h2 class="card-title">B · 候选连通</h2><p class="card-desc">逐条可达 / RTT / 打洞耗时 3–10s</p></div>
+  <div class="card"><h2 class="card-title">C · 双向带宽</h2><p class="card-desc">分桶衰减 10–35s；同测中继速率（FR-9.8）</p></div>
+  <div class="alert"><h2 class="alert-title">计量网络确认</h2><p class="card-desc">体检任一档产生流量前必弹显式确认+预估流量（FR-9.16 升格）。</p></div>
+</section>
+
+<section class="subpage" id="sub-history">
+  <h1 class="page-title">传输历史</h1>
+  <p class="page-desc">发送/接收双端合段；卡片列表替代表格。<span class="fr-anchor">FR-5.x</span></p>
+  <div class="card">
+    <div class="list-row"><span>行程单.pdf → Redmi K40<br><span class="card-desc">2026-10-10 14:02 · 480 KB</span></span><span class="badge">completed</span></div>
+    <div class="list-row"><span>照片_2026.jpg ← 主力机<br><span class="card-desc">2026-10-10 13:40 · 2.1 MB</span></span><span class="badge danger">failed</span></div>
+    <div class="list-row" style="border-bottom:none"><span>视频.mp4 → 主力机<br><span class="card-desc">2026-10-10 11:15 · 86 MB</span></span><span class="tag">paused</span></div>
+  </div>
+  <div class="card"><p class="empty-note">empty 态：暂无传输记录</p></div>
+</section>
+
+<section class="subpage" id="sub-inbox">
+  <h1 class="page-title">收件箱</h1>
+  <p class="page-desc">待续收残件与 .part 保留期。<span class="fr-anchor">FR-5.9 / FR-6.16</span></p>
+  <div class="card">
+    <h2 class="card-title">待续收</h2>
+    <div class="list-row"><span>视频.mp4.part<br><span class="card-desc">38% · 对端离线等待中</span></span><button class="btn sm">清理</button></div>
+    <p class="card-desc">.part 保留期倒计时；清理二次确认（FR-5.9/6.16）。</p>
+  </div>
+  <div class="card"><p class="empty-note">empty 态：收件箱为空</p></div>
+</section>
+
+<section class="subpage" id="sub-settings">
+  <h1 class="page-title">设置</h1>
+  <p class="page-desc">双端合段：发送/接收通用项。<span class="fr-anchor">FR-11.3 / C12</span></p>
+  <div class="card">
+    <h2 class="card-title">通用</h2>
+    <div class="list-row"><span>通知</span><button class="btn sm is-selected">开</button></div>
+    <div class="list-row"><span>自动续传</span><button class="btn sm is-selected">开</button></div>
+    <div class="list-row" style="border-bottom:none"><span class="card-desc">镜像缓存（受控缓存副本=移动续传权威 FR-11.3）<br><span class="fr-anchor">app_data_dir：/data/data/&lt;pkg&gt; 数据根</span></span><button class="btn sm">打开目录</button></div>
+  </div>
+  <div class="card">
+    <h2 class="card-title">设备名</h2>
+    <input type="text" value="Redmi K40">
+  </div>
+</section>
+
+<section class="subpage" id="sub-share-landing">
+  <h1 class="page-title">分享落地</h1>
+  <p class="page-desc">系统分享后的发送页落位态。<span class="fr-anchor">FR-11.5（iOS-面对照 FR-11.6 Share Extension 需求面·未仓内实证）</span></p>
+  <div class="specimen" data-system-ui="1">
+    <h2 class="card-title">系统分享 sheet（标本 · 不入 WebView）</h2>
+    <div class="notif">
+      <p class="card-desc">「分享到 AeroFold」入口示意——分享 sheet 本体=Android 系统 UI，此处仅落位标本；落地后文件清单回 sub-send。</p>
+      <div style="display:flex;gap:var(--space-8)"><span class="tag">SEND_MULTIPLE</span><span class="tag">3 文件</span></div>
+    </div>
+    <p class="specimen-note">系统 UI 标注件不走 getComputedStyle 对拍；验收=真机档（AN-09 测试卡）。</p>
+  </div>
+  <div class="card">
+    <h2 class="card-title">落地确认</h2>
+    <div class="list-row" style="border-bottom:none"><span class="card-desc">3 个文件 · 合计 12.4 MB → 进入发送清单</span><button class="btn primary">继续</button></div>
+  </div>
+</section>
+
+<section class="subpage" id="sub-perm-guide">
+  <h1 class="page-title">权限引导</h1>
+  <p class="page-desc">通知权限申请前自定义说明；拒绝后降级完整可用。<span class="fr-anchor">FR-11.8 / FR-11.4</span></p>
+  <div class="specimen" data-system-ui="1">
+    <h2 class="card-title">系统权限弹窗（标本 · 不入 WebView）</h2>
+    <div class="notif">
+      <p class="card-desc">「允许 AeroFold 发送通知？」系统弹窗示意——弹窗本体=Android 系统 UI，此处仅标本；前置=下方自定义理由页。</p>
+    </div>
+    <p class="specimen-note">系统 UI 标注件不走 getComputedStyle 对拍；验收=真机档（SRS §8.3 验收 40）。</p>
+  </div>
+  <div class="card">
+    <h2 class="card-title">为什么需要通知权限</h2>
+    <p class="card-desc">传输进度与取消入口常驻通知（FR-11.7）；拒绝也能完整收发，进度在应用内可见。</p>
+    <div style="display:flex;gap:var(--space-8)"><button class="btn">暂不</button><button class="btn primary">去开启</button></div>
+  </div>
+  <div class="alert"><h2 class="alert-title">权限拒绝降级横幅</h2><p class="card-desc">无横幅仍可收发；进度改应用内可见（permission_denied_degraded）。</p></div>
+</section>
+
+<section class="subpage" id="sub-fgnotif">
+  <h1 class="page-title">前台服务通知</h1>
+  <p class="page-desc">传输期持久通知：进度+取消。<span class="fr-anchor">FR-11.7 / FR-11.8 / C24（iOS-面对照 FR-11.9 后台存活差异 需求面·未仓内实证）</span></p>
+  <div class="specimen" data-system-ui="1">
+    <h2 class="card-title">持久通知（标本 · 不入 WebView）</h2>
+    <div class="notif">
+      <p class="card-desc"><strong>AeroFold 正在传输</strong>　行程单.pdf · 62%</p>
+      <div class="progress"><span></span></div>
+      <div style="display:flex;gap:var(--space-8);margin-top:var(--space-8)"><button class="btn sm">取消</button><button class="btn sm">详情</button></div>
+    </div>
+    <p class="specimen-note">系统 UI 标注件：通知样式=系统 UI 不走对拍；验收=真机档（AN-09 测试卡）。</p>
+  </div>
+  <div class="card">
+    <h2 class="card-title">无权限降级</h2>
+    <p class="card-desc">通知权限拒绝时：应用内进度条替代（sub-transfer 常驻）。</p>
+    <div class="progress"><span></span></div>
+  </div>
+</section>
+
+<nav class="bottom-nav">
+  <button class="nav-item"><span class="nav-on">发送</span></button>
+  <button class="nav-item">接收</button>
+  <button class="nav-item">传输</button>
+  <button class="nav-item">体检</button>
+  <button class="nav-item">更多</button>
+</nav>
+
+</body>
+</html>
