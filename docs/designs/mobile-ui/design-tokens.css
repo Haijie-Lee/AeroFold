@@ -1,0 +1,25 @@
+/* AeroFold 移动端设计 Token —— 移动档扩展
+   纪律（GC1）：纯增量——@import web-ui 全量继承，只增不改；
+   禁止重新定义任何 web-ui 既有 token 名。注释指针式（不枚举 token 名清单）。 */
+@import "../web-ui/design-tokens.css";
+
+:root{
+  /* fs 补档（出处：client/src/tokens 补档先例 2026-09-25） */
+  --fs-9:9px;
+  --fs-10:10px;
+  --fs-11:11px;
+  --fs-15:15px;
+  --fs-17:17px;
+  --fs-22:22px;
+  --fs-26:26px;
+  --fs-30:30px;
+
+  /* 触控档（出处：web-ui frontend-handoff 触屏端既有行） */
+  --m-tap-min:44px;
+
+  /* 安全区（env 透传，零发明） */
+  --m-safe-top:env(safe-area-inset-top);
+  --m-safe-right:env(safe-area-inset-right);
+  --m-safe-bottom:env(safe-area-inset-bottom);
+  --m-safe-left:env(safe-area-inset-left);
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://design-tokens.org/schema.json",
+  "$extends": "../web-ui/design-tokens.json",
+  "name": "AeroFold Mobile Design Tokens",
+  "style": "NHSUK (locked, inherited)",
+  "source": "mobile-ui hifi.html :root",
+  "mobile": {
+    "tapMin": "44px",
+    "safeArea": {
+      "top": "env(safe-area-inset-top)",
+      "right": "env(safe-area-inset-right)",
+      "bottom": "env(safe-area-inset-bottom)",
+      "left": "env(safe-area-inset-left)"
+    },
+    "fsSupplement": {
+      "fs9": "9px",
+      "fs10": "10px",
+      "fs11": "11px",
+      "fs15": "15px",
+      "fs17": "17px",
+      "fs22": "22px",
+      "fs26": "26px",
+      "fs30": "30px"
+    }
+  }
+}
