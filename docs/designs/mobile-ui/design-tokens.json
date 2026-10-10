@@ -6,6 +6,7 @@
   "source": "mobile-ui hifi.html :root",
   "mobile": {
     "tapMin": "44px",
+    "lhControl": "normal",
     "safeArea": {
       "top": "env(safe-area-inset-top)",
       "right": "env(safe-area-inset-right)",

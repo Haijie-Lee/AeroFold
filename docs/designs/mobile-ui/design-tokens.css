@@ -17,6 +17,9 @@
   /* 触控档（出处：web-ui frontend-handoff 触屏端既有行） */
   --m-tap-min:44px;
 
+  /* 控件行高隔离（差集回写：normal 被 ≥2 控件复用；出处=learnings 2026-09-25 控件行高实证） */
+  --m-lh-control:normal;
+
   /* 安全区（env 透传，零发明） */
   --m-safe-top:env(safe-area-inset-top);
   --m-safe-right:env(safe-area-inset-right);
