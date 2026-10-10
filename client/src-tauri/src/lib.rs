@@ -8,7 +8,7 @@ pub use aerofold_core::identity;
 // U-R-03 T1（plan §5-T1/C-2）：临时密钥轮换器（decide 纯函数+rotate 端点+暂停桥）；
 // 命令三件注册见 generate_handler，后台循环在 setup 启动
 pub mod keyring;
-pub mod presence;
+pub use aerofold_core::presence;
 // U-R-02 T2 探针接收器本体已迁 aerofold_checkup 统一应答器（PC-02 C4B 裁定一：
 // 单 socket 同口分诊）；probe_counts 命令经 commands::probe_counts 委托，注册见
 // generate_handler

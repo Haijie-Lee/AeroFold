@@ -11,10 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::identity::{self, IdentityError};
-use crate::rest::RestError;
+use crate::rest::{RestClient, RestError};
 
 /// C-4 逐字：`CmdError{code, message}`（Serialize；前端消费 error.code 分支）。
 /// 批 0 T2/C-3 扩 `retry_after_seconds`：仅信封携带（429）时序列化（skip_none——
@@ -113,6 +113,45 @@ fn server_base_from(env_value: Option<String>) -> String {
         Some(v) if !v.is_empty() => v,
         _ => TAURI_DEFAULT_SERVER.to_string(),
     }
+}
+
+// ---- 2026-09-28 hotfix（五段）：GET relay-offer 兜底拉取命令 ----
+// WS connect.session_offer 双推间歇丢失（推送时刻连接断线重连中/宽容解析缺键落零值）
+// → relayOffer 未就位 → SendBridge 闸不触发（host 引擎不起跑，双机实测两轮一挂）。
+// 服务端 GET /api/v1/sessions/{id}/relay-offer 兜底通道（同形载荷、确定性派生重铸同
+// sid）补位：onSend pair 成功后主动轮询拉取。
+// AN-05 T4 迁入（commands 纯件判例 B 同形）：core checkup run_with_token 跨 crate
+// 消费缝——留壳必 E0425 循环依赖死路；壳侧 fetch_relay_offer 壳经 glob 再出口保活。
+
+/// relay-offer 八字段载荷（server relayoffer/service.go OfferPayload json tag 逐字；
+/// C.12 口径——出站事件与 GET 响应同形，TS invoke.ts RelayOfferInfo / store.ts
+/// RelayOffer 同构镜像。expires_at = Go time.Time 默认 RFC3339 编组即字符串）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RelayOfferInfo {
+    pub session_id: String,
+    pub sid: String,
+    pub role: String,
+    pub ticket: String,
+    pub relay_urls: Vec<String>,
+    pub stun_servers: Vec<String>,
+    pub expires_at: String,
+    pub rate_hint: i64,
+}
+
+/// fetch_relay_offer 内核（七段切 authed 统一层）：REST GET。pending/终态 409
+/// SESSION_STATE_CONFLICT、非当事方 404、key 未配 503（纯文本面走信封兜底表→
+/// INTERNAL_ERROR）均经信封透传（CONVENTIONS 优先级 1）——轮询调用方据 code 分诊
+///（409/网络错续试、KEY_INVALID/SESSION_NOT_FOUND 停）；401 死 token 的重签回写+
+/// 单次重试由统一层承担（单测 ⑱⑲ 锚定）。
+pub async fn fetch_relay_offer_core(
+    client: &reqwest::Client,
+    dir: &Path,
+    server: &str,
+    session_id: &str,
+) -> Result<RelayOfferInfo, CmdError> {
+    let rest = RestClient::with_identity(client.clone(), server, dir);
+    rest.authed_get_json(&format!("/api/v1/sessions/{session_id}/relay-offer"))
+        .await
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! presence WS（U-C-01 T8，C-1/C-2）：challenge→sign→connect→auth 帧→心跳循环→
 //! 断线重连。**可测性切分（Review Focus 3）**：`PresenceCore<S: EventSink>` 纯逻辑
 //! ——心跳间隔为构造参数（生产 15s，测试 50ms）、WS 地址可注入（`run_with_ws`），
-//! 单测全程不触 AppHandle。鉴权形态（C-1 逐字）：WS 首帧 = 扁平 JSON 三键
+//! 单测全程不触宿主句柄。鉴权形态（C-1 逐字）：WS 首帧 = 扁平 JSON 三键
 //! `{device_id, nonce, signature}`（无 type/payload 信封）；成功=服务端静默
 //! （无确认帧，客户端直接进心跳循环）；失败=close 4401（→fatal，禁无限重试吊销身份）。
 
