@@ -75,13 +75,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       # 段二 src-tauri 三闸（方案 B+：该面无债，fmt/clippy/test 保满）。
-      # fmt 必须钉 -p aerofold-ui：cargo fmt 的 --all 有错面陷阱——其 workspace 发现有别于
-      # cargo metadata（空 [workspace] 脱离对 metadata 生效、对 fmt 子命令不生效），会向上爬到
-      # 根 workspace 格式化 crates/（本机实证 158 处 crates 既往面 diff 误入）；-p 显式选包即准。
+      # fmt 必须钉 -p 显式选包：cargo fmt 的 --all 有错面陷阱——其 workspace 发现有别于
+      # cargo metadata（历史实证：空 [workspace] 脱离对 metadata 生效、对 fmt 子命令不生效，
+      # 会向上爬到根 workspace 格式化 crates/，158 处既往面 diff 误入）；AN-05 起 [workspace]
+      # 为显式双成员（壳+core），-p 双包照钉（判例不变：禁 --all 爬根）。
       - name: src-tauri fmt/clippy/test
         run: |
           cd client/src-tauri
-          cargo fmt --check -p aerofold-ui
+          cargo fmt --check -p aerofold-ui -p aerofold-core
           cargo clippy --all-targets -- -D warnings
           cargo test
       # e2e loop（--out 必填，勘误 8；memory pair 不涉网，R-3）

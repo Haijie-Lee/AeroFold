@@ -1,7 +1,12 @@
 //! aerofold-core：业务装配层（不依赖壳层平台框架）。
 //!
-//! 形态预留（CTR-N6）：纯 Rust lib——async fn 入口由调用方驱动、事件桥由宿主实现、
-//! tokio runtime 由宿主提供；本 crate 不产跨语言边界产物（本程序不消费）。
+//! FFI 边界形态（CTR-N6，本程序不消费、仅形态预留）：
+//! 1. 纯 Rust lib：async fn 入口由调用方驱动（宿主决定何时 poll/何时起跑）；
+//! 2. 事件桥 [`bridge::EventBridge`] 由宿主实现（宿主事件总线注入，失败吞语义归宿主）；
+//! 3. tokio runtime 由宿主提供——本 crate 一切 spawn 都假定在宿主 runtime 上下文内；
+//! 4. 不产 C-ABI/跨语言边界产物；
+//! 5. 装配不变量：宿主起跑前须先调 `tls_pq::install_pq_provider()`（宿主 run() 首行，
+//!    先于一切网络面——KI-018b 切点，PQ 共享装配序）。
 
 pub mod bridge;
 // AN-05 T4（批 2）：presence 整件 + settings/send_sessions/checkup 主体物理迁入

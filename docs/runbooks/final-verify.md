@@ -4,16 +4,16 @@
 
 ## 前置（本机环境契约）
 
-- cargo 直调 `C:/Users/Administrator/.rustup/toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe`；Rust 步骤剥代理五件套（http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy+ALL_PROXY 全 env -u）；`CARGO_TARGET_DIR=F:/workspaces/AeroFold/.gotmp/rust-target`。
+- cargo 直调 `C:/Users/Administrator/.rustup/toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe`；Rust 步骤剥代理六件套（http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy/ALL_PROXY 全 env -u——KI-046 收口：枚举六件计数词同步）；`CARGO_TARGET_DIR=F:/workspaces/AeroFold/.gotmp/rust-target`。
 - Go 步骤 cwd=server/、GOCACHE=F:/workspaces/AeroFold/.gotmp/.gocache；**Go 工具运行同样剥代理**（默认 transport 吃环境代理）。
 - git push 用 `git -c http.proxy=http://127.0.0.1:7890`（github 直连被切）。
 
-## 六步（每步首注 cwd；cargo 步一律按「前置」剥代理五件套+CARGO_TARGET_DIR 直调——裸复制须自带 env 包装，彩排 F4）
+## 六步（每步首注 cwd；cargo 步一律按「前置」剥代理六件套+CARGO_TARGET_DIR 直调——裸复制须自带 env 包装，彩排 F4）
 
-1. **workspace 测试**（引擎+协议面，cwd=**仓库根**——client/src-tauri 是空 [workspace] 独立壳，cd 进去 `--workspace` 只测 79 个壳测试、188 个 crates 测试零覆盖，彩排 F1）：
-   `cargo test --workspace` → 期望 `test result: ok` 全包（当前基线 crates 188 绿；零命中陷阱：核对包名行非 `0 passed`）。
+1. **workspace 测试**（引擎+协议面，cwd=**仓库根**——client/src-tauri 是独立双成员 [workspace]（壳+core，AN-05 起），cd 进去 `--workspace` 只测壳/core 测试、crates 测试零覆盖，彩排 F1）：
+   `cargo test --workspace` → 期望 `test result: ok` 全包（当前基线 crates **279 绿 / 22 targets**〔2026-10-10 AN-05 实测；旧值 188 为滞后〕；零命中陷阱：核对包名行非 `0 passed`）。
 2. **src-tauri 三闸**（cwd=**client/src-tauri**）：
-   `cargo fmt --check -p aerofold-ui && cargo clippy --all-targets -- -D warnings && cargo test` → 三连 exit 0（基线 79 绿；fmt 必须 `-p aerofold-ui`——`--all` 会爬根 workspace 吞 crates 既往面）。
+   `cargo fmt --check -p aerofold-ui -p aerofold-core && cargo clippy --all-targets -- -D warnings && cargo test` → 三连 exit 0（基线 **147 绿**〔2026-10-10 AN-05 实测：core 135/壳 3/集成 4+3+1+1；旧值 79 为滞后〕；fmt 必须 `-p` 双包显式选——`--all` 会爬根 workspace 吞 crates 既往面）。附加 core 闸：`grep -rn "tauri::\|AppHandle\|use tauri" ../core/src/ | wc -l` → `0`（aerofold-core 零平台符号，AN-05 GC-N3）。
 3. **e2e 记忆对**（引擎正确性，cwd=**client/src-tauri**）：
    `cargo run --example e2e loop --out /tmp/e2e-out` → 终报单行 JSON `"result":"ok"`。
 4. **AC 验收面**（cwd=**仓库根**）：
