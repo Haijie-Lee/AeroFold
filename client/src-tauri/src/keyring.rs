@@ -20,14 +20,15 @@
 //! TS store，彩排 F2——TS 侧 App.tsx 桥接 invoke keyring_set_paused）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use aerofold_core::bridge::EventBridge;
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::commands::{to_cmd_error, CmdError};
+use crate::commands::{to_cmd_error, CmdError, DirFn};
 use crate::rest::{RestClient, RestError};
 
 /// 提前轮换窗上界（FR-3.6a：剩余 ≤ 窗生成新钥，旧钥入 120s grace——与 server
@@ -297,74 +298,90 @@ pub(crate) fn cache_and_payload(k: &KeyState) -> Option<RotatedPayload> {
     })
 }
 
-/// 后台循环薄壳（lib.rs setup 启动；F15）：decide → 执行 → sleep；token 缺失 60s
+/// 后台轮换内核（CTR-N2 注入缝三件）：decide → 执行 → sleep；token 缺失 60s
 /// 退避（注册链未完成时静默等待）；传输/契约失败同 POLL_IDLE 退避（只记错误码，
 /// G4：明文/token 禁入任何日志）。成功轮换后补 POLL_MIN 下限 sleep——正常面下一轮
 /// fetch 即见新钥按剩余重定时，此 sleep 只兜「服务端连发短 TTL 钥」的异常面。
-pub fn start(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let base = crate::commands::server_base();
-        let client = match crate::rest::http_client() {
-            Ok(c) => c,
-            Err(_) => return, // Client 构造失败（极罕见）无退避意义，终止循环
+pub async fn rotation_loop(
+    dir_of: DirFn,
+    settings_of: Arc<dyn Fn() -> crate::settings::Settings + Send + Sync>,
+    bridge: Arc<dyn EventBridge>,
+) {
+    let base = crate::commands::server_base();
+    let client = match crate::rest::http_client() {
+        Ok(c) => c,
+        Err(_) => return, // Client 构造失败（极罕见）无退避意义，终止循环
+    };
+    loop {
+        if paused() {
+            tokio::time::sleep(POLL_IDLE).await;
+            continue;
+        }
+        // dir 上下文每轮现解（authed 统一层的 401 重签回写落点；token 面已由
+        // authed_send 现取——原 device_token 显式预取臂收编）。解析失败 = 壳态
+        // 异常（极罕见），原 token 缺失同族 TOKEN_BACKOFF 退避
+        let rest = match dir_of() {
+            Ok(dir) => RestClient::with_identity(client.clone(), &base, &dir),
+            Err(_) => {
+                tokio::time::sleep(TOKEN_BACKOFF).await;
+                continue;
+            }
         };
-        loop {
-            if paused() {
+        let current = match fetch_current(&rest).await {
+            Ok(c) => c,
+            Err(e) => {
+                // G4：只记错误码族，token/明文禁入日志（Debug 面仅 code+message）
+                eprintln!("keyring fetch backoff: {e:?}");
                 tokio::time::sleep(POLL_IDLE).await;
                 continue;
             }
-            // dir 上下文每轮现解（authed 统一层的 401 重签回写落点；token 面已由
-            // authed_send 现取——原 device_token 显式预取臂收编）。解析失败 = 壳态
-            // 异常（极罕见），原 token 缺失同族 TOKEN_BACKOFF 退避
-            let rest = match crate::commands::resolve_identity_dir(&app) {
-                Ok(dir) => RestClient::with_identity(client.clone(), &base, &dir),
-                Err(_) => {
-                    tokio::time::sleep(TOKEN_BACKOFF).await;
-                    continue;
-                }
-            };
-            let current = match fetch_current(&rest).await {
-                Ok(c) => c,
-                Err(e) => {
-                    // G4：只记错误码族，token/明文禁入日志（Debug 面仅 code+message）
-                    eprintln!("keyring fetch backoff: {e:?}");
-                    tokio::time::sleep(POLL_IDLE).await;
-                    continue;
-                }
-            };
-            // T4 接线（F5）：ttl 配置单源 settings.key_ttl_minutes（None=600s 缺省）；
-            // 每轮重读——设置变更下一轮 decide 即生效，零重启
-            let ttl_target = ttl_target_from_settings(crate::settings::load(&app).key_ttl_minutes);
-            match decide(Instant::now(), current.as_ref(), ttl_target, paused()) {
-                Action::Wait { poll_after } => tokio::time::sleep(poll_after).await,
-                Action::Rotate { immediate } => {
-                    // 有钥 rotate（手动 immediate=true 同腿）/无钥 create 自举
-                    let result = match &current {
-                        Some(k) => rotate_key(&rest, &k.key_id, immediate).await,
-                        None => create_key(&rest, ttl_target).await,
-                    };
-                    match result {
-                        Ok(k) => {
-                            if let Some(payload) = cache_and_payload(&k) {
-                                use tauri::Emitter;
-                                let _ = app.emit("key-rotated", &payload);
+        };
+        // T4 接线（F5）：ttl 配置单源 settings.key_ttl_minutes（None=600s 缺省）；
+        // 每轮重读——设置变更下一轮 decide 即生效，零重启
+        let ttl_target = ttl_target_from_settings(settings_of().key_ttl_minutes);
+        match decide(Instant::now(), current.as_ref(), ttl_target, paused()) {
+            Action::Wait { poll_after } => tokio::time::sleep(poll_after).await,
+            Action::Rotate { immediate } => {
+                // 有钥 rotate（手动 immediate=true 同腿）/无钥 create 自举
+                let result = match &current {
+                    Some(k) => rotate_key(&rest, &k.key_id, immediate).await,
+                    None => create_key(&rest, ttl_target).await,
+                };
+                match result {
+                    Ok(k) => {
+                        if let Some(payload) = cache_and_payload(&k) {
+                            // emit 失败/序列化失败同吞（通知语义禁拖慢轮换环）
+                            if let Ok(v) = serde_json::to_value(&payload) {
+                                bridge.emit("key-rotated", v);
                             }
-                            // 成功臂也补 POLL_MIN 下限 sleep（终审 P1 双保险）：decide
-                            // 窗已按 ttl/2 收敛，但若服务端异常连发短/零 TTL 新钥，
-                            // 无 sleep 的成功路径退化为密打循环
-                            tokio::time::sleep(POLL_MIN).await;
                         }
-                        Err(e) => {
-                            // KEY_INVALID（旧钥已 used/revoked/expired）等：退避后下一轮
-                            // fetch 刷新 current 自愈，不在此重试旋转
-                            eprintln!("keyring rotate backoff: {e:?}");
-                            tokio::time::sleep(POLL_IDLE).await;
-                        }
+                        // 成功臂也补 POLL_MIN 下限 sleep（终审 P1 双保险）：decide
+                        // 窗已按 ttl/2 收敛，但若服务端异常连发短/零 TTL 新钥，
+                        // 无 sleep 的成功路径退化为密打循环
+                        tokio::time::sleep(POLL_MIN).await;
+                    }
+                    Err(e) => {
+                        // KEY_INVALID（旧钥已 used/revoked/expired）等：退避后下一轮
+                        // fetch 刷新 current 自愈，不在此重试旋转
+                        eprintln!("keyring rotate backoff: {e:?}");
+                        tokio::time::sleep(POLL_IDLE).await;
                     }
                 }
             }
         }
-    });
+    }
+}
+
+/// 后台循环薄壳（lib.rs setup 启动；F15）：注入缝接线（事件桥 + 目录/设置闭包）
+/// 后驱动 [`rotation_loop`]；runtime 归宿主（GC-N8）。
+pub fn start(app: tauri::AppHandle) {
+    let bridge: Arc<dyn EventBridge> = Arc::new(crate::bridge::TauriEventBridge(app.clone()));
+    let dir_app = app.clone();
+    let dir_of: DirFn = Arc::new(move || crate::commands::resolve_identity_dir(&dir_app));
+    let settings_app = app.clone();
+    let settings_of: Arc<dyn Fn() -> crate::settings::Settings + Send + Sync> =
+        Arc::new(move || crate::settings::load(&settings_app));
+    tauri::async_runtime::spawn(rotation_loop(dir_of, settings_of, bridge));
 }
 
 #[cfg(test)]

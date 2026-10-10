@@ -134,13 +134,6 @@ fn identity_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     crate::commands::resolve_identity_dir(app).ok()
 }
 
-/// upsert 壳：调用点（send_engine.rs start_send）不再判错——内部全容错。
-pub(crate) fn upsert(app: &tauri::AppHandle, session_id: &str, file_paths: &[String]) {
-    if let Some(dir) = identity_dir(app) {
-        upsert_from(&dir, session_id, file_paths);
-    }
-}
-
 /// clear 壳：send_engine 终态 Ok 臂 / send_cancel 成功臂消费（err 臂不调，见 plan §2 B）。
 pub(crate) fn clear(app: &tauri::AppHandle, session_id: &str) {
     if let Some(dir) = identity_dir(app) {

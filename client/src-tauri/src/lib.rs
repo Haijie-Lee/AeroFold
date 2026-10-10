@@ -1,3 +1,5 @@
+// AN-05 T2（CTR-N1）：壳侧事件桥（core EventBridge 的平台实现，见 src/bridge.rs）
+pub mod bridge;
 pub mod checkup;
 pub mod commands;
 pub mod identity;
@@ -281,8 +283,7 @@ fn setup_tray_desktop(app: &mut tauri::App) -> tauri::Result<()> {
     // default_window_icon 返回 Option<&Image>（借用 app）——Cow::Borrowed 克隆
     // 仍带借用生命周期，move 进线程 = E0373；必须 new_owned 重构 'static 拷贝
     let d = app.default_window_icon().expect("default icon embedded");
-    let default_icon =
-        tauri::image::Image::new_owned(d.rgba().to_vec(), d.width(), d.height());
+    let default_icon = tauri::image::Image::new_owned(d.rgba().to_vec(), d.width(), d.height());
     {
         let handle = app.handle().clone();
         std::thread::spawn(move || {

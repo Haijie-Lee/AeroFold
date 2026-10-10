@@ -48,6 +48,11 @@ impl CmdError {
     }
 }
 
+/// 目录解析注入缝（CTR-N2 修订：惰性闭包形）——strict 臂 `?` 原错透传 / upsert 面
+/// 静默吞，双失败策略逐字保真（PathBuf 直参表达不了「解析失败但继续」）；壳侧构造
+/// 闭包 = `resolve_identity_dir` 逐字委托（keyring 每轮现解同缝）。
+pub type DirFn = Arc<dyn Fn() -> Result<PathBuf, CmdError> + Send + Sync>;
+
 impl From<IdentityError> for CmdError {
     fn from(e: IdentityError) -> Self {
         // 身份损坏（Corrupt）按 C-10 必须显式上抛为可辨识错误——前端不得静默重注册
@@ -827,8 +832,13 @@ pub async fn send_start(
     stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     let cache_root = crate::send_engine::default_cache_root(&app);
+    // 注入缝接线（CTR-N1/N2）：事件桥 + 目录解析闭包（resolve_identity_dir 逐字委托）
+    let bridge = Arc::new(crate::bridge::TauriEventBridge(app.clone()));
+    let dir_app = app.clone();
+    let dir_of: DirFn = Arc::new(move || resolve_identity_dir(&dir_app));
     crate::send_engine::start_send(
-        app,
+        bridge,
+        dir_of,
         session_id,
         ticket,
         relay_urls,
@@ -878,8 +888,13 @@ pub async fn answer_start(
     stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     let recv_root = crate::recv_answer::default_recv_root(&app);
+    // 注入缝接线（CTR-N1/N2）：同 send_start 判例
+    let bridge = Arc::new(crate::bridge::TauriEventBridge(app.clone()));
+    let dir_app = app.clone();
+    let dir_of: DirFn = Arc::new(move || resolve_identity_dir(&dir_app));
     crate::recv_answer::answer_start(
-        app,
+        bridge,
+        dir_of,
         session_id,
         ticket,
         relay_urls,

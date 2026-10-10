@@ -9,7 +9,7 @@
 //! 经 [`crate::strict_direct::decide_connect_with_sock`] 同链消费，壳内零协议复刻）。
 //! 实现形态裁定（send_engine 同款，任务指令要求 doc 注明）：
 //! 1. 取消表 = 全局 `Mutex<HashMap>` 静态表而非 tauri State：`answer_status`/
-//!    `cancel_answer` 必须可无 AppHandle 调用（T3 触发闸幂等闸 + 单测直调），临界区
+//!    `cancel_answer` 必须可无宿主句柄调用（T3 触发闸幂等闸 + 单测直调），临界区
 //!    全内存表操作无 await，std Mutex 足矣。
 //! 2. connect_first_available / strict_cmd_error 与 send_engine 同形复制而非去重：
 //!    触碰面纪律（U-R-02 T1 白名单不含 send_engine.rs），禁为去重越面改动；两份
@@ -18,9 +18,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 
+use aerofold_core::bridge::EventBridge;
 use aerofold_recv::{run_recv, RecvConfig, RecvError, RecvEvent, RecvEventSink, RecvReport};
 use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::QuicConn;
@@ -28,11 +29,11 @@ use aerofold_transport_quic::controller::PUNCH_WINDOW;
 use aerofold_transport_quic::punch::{demux_tag, Role};
 use aerofold_transport_relay::{connect_with_params, Params, RelayConn};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 
-use crate::commands::CmdError;
+use crate::commands::{identity_or_missing, CmdError, DirFn};
 use crate::strict_direct::{self, Decision, StrictOpts};
 
 /// 事件名常量（C-2 单源）：前端 `listen("recv-event")` 同名。
@@ -146,17 +147,19 @@ fn report_payload(r: Result<RecvReport, RecvError>) -> RecvSafePayload {
 
 // ---- C-2 事件桥（RecvBridgeSink） ----
 
-/// 引擎事件 → Tauri emit（C-2）。`RecvEventSink::on_event(&mut self)` 直调安全性：
+/// 引擎事件 → 宿主桥 emit（C-2）。`RecvEventSink::on_event(&mut self)` 直调安全性：
 /// run_recv 单任务 select! 形态（session.rs 并发裁定），emit 非阻塞直调成立
 /// （send_engine BridgeSink 判例 2 同款）。
 pub struct RecvBridgeSink {
-    app: AppHandle,
+    bridge: Arc<dyn EventBridge>,
 }
 
 impl RecvEventSink for RecvBridgeSink {
     fn on_event(&mut self, ev: RecvEvent) {
-        // emit 失败吞（通知语义禁拖慢接收环，send_engine 判例同款）
-        let _ = self.app.emit(RECV_EVENT, RecvSafePayload::from(ev));
+        // emit 失败吞（通知语义禁拖慢接收环，send_engine 判例同款）；序列化失败同吞
+        if let Ok(v) = serde_json::to_value(RecvSafePayload::from(ev)) {
+            self.bridge.emit(RECV_EVENT, v);
+        }
     }
 }
 
@@ -227,8 +230,8 @@ pub fn answer_status(session_id: &str) -> &'static str {
 // ---- T4 引擎层互证测试钩子（U-R-02 T4；形态报备见 doc） ----
 
 /// 以 [`answer_start`] 同款注册形态（先在册后可取消）置入「运行中」会话：oneshot 发送
-/// 端入取消表、接收端交调用方。存在缘由 = AppHandle 豁免（U-C-04 判例——answer_start
-/// 壳需真 AppHandle emit，tests/answer_interop.rs 不穿命令壳）下 cancel 表生命周期的
+/// 端入取消表、接收端交调用方。存在缘由 = 宿主件豁免（U-C-04 判例——answer_start
+/// 壳需真事件桥 emit，tests/answer_interop.rs 不穿命令壳）下 cancel 表生命周期的
 /// 引擎层等价入口；`#[doc(hidden)]` 禁生产消费（生产注册位 = answer_start 内，行为由
 /// T6 live_smoke 背书）。
 #[doc(hidden)]
@@ -346,7 +349,8 @@ async fn connect_first_available(
 /// run_recv（RelayConn Unpin 判例）。
 #[allow(clippy::too_many_arguments)] // C-2 命令面 answer_start 参数逐字，禁为 lint 凑结构体改签名
 pub async fn answer_start(
-    app: AppHandle,
+    bridge: Arc<dyn EventBridge>,
+    dir_of: DirFn,
     session_id: String,
     ticket: String,
     relay_urls: Vec<String>,
@@ -398,7 +402,8 @@ pub async fn answer_start(
             role: Role::Guest,
             // 基址/token = 壳层单源（get_server_base/get_device_token 同消费）
             base_url: crate::commands::server_base(),
-            device_token: crate::commands::device_token(&app)?,
+            // 目录解析失败原错透传（原 device_token 内 resolve_identity_dir? 同语义）
+            device_token: identity_or_missing(&dir_of()?)?.token,
             stun_servers,
             // C10 公告位：应答器口随候选上报（None = 绑定/读口失败降级，缺席语义）
             probe_port,
@@ -446,7 +451,9 @@ pub async fn answer_start(
     );
     // sink 按值进 run_recv（impl RecvEventSink 值语义——send_engine BridgeSink 同判）；
     // 取消臂胜出时 future 连带 sink 一并 drop
-    let sink = RecvBridgeSink { app: app.clone() };
+    let sink = RecvBridgeSink {
+        bridge: bridge.clone(),
+    };
     // run_recv session_hint：HELLO 自带 session_id 与本会话期望不符 = Protocol 终局
     //（不建库不碰状态面——引擎侧对账，壳层零预判）
     let hint = session_id.clone();
@@ -458,7 +465,9 @@ pub async fn answer_start(
             // 终态臂：recv-report 载荷（Ok/Err 非取消才 emit——取消走取消臂不进此处）
             r = run_recv(conn, recv_root, Some(&hint), RecvConfig::default(), sink) => {
                 mark_done(&short);
-                let _ = app.emit(RECV_EVENT, report_payload(r));
+                if let Ok(v) = serde_json::to_value(report_payload(r)) {
+                    bridge.emit(RECV_EVENT, v);
+                }
             }
         }
         // 统一应答器随会话终局（punch 回显+QUIC 面同 socket 同生灭；cancel/终态
@@ -645,7 +654,7 @@ mod tests {
     /// settings 与默认（注入通道语义不变）；env 空串/缺失回落 settings 非空档；
     /// 双缺省落 FR-5.3 默认目录（USERPROFILE 在档时 Downloads\AeroFold，否则 temp
     /// 降级——os_default_recv_root 随进程 env 分派，两侧都断言）。default_recv_root
-    /// 壳不入单测（需 AppHandle，薄壳不测）。
+    /// 壳不入单测（需宿主句柄，薄壳不测）。
     #[test]
     fn recv_root_priority_chain() {
         // env 非空 > settings（注入通道最高，钉序第 1）

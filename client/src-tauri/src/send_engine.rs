@@ -5,7 +5,7 @@
 //! （crates/aerofold-send session.rs），此处零协议逻辑。实现形态两处裁定（任务指令
 //! 要求 doc 注明）：
 //! 1. 取消表 = 全局 `Mutex<HashMap>` 静态表而非 tauri State：`send_status`/`cancel_send`
-//!    必须可无 AppHandle 调用（T3 触发闸幂等闸 + 单测直调），临界区全内存表操作无
+//!    必须可无宿主句柄调用（T3 触发闸幂等闸 + 单测直调），临界区全内存表操作无
 //!    await，std Mutex 足矣（commands.rs presence 面同判例：进程内单例用 OnceLock 静态）。
 //! 2. BridgeSink 直调安全性：`EventSink::on_event(&mut self)` 而 run_send 循环内持
 //!    sink——引擎为单任务 select! 形态（session.rs 并发裁定），emit 与字节累计表都走
@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
+use aerofold_core::bridge::EventBridge;
 use aerofold_send::{
     build_manifest, run_send, EventSink, FileEntry, MirrorCache, SendConfig, SendError, SendEvent,
     SendReport, SessionState,
@@ -28,12 +29,16 @@ use aerofold_transport_quic::controller::PUNCH_WINDOW;
 use aerofold_transport_quic::punch::Role;
 use aerofold_transport_relay::{connect_with_params, Params, RelayConn};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 
-use crate::commands::CmdError;
+use crate::commands::{identity_or_missing, CmdError};
 use crate::strict_direct::{self, Decision, StrictOpts};
+
+/// 目录解析注入缝（CTR-N2 修订：惰性闭包形）——strict 臂 `?` 原错透传 / upsert 面
+/// 静默吞，双失败策略逐字保真（PathBuf 直参表达不了「解析失败但继续」）。
+pub type DirFn = Arc<dyn Fn() -> Result<PathBuf, CmdError> + Send + Sync>;
 
 /// 事件名常量（C-3 单源）：前端 `listen("send-event")` 同名。
 pub const SEND_EVENT: &str = "send-event";
@@ -182,10 +187,10 @@ fn report_payload(r: Result<SendReport, SendError>) -> SafePayload {
 
 // ---- C-2 事件桥（BridgeSink） ----
 
-/// 引擎事件 → Tauri emit + 壳层字节累计（C-2）。
+/// 引擎事件 → 宿主桥 emit + 字节累计（C-2）。
 /// `EventSink::on_event(&mut self)` 直调安全性见模块 doc 裁定 2。
 pub struct BridgeSink {
-    app: AppHandle,
+    bridge: Arc<dyn EventBridge>,
     /// 字节累计表：(file_id, chunk_index) → 该分片字节数。同键可重复确认（VERIFY 位图
     /// 刷新会重发 ChunkConfirmed），按并集去重（accumulate_chunk insert-if-absent）——
     /// sum = 已确认分片并集字节而非事件次数累加；末帧以 send-report.bytes_confirmed
@@ -197,9 +202,9 @@ pub struct BridgeSink {
 }
 
 impl BridgeSink {
-    fn new(app: AppHandle, manifest: &[FileEntry]) -> Self {
+    fn new(bridge: Arc<dyn EventBridge>, manifest: &[FileEntry]) -> Self {
         BridgeSink {
-            app,
+            bridge,
             progress: Arc::new(Mutex::new(HashMap::new())),
             sizes: manifest.iter().map(|e| (e.file_id, e.size)).collect(),
         }
@@ -218,8 +223,11 @@ impl EventSink for BridgeSink {
             let mut progress = self.progress.lock().unwrap();
             accumulate_chunk(&mut progress, &self.sizes, file_id, chunk_index);
         }
-        // emit 失败吞（C-2：事件非关键路径，背压面直接丢弃——通知语义禁拖慢发送环）
-        let _ = self.app.emit(SEND_EVENT, SafePayload::from(ev));
+        // emit 失败吞（C-2：事件非关键路径，背压面直接丢弃——通知语义禁拖慢发送环）；
+        // 序列化失败同吞（吞语义逐字：原 `let _ = app.emit` 双失败源合一）
+        if let Ok(v) = serde_json::to_value(SafePayload::from(ev)) {
+            self.bridge.emit(SEND_EVENT, v);
+        }
     }
 }
 
@@ -401,7 +409,8 @@ fn product_send_config() -> SendConfig {
 /// spawn select! 全环。纯组装（GC3）：窗口/重传/位图逻辑全在引擎内核。
 #[allow(clippy::too_many_arguments)] // C-4 命令面 send_start 参数逐字 + C-5 T4 增 strict/stun_servers，禁为 lint 凑结构体改签名
 pub async fn start_send(
-    app: AppHandle,
+    bridge: Arc<dyn EventBridge>,
+    dir_of: DirFn,
     session_id: String,
     ticket: String,
     relay_urls: Vec<String>,
@@ -438,7 +447,8 @@ pub async fn start_send(
             role: Role::Host,
             // 基址/token = 壳层单源（get_server_base/get_device_token 同消费）
             base_url: crate::commands::server_base(),
-            device_token: crate::commands::device_token(&app)?,
+            // 目录解析失败原错透传（原 device_token 内 resolve_identity_dir? 同语义）
+            device_token: identity_or_missing(&dir_of()?)?.token,
             stun_servers,
             // 发起侧不公告（C10：体检发起侧探测的是对端应答器口，本端无应答器）
             probe_port: None,
@@ -494,12 +504,15 @@ pub async fn start_send(
             session_short: short.clone(),
         },
     );
-    let sink = BridgeSink::new(app.clone(), &manifest);
+    let sink = BridgeSink::new(bridge.clone(), &manifest);
     // C-5 共享句柄：sink 将被 run_send 按值收走并终局 drop，Err 终态臂只能经此读累计表
     let progress = sink.progress.clone();
     // RB-02 C3 挂点 1/2（upsert）：在册 insert 之后、spawn 之前——F3：spawn 之后
-    // app/session_id 已 move 进闭包，尾部 Ok 点挂不得；内部容错，调用点不判错
-    crate::send_sessions::upsert(&app, &session_id, &file_paths);
+    // session_id 已 move 进闭包，尾部 Ok 点挂不得；解析失败静默跳过（原 upsert 壳
+    // `if let Some(dir)` 吞语义逐字），调用点不判错
+    if let Ok(dir) = dir_of() {
+        crate::send_sessions::upsert_from(&dir, &session_id, &file_paths);
+    }
     tokio::spawn(async move {
         tokio::select! {
             // 取消臂：胜出即 drop run_send future = abandoned（镜像/state 保留——与 C-9
@@ -515,8 +528,11 @@ pub async fn start_send(
                     Ok(rep) => {
                         // RB-02 C3 挂点 2/2（clear-on-ok）：真终态 completed 清档；
                         // **Err 臂不调 clear**——send-report err 保留续传候选，重启后
-                        // 仍可续传（brief 锁定裁定，本设计核心）
-                        crate::send_sessions::clear(&app, &session_id);
+                        // 仍可续传（brief 锁定裁定，本设计核心）；解析失败静默跳过
+                        //（原 clear 壳吞语义逐字）
+                        if let Ok(dir) = dir_of() {
+                            crate::send_sessions::clear_from(&dir, &session_id);
+                        }
                         let bytes = rep.bytes_confirmed;
                         (report_payload(Ok(rep)), bytes)
                     }
@@ -525,11 +541,13 @@ pub async fn start_send(
                         (report_payload(Err(e)), bytes)
                     }
                 };
-                let _ = app.emit(SEND_EVENT, payload);
+                if let Ok(v) = serde_json::to_value(payload) {
+                    bridge.emit(SEND_EVENT, v);
+                }
                 // C-5 定案：bytes==0 跳过（服务端 bytes≤0 → 400，重试空转）；取消
                 // （abandoned）走取消臂根本不进此处。通知语义：失败不上抛、不重连、不阻塞
                 if bytes > 0 {
-                    report_relay_usage(&app, &session_id, bytes).await;
+                    report_relay_usage(&bridge, &dir_of, &session_id, bytes).await;
                 }
             }
         }
@@ -538,8 +556,8 @@ pub async fn start_send(
 }
 
 /// 组装前三步（C-2 顺序逐字）：manifest → 镜像缓存（mkdir -p）→ prior 恢复。独立成
-/// 同步纯函数的缘由 = T7 组装层测试直接驱动：这三步在 connect 之前且零 AppHandle 依赖
-///（AppHandle 只在事件桥/上报面消费），start_send 本体因 connect/run_send 需真连接
+/// 同步纯函数的缘由 = T7 组装层测试直接驱动：这三步在 connect 之前且零宿主句柄依赖
+///（宿主件只在事件桥/上报面经注入缝消费），start_send 本体因 connect/run_send 需真连接
 /// 不入单测（plan C-7/彩排 F10 口径：连接级由 T6 live_smoke 背书）。
 fn assemble_transfer(
     session_id: &str,
@@ -645,10 +663,17 @@ struct UsageReportFailed<'a> {
 
 /// 终态 relay-usage 上报（C-5 通知语义）：串行 await 于终态臂；依赖件（token/
 /// client）不可得与「重试耗尽」同语义——emit `usage-report-failed` 收口，不上抛。
-async fn report_relay_usage(app: &AppHandle, session_id: &str, bytes: u64) {
+async fn report_relay_usage(
+    bridge: &Arc<dyn EventBridge>,
+    dir_of: &DirFn,
+    session_id: &str,
+    bytes: u64,
+) {
     let attempt = async {
-        // ok_or(())：失败形态与重试耗尽同型（通知面无差异化错误消费点）
-        let token = crate::commands::device_token(app).ok().ok_or(())?;
+        // ok_or(())：失败形态与重试耗尽同型（通知面无差异化错误消费点）；目录解析
+        // 与身份缺失双失败同吞（原 device_token(app).ok() 双源吞语义逐字）
+        let dir = dir_of().ok().ok_or(())?;
+        let token = identity_or_missing(&dir).ok().ok_or(())?.token;
         let client = crate::rest::http_client().ok().ok_or(())?;
         report_usage_retry(
             &client,
@@ -663,13 +688,12 @@ async fn report_relay_usage(app: &AppHandle, session_id: &str, bytes: u64) {
     .await;
     if attempt.is_err() {
         // G4：载荷仅 type+短号；错误细节（含可逼近 token/URL 的串）禁入事件与日志
-        let _ = app.emit(
-            SEND_EVENT,
-            UsageReportFailed {
-                kind: "usage-report-failed",
-                session_short: &short_id(session_id),
-            },
-        );
+        if let Ok(v) = serde_json::to_value(UsageReportFailed {
+            kind: "usage-report-failed",
+            session_short: &short_id(session_id),
+        }) {
+            bridge.emit(SEND_EVENT, v);
+        }
     }
 }
 
@@ -1046,7 +1070,7 @@ mod tests {
     }
 
     /// C-5 耗尽：首发+3 重试（≤3 次定案）全 500 → Err；恰 4 次 POST。emit
-    /// usage-report-failed 的收口在 report_relay_usage（需 AppHandle，不入单测）。
+    /// usage-report-failed 的收口在 report_relay_usage（需宿主注入件，不入单测）。
     #[tokio::test]
     async fn usage_retry_exhausted_returns_err() {
         let (base, log) = crate::testutil::spawn_server(vec![
@@ -1099,7 +1123,7 @@ mod tests {
 
     /// C-9 cache_root 派生三分支：env 非空优先（AEROFOLD_IDENTITY_DIR 注入通道，与
     /// 身份目录同 base）/ env 空串与缺失同型回落 app_data_dir / 解析失败 temp 兜底
-    /// （禁 panic 语义）。default_cache_root 壳不入单测（需 AppHandle，薄壳不测）。
+    /// （禁 panic 语义）。default_cache_root 壳不入单测（需宿主句柄，薄壳不测）。
     #[test]
     fn cache_root_derivation_branches() {
         assert_eq!(
