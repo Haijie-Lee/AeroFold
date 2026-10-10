@@ -18,7 +18,7 @@ body{margin:0;background:var(--color-bg-muted);color:var(--color-text-primary);f
 .card{background:var(--color-bg-surface);border:1px solid var(--color-border);border-radius:var(--radius-card);padding:var(--space-16);margin-bottom:var(--space-16)}
 .card-title{font-size:var(--fs-16);font-weight:bold;margin:0 0 var(--space-8)}
 .card-desc{color:var(--color-text-secondary);font-size:var(--fs-13)}
-.btn{font-family:var(--font-body);font-size:var(--fs-14);line-height:var(--m-lh-control);min-height:var(--m-tap-min);padding:0 var(--space-16);border-radius:var(--radius-control);border:1px solid var(--color-border);background:var(--color-bg-surface);color:var(--color-text-primary);cursor:pointer}
+.btn{font-family:var(--font-body);font-size:var(--fs-14);line-height:var(--m-lh-control);min-height:var(--m-tap-min);padding:0 var(--space-16);border-radius:var(--radius-control);border:1px solid var(--color-border);background:var(--color-bg-surface);color:var(--color-text-primary);cursor:pointer;white-space:nowrap}
 .btn.primary{background:var(--color-action-primary);color:var(--color-text-inverse);border-color:var(--color-action-primary)}
 .btn.sm{min-height:var(--space-32);font-size:var(--fs-13);padding:0 var(--space-12)}
 .btn:focus-visible{outline:3px solid var(--color-focus-ring);outline-offset:2px}
@@ -143,7 +143,7 @@ input{font-family:var(--font-body);font-size:var(--fs-14);line-height:var(--m-lh
 
 <section class="subpage" id="sub-checkup">
   <h1 class="page-title">链路体检</h1>
-  <p class="page-desc">三层递进；计量网络下任一档启动前显式确认。<span class="fr-anchor">FR-11.12 / FR-9.x</span></p>
+  <p class="page-desc">三层递进；计量网络下任一档启动前显式确认。<span class="fr-anchor">FR-11.12 / FR-9.16</span></p>
   <div class="card"><h2 class="card-title">A · 本机画像</h2><p class="card-desc">NAT 类型 / 双层 NAT / UDP 出站 / IPv6 &lt;1s</p></div>
   <div class="card"><h2 class="card-title">B · 候选连通</h2><p class="card-desc">逐条可达 / RTT / 打洞耗时 3–10s</p></div>
   <div class="card"><h2 class="card-title">C · 双向带宽</h2><p class="card-desc">分桶衰减 10–35s；同测中继速率（FR-9.8）</p></div>
