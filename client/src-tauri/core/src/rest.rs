@@ -57,24 +57,24 @@ pub fn sign_nonce(secret: &[u8; 32], nonce: &str) -> String {
 // 两腿被注册链与刷新链共用，单一出处禁漂移（presence.rs 的同名结构是 WS 腿独立面）。
 
 #[derive(Serialize)]
-pub(crate) struct ChallengeRequest<'a> {
+pub struct ChallengeRequest<'a> {
     pub device_id: &'a str,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct ChallengeResponse {
+pub struct ChallengeResponse {
     pub nonce: String,
 }
 
 #[derive(Serialize)]
-pub(crate) struct TokenRequest<'a> {
+pub struct TokenRequest<'a> {
     pub device_id: &'a str,
     pub nonce: &'a str,
     pub signature: &'a str,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct TokenResponse {
+pub struct TokenResponse {
     pub device_token: String,
 }
 
@@ -361,8 +361,10 @@ pub fn http_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-#[cfg(test)]
-pub(crate) fn http_client_test() -> reqwest::Client {
+// AN-05 T3 补位（E0425）：cfg(test) 对依赖 crate 恒关——壳内单测经模块再出口消费
+// 本件时 core 以非 test 形态编译，门控必摘；无条件 pub = transport-quic testutil
+// 判例（PC-01 单源收敛，生产路径禁用）
+pub fn http_client_test() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()

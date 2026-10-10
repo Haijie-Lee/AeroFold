@@ -2,7 +2,9 @@
 pub mod bridge;
 pub mod checkup;
 pub mod commands;
-pub mod identity;
+// AN-05 T3：五件零平台耦合模块物理迁 aerofold-core，此处模块再出口保活
+// `crate::<m>` 与 `aerofold_ui_lib::<m>` 既有路径（tests/examples 零改动锚）
+pub use aerofold_core::identity;
 // U-R-03 T1（plan §5-T1/C-2）：临时密钥轮换器（decide 纯函数+rotate 端点+暂停桥）；
 // 命令三件注册见 generate_handler，后台循环在 setup 启动
 pub mod keyring;
@@ -10,7 +12,7 @@ pub mod presence;
 // U-R-02 T2 探针接收器本体已迁 aerofold_checkup 统一应答器（PC-02 C4B 裁定一：
 // 单 socket 同口分诊）；probe_counts 命令经 commands::probe_counts 委托，注册见
 // generate_handler
-pub mod rest;
+pub use aerofold_core::rest;
 // U-R-02 T1（plan §5-T1/C-2）：接收应答引擎壳层组装模块；answer 两命令注册见 generate_handler
 pub mod recv_answer;
 // U-C-03 T1（plan §5-T1）：发送引擎壳层组装模块；命令注册在 T2（plan §5-T2）
@@ -20,12 +22,12 @@ pub mod send_sessions;
 // U-C-04 T1（C-1）：设置持久化（严格直连开关单一源）；命令注册见 generate_handler
 pub mod settings;
 // U-C-04 T2（C-4）：严格直连策略层（候选缓冲双结构 + T3 decide_connect 策略流）
-pub mod strict_direct;
+pub use aerofold_core::strict_direct;
 // PC-01 T4：测试专用 HTTP mock 单源（mock_http 三份收敛；无条件 pub——transport-quic
 // testutil 判例，生产路径禁用）
-pub mod testutil;
+pub use aerofold_core::testutil;
 // U-P-00 C-2（plan §4，KI-018b 对策）：PQ 共享装配模块（aws-lc-rs + X25519MLKEM768 置顶）
-pub mod tls_pq;
+pub use aerofold_core::tls_pq;
 
 // ---- UR-04 T1：托盘闪烁（pair.request 在案 ∧ 窗口失焦）----
 // 双 AtomicBool 单源：pending 由前端 PendingFlashBridge 投影（keyring_set_paused 同
@@ -45,7 +47,7 @@ pub fn run() {
     use tauri_plugin_autostart::MacosLauncher;
     // U-P-00 C-1（plan §4）：装配点必须最早且唯一——reqwest/tungstenite 均吃进程默认
     // provider，任何网络调用前不装齐 = ClientHello 形态退回无 PQ 组（KI-018b 切点复活）
-    tls_pq::install_pq_provider();
+    aerofold_core::tls_pq::install_pq_provider();
     let builder = tauri::Builder::default()
         // U-R-03 T0（C-1）：通知/对话框两插件接线（JS 面经 capabilities/default.json 五权限授权）
         .plugin(tauri_plugin_notification::init())
