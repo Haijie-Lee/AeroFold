@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AeroFold Mobile UI 线框（AN-04 · 结构参照非生产代码）</title>
+<style>
+/* 线框灰阶=结构参照非视觉契约（豁免面，见 frontend-handoff 豁免表 source=线框语义） */
+body{margin:0;font-family:Arial,"Microsoft YaHei",sans-serif;background:#F5F5F5;color:#333}
+.subpage{padding:16px;border-bottom:1px solid #DDD}
+.sechead{font-size:14px;font-weight:bold}
+.frnote{font-size:12px;color:#666;margin:4px 0 12px}
+.wf-box{background:#EEE;border:1px solid #CCC;border-radius:4px;padding:12px;margin:8px 0;font-size:12px;color:#666}
+.wf-tall{min-height:72px}
+.wf-ring{width:96px;height:96px;border-radius:9999px;border:3px solid #BBB;display:flex;align-items:center;justify-content:center;font-size:24px;color:#555;margin:8px auto}
+.wf-list div{background:#E9E9E9;border:1px solid #CCC;height:36px;margin:6px 0;border-radius:4px}
+.wf-nav{position:sticky;bottom:0;display:flex;background:#DDD;border-top:1px solid #BBB}
+.nav-item{flex:1;padding:12px 0;text-align:center;font-size:12px;color:#555;background:#DDD;border:none}
+.wf-flag{display:inline-block;background:#CCC;color:#333;border-radius:9999px;padding:2px 8px;font-size:11px;margin-right:6px}
+</style>
+</head>
+<body>
+
+<section class="subpage on" id="sub-send">
+  <div class="sechead">线框 · 发送屏（移动态）</div>
+  <div class="frnote">FR 锚：FR-11.1 / FR-11.5 / FR-4.x / TR-1（扫码面裁剪，仅带外粘贴/分享链接）</div>
+  <div class="wf-box">SAF 系统选件按钮（内容 URI 入口，FR-11.1）</div>
+  <div class="wf-box">分享落地入口（SEND/SEND_MULTIPLE 回落位，FR-11.5）</div>
+  <div class="wf-box wf-tall wf-list">9 文件清单纵排（name/size/type + 单移除，≤9 上限 FR-4.3）
+    <div></div><div></div><div></div>
+  </div>
+  <div class="wf-box">KeyInput 密钥/分享链接粘贴（扫码=TR-1 裁剪）</div>
+  <div class="wf-box">发送按钮（44px 触控档）+ 对端在线态</div>
+</section>
+
+<section class="subpage" id="sub-standby">
+  <div class="sechead">线框 · 接收待命屏（移动态）</div>
+  <div class="frnote">FR 锚：FR-3.x / C2（keycode 视觉锚 30px 保值）</div>
+  <div class="wf-box">
+    <div class="wf-ring">AF7K<br>2M9Q</div>
+    TempKeyCard：临时密钥大字 + 倒计时环 + 自动刷新开关 + 手动刷新
+  </div>
+  <div class="wf-box wf-list">FixedKeySlotTable→纵向卡片（5 槽位；槽位表保留 tbl 行形态于卡内）
+    <div></div><div></div>
+  </div>
+  <div class="wf-box">AllowlistTable→白名单卡片（设备指纹/移除）</div>
+  <div class="wf-box">PauseReceivingBar（暂停=全部密钥失效 FR-3.9）</div>
+</section>
+
+<section class="subpage" id="sub-transfer">
+  <div class="sechead">线框 · 传输屏（移动态）</div>
+  <div class="frnote">FR 锚：FR-11.7 / FR-11.12 / FR-9.16 / FR-8.7</div>
+  <div class="wf-box wf-tall">SessionCard：进度条 + 速率 + ETA + 链路类型 + 是否占服务端带宽</div>
+  <div class="wf-box">前台服务通知交叉引用（标本段 sub-fgnotif，FR-11.7）</div>
+  <div class="wf-box wf-tall">计量确认弹窗态（WebView DOM 件，metered_awaiting_confirm）：预估流量 + 继续/取消</div>
+  <div class="wf-box">降级因果链文案行（FR-10.10）</div>
+</section>
+
+<section class="subpage" id="sub-checkup">
+  <div class="sechead">线框 · 链路体检屏（移动态）</div>
+  <div class="frnote">FR 锚：FR-11.12 / FR-9.16 / FR-9.x</div>
+  <div class="wf-box">A 层本机画像（NAT/UDP/IPv6）</div>
+  <div class="wf-box">B 层候选连通（逐条可达/RTT）</div>
+  <div class="wf-box">C 层双向带宽（分桶衰减）</div>
+  <div class="wf-box">计量网络显式确认入口（任一档启动前，含预估流量）</div>
+</section>
+
+<section class="subpage" id="sub-history">
+  <div class="sechead">线框 · 传输历史（双端合段：发送/接收）</div>
+  <div class="frnote">FR 锚：FR-5.x</div>
+  <div class="wf-box wf-list">卡片列表（时间/对端/文件/终态徽标）
+    <div></div><div></div><div></div>
+  </div>
+  <div class="wf-box">empty 态标本（无历史记录文案）</div>
+</section>
+
+<section class="subpage" id="sub-inbox">
+  <div class="sechead">线框 · 收件箱（移动态）</div>
+  <div class="frnote">FR 锚：FR-5.9 / FR-6.16</div>
+  <div class="wf-box wf-list">待续收残件卡片（.part 倒计时 + 清理二次确认）
+    <div></div><div></div>
+  </div>
+  <div class="wf-box">empty 态标本（收件箱为空）</div>
+</section>
+
+<section class="subpage" id="sub-settings">
+  <div class="sechead">线框 · 设置（双端合段：发送/接收）</div>
+  <div class="frnote">FR 锚：FR-11.3 / C12（镜像缓存=受控缓存副本续传权威）</div>
+  <div class="wf-box">表单纵排：角色/通知开关/自动续传开关</div>
+  <div class="wf-box">镜像缓存路径（app_data_dir 语义注：/data/data/&lt;pkg&gt; 数据根）</div>
+</section>
+
+<section class="subpage" id="sub-share-landing">
+  <div class="sechead">线框 · 分享落地【标本段】</div>
+  <div class="frnote">FR 锚：FR-11.5（iOS-面对照 FR-11.6 Share Extension 需求面·未仓内实证）</div>
+  <div class="wf-box">系统分享 SEND/SEND_MULTIPLE → 发送页文件清单落位态（分享 sheet 本体=系统 UI 不入稿）</div>
+  <div class="wf-box">落地确认行：文件数/总大小 → 发送按钮</div>
+</section>
+
+<section class="subpage" id="sub-perm-guide">
+  <div class="sechead">线框 · 权限引导【标本段】</div>
+  <div class="frnote">FR 锚：FR-11.8 / FR-11.4</div>
+  <div class="wf-box wf-tall">pre-prompt 理由页（POST_NOTIFICATIONS 申请前自定义说明）</div>
+  <div class="wf-box">拒绝后应用内降级横幅（无横幅仍可收发，进度应用内可见）</div>
+</section>
+
+<section class="subpage" id="sub-fgnotif">
+  <div class="sechead">线框 · 前台服务通知【标本段】</div>
+  <div class="frnote">FR 锚：FR-11.7 / FR-11.8 / C24（iOS-面对照 FR-11.9 后台存活差异 需求面·未仓内实证）</div>
+  <div class="wf-box wf-tall">持久通知标本卡：进度 + 取消入口（通知样式=系统 UI，不入 WebView）</div>
+  <div class="wf-box">无权限降级：应用内进度条替代</div>
+</section>
+
+<nav class="wf-nav">
+  <button class="nav-item">发送</button>
+  <button class="nav-item">接收</button>
+  <button class="nav-item">传输</button>
+  <button class="nav-item">体检</button>
+  <button class="nav-item">更多</button>
+</nav>
+
+</body>
+</html>
