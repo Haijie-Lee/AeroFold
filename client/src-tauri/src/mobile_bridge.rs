@@ -147,3 +147,16 @@ pub fn request_notif_permission(app: &tauri::AppHandle) -> Result<bool, CmdError
         .map(|r| r.granted)
         .map_err(invoke_err)
 }
+
+/// registerListener 调用面（T7② ACL 修）：JS Channel 转投 Kotlin 基类 registerListener
+/// （payload 的 handler 经 Channel serde 出 `__CHANNEL__:` 标记，Kotlin
+/// ChannelDeserializer 对收）。
+pub fn register_listener(
+    app: &tauri::AppHandle,
+    req: impl serde::Serialize,
+) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>("registerListener", req)
+        .map_err(invoke_err)
+}

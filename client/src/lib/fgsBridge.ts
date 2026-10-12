@@ -25,10 +25,10 @@ export function initFgsBridge(): void {
         void answerCancel(id).catch(() => {});
       }
     };
-    await invoke("plugin:aerofold-bridge|registerListener", {
-      event: "fgs-cancel",
-      handler: ch,
-    });
+    // T7② 修：app 自有命令代理（免 ACL）——plugin: 路径被插件 ACL 拦
+    //（authority.rs "Plugin not found"，CDP 真机实证）；Channel 经 invoke 参数
+    // 自动序列化 __CHANNEL__ 标记
+    await invoke("fgs_cancel_listen", { channel: ch });
   })().catch(() => {
     started = false; // 允许下一次挂载重试（注册失败不锁死）
   });

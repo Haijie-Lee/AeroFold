@@ -345,10 +345,11 @@ export function isMobile(): Promise<boolean> {
   return invoke<boolean>("is_mobile");
 }
 
-/** AN-06 T3（CTR-A5）：POST_NOTIFICATIONS 运行时请求（移动插件命令面——首传前壳自动
-    请求一次 + 设置页重试）。granted=结果观测；拒绝→降级无通知 FGS 不阻断传输。 */
-export function requestNotifPermission(): Promise<{ granted: boolean }> {
-  return invoke<{ granted: boolean }>("plugin:aerofold-bridge|requestNotifPermission");
+/** AN-06 T3（CTR-A5）：POST_NOTIFICATIONS 运行时请求（app 命令代理免 ACL——T7② 修；
+    首传前壳自动请求一次 + 设置页重试）。granted=结果观测；拒绝→降级无通知 FGS 不
+    阻断传输。 */
+export function requestNotifPermission(): Promise<boolean> {
+  return invoke<boolean>("notif_permission_request");
 }
 
 /* ---- U-C-04 T2（C-4）：WS connect.candidates 帧 → Rust 候选缓冲转发 ---- */

@@ -205,6 +205,10 @@ pub fn run() {
             // AN-06 T2（CTR-A2）：选件解析双臂（桌面 identity 直通/Android picked 副本
             // 拷贝——漏注册=command not found）
             commands::resolve_send_files,
+            // T7② 真机发现修：JS→Kotlin 两面 app 命令代理（免 ACL；plugin: 路径被
+            // authority.rs "Plugin not found" 拦——漏注册=command not found）
+            commands::notif_permission_request,
+            commands::fgs_cancel_listen,
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）

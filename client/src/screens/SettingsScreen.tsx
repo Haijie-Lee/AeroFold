@@ -35,7 +35,7 @@ export function SettingsScreen() {
   const onRetryNotif = () => {
     setNotifPerm(null);
     void requestNotifPermission()
-      .then((r) => setNotifPerm(r.granted ? "已授权" : "已拒绝（传输不受影响）"))
+      .then((granted) => setNotifPerm(granted ? "已授权" : "已拒绝（传输不受影响）"))
       .catch(() => setNotifPerm("请求失败"));
   };
   // AN-06 定案（裁定 C）：平台探测单源 is_mobile——移动端隐藏 autostart 开关

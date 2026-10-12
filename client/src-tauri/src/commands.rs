@@ -898,6 +898,56 @@ fn resolve_send_files_sync(
     Ok(out)
 }
 
+// ---- T7② 真机发现修（ACL）：JS→Kotlin 两面经 app 自有命令代理（免 ACL 判例——
+// capabilities 仅管 core:/plugin: 面；plugin:aerofold-bridge|* 走插件 ACL 无权限
+// 清单=authority.rs "Plugin not found"，T7② CDP 实证）----
+
+/// POST_NOTIFICATIONS 运行时请求 JS 面（CTR-A5 设置页重试；首传前请求走 fgs.rs
+/// Rust 直调不经本命令）。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn notif_permission_request(app: tauri::AppHandle) -> Result<bool, CmdError> {
+    crate::mobile_bridge::request_notif_permission(&app)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub fn notif_permission_request(_app: tauri::AppHandle) -> Result<bool, CmdError> {
+    Err(CmdError::internal("not supported on desktop"))
+}
+
+/// fgs-cancel 回流监听注册（CTR-A3 事件桥双向 Kotlin→JS 一半）：JS Channel 经
+/// run_mobile_plugin 转投 Kotlin Plugin.registerListener（Channel serde 出
+/// `__CHANNEL__:` 标记，Kotlin ChannelDeserializer 对收——tauri 设计通道形）。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn fgs_cancel_listen(
+    app: tauri::AppHandle,
+    channel: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<(), CmdError> {
+    #[derive(serde::Serialize)]
+    struct RegisterReq {
+        event: &'static str,
+        handler: tauri::ipc::Channel<serde_json::Value>,
+    }
+    crate::mobile_bridge::register_listener(
+        &app,
+        RegisterReq {
+            event: "fgs-cancel",
+            handler: channel,
+        },
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub fn fgs_cancel_listen(
+    _app: tauri::AppHandle,
+    _channel: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<(), CmdError> {
+    Ok(()) // 桌面无 FGS 回流面（TS 侧 isMobile 闸本就不调；空操作幂等）
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
