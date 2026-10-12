@@ -13,7 +13,12 @@ export type ViewId =
   // UC-01 恢复（UR-03 曾删；收件箱真化重建）
   | "inbox"
   | "recv-history"
-  | "recv-settings";
+  | "recv-settings"
+  // AN-08 T2（C5）：移动三员——更多枢纽 + 双端合段历史/设置；仅底导航可达
+  //（>720px 断点外底导航隐藏，桌面不可达，GC3 口径）
+  | "more"
+  | "m-history"
+  | "m-settings";
 
 const END_DEFAULT_VIEW: Record<EndId, ViewId> = {
   sender: "send",
@@ -29,15 +34,25 @@ interface AppState {
   setDeviceId: (id: string | null) => void;
   setEnd: (end: EndId) => void;
   setView: (view: ViewId) => void;
+  // AN-08 T2（C4）：底导航统一入口——端异先 setEnd 再 setView（setEnd 无条件重置 view，
+  // 只调 setEnd 会丢目标视图）；体内含 viaShare 清除臂（C13，T6 置位序钉死先 navGo 后置位）
+  navGo: (end: EndId, view: ViewId) => void;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   end: "sender",
   view: "send",
   deviceId: null,
   setEnd: (end) => set({ end, view: END_DEFAULT_VIEW[end] }),
   setView: (view) => set({ view }),
   setDeviceId: (deviceId) => set({ deviceId }),
+  navGo: (end, view) => {
+    // 端异先走 setEnd 语义（含默认视图重置）再补 setView 收敛到目标视图，顺序不可反
+    if (get().end !== end) set({ end, view: END_DEFAULT_VIEW[end] });
+    set({ view });
+    // C13 清除臂：useSenderStore 声明在本文件后部，此处运行期（点击时）才触达，无 TDZ 问题
+    useSenderStore.getState().setViaShare(false);
+  },
 }));
 
 /* ---- sessionStore（U-UI-03 状态机消费面；schema 按 plan 契约矩阵） ---- */
@@ -214,6 +229,10 @@ interface SenderStore {
   clearFiles: () => void;
   setKeyInput: (k: string) => void;
   setNeedConfirm: (b: boolean) => void;
+  // AN-08 T2（C13）：分享落地标记位——T6 shareBridge 进件成功后置 true，SendScreen 确认行
+  // 唯一消费；一次性语义经 navGo 清除臂实现。本任务只产字段+action 供 navGo 调用
+  viaShare: boolean;
+  setViaShare: (v: boolean) => void;
 }
 
 export const useSenderStore = create<SenderStore>((set) => ({
@@ -236,4 +255,6 @@ export const useSenderStore = create<SenderStore>((set) => ({
   clearFiles: () => set({ files: [] }),
   setKeyInput: (keyInput) => set({ keyInput }),
   setNeedConfirm: (needConfirm) => set({ needConfirm }),
+  viaShare: false,
+  setViaShare: (viaShare) => set({ viaShare }),
 }));

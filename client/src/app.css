@@ -975,4 +975,17 @@
   .af-side{display:none;}
   /* 让位底导航（tap 高度 + 底安全区 + 基础底距）；.af-page/.af-shell 左右 padding 沿既有 720 块口径不另设 */
   .af-main{padding-bottom:calc(var(--m-tap-min) + var(--m-safe-bottom) + var(--space-16));}
+  /* 底导航（T2/C6）：三规则值逐字 = hifi:47-49 .bottom-nav/.nav-item/.nav-on（源①上游母件）；
+     position 偏离（fixed 替代 sticky）与 z-index:40 取值、UA reset padding 差登记 FIDELITY-LOG（T8 聚合件） */
+  .af-bottom-nav{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:40;background:var(--color-bg-surface);padding-bottom:var(--m-safe-bottom);}
+  .af-nav-item{flex:1;min-height:var(--m-tap-min);display:flex;align-items:center;justify-content:center;font-family:var(--font-body);font-size:var(--fs-13);line-height:var(--m-lh-control);background:var(--color-bg-surface);color:var(--color-text-secondary);border:none;border-top:2px solid var(--color-border)}
+  .af-nav-item-on{color:var(--color-action-primary);border-bottom:2px solid var(--color-action-primary);padding-bottom:2px}
+  /* 更多枢纽行（T2）：几何值 = baseline-more.json list-row role props 实读（GC2 源①）+
+     上游 hifi .list-row 行（border-bottom/justify-content，源①母件）；font-size 显式
+     16px——impl body 基号 14px，靠继承会静默缩一号 */
+  .af-list-row{display:flex;justify-content:space-between;align-items:center;gap:var(--space-12);padding:var(--space-12) 0;border-bottom:1px solid var(--color-border);font-size:var(--fs-16);}
 }
+
+/* AN-08 T2（C3 补半）：断点外隐藏底导航——>720px 桌面与 721-1100 中间档零回归（GC3）；
+   独立行落移动块之后，形逐字（无空格）为 grep 断言锚 */
+@media (min-width:721px){.af-bottom-nav{display:none}}

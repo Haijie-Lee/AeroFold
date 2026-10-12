@@ -42,6 +42,8 @@ import { SenderHistoryScreen } from "./screens/SenderHistoryScreen";
 import { ReceiverHistoryScreen } from "./screens/ReceiverHistoryScreen";
 import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { InboxScreen } from "./screens/InboxScreen";
+import { MobileMoreScreen } from "./screens/MobileMoreScreen";
+import { MobileBottomNav } from "./components/ui/MobileBottomNav";
 import ConnectionBanner from "./components/ui/ConnectionBanner";
 import Onboarding from "./components/ui/Onboarding";
 import AwaitingConsentDialog from "./components/session/AwaitingConsentDialog";
@@ -84,6 +86,10 @@ const ENDS: Record<EndId, EndConfig> = {
   },
 };
 
+// AN-08 T2（C5）：移动合段屏占位——空片段函数组件（SCREENS 签名 () => JSX.Element，
+// null 不可赋，tsc 必红）；T3/T4 换真件
+const MobilePlaceholderScreen = () => <></>;
+
 const SCREENS: Record<ViewId, () => JSX.Element> = {
   send: SendScreen,
   transfer: TransferScreen,
@@ -94,6 +100,10 @@ const SCREENS: Record<ViewId, () => JSX.Element> = {
   inbox: InboxScreen,
   "recv-history": ReceiverHistoryScreen,
   "recv-settings": ReceiverSettingsScreen,
+  // AN-08 T2（C5/C7）：more 枢纽真件即挂；m-history/m-settings 占位（T3/T4 换）
+  more: MobileMoreScreen,
+  "m-history": MobilePlaceholderScreen,
+  "m-settings": MobilePlaceholderScreen,
 };
 
 /* ---- U-C-03 T3（C-4 触发闸 + C-3 send-event→store 映射）----
@@ -705,6 +715,10 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      {/* AN-08 T2（C6）：移动底导航——af-main 外侧底层，isTauri 与浏览器同渲染（断点控显：
+          >720px 由 app.css 721 块 display:none 隐藏，无平台门控） */}
+      <MobileBottomNav />
 
       <Onboarding
         open={obOpen}
