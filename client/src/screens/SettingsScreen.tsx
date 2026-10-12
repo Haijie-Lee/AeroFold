@@ -12,6 +12,7 @@ import {
   setSettings,
   toCmdError,
   toggleAutostart,
+  isMobile,
   type CheckupLayerADto,
 } from "../lib/api/invoke";
 import { maskSids } from "../lib/format";
@@ -28,6 +29,9 @@ export function SettingsScreen() {
   const [online, setOnline] = useState<boolean | null>(null);
   // UI-01：开关乐观置位失败时的行内错误短码（null=无错；回滚语义见 plan UI-01）
   const [errCode, setErrCode] = useState<string | null>(null);
+  // AN-06 定案（裁定 C）：平台探测单源 is_mobile——移动端隐藏 autostart 开关
+  // （GC-A5 诚实形态：无 OS 对应物即不展示，禁留假开关面）
+  const [mobile, setMobile] = useState(false);
   // Layer A 自检（PC-02 C7 设置页腿，壳 session_id 空=Layer A-only 语义单源）：
   // running 探测态 + 画像结果 + 行内错误面；进度订阅仅活本次 run（CheckupScreen 同形）
   const [aPhase, setAPhase] = useState<"idle" | "running" | "done" | "error">("idle");
@@ -73,6 +77,9 @@ export function SettingsScreen() {
 
   useEffect(() => {
     if (!isTauri()) return;
+    void isMobile()
+      .then(setMobile)
+      .catch(() => {});
     void getSettings().then((s) => {
       setStrictDirect(s.strict_direct);
       setAutostart(s.autostart ?? false);
@@ -220,7 +227,9 @@ export function SettingsScreen() {
                     "断链重连后自动继续未完成的传输（收发双侧）",
                     "autoResume",
                   )}
-                  {row("开机自启", autostart, "系统登录后自动启动 AeroFold 常驻接收", "autostart")}
+                  {/* AN-06 定案：autostart 移动端无 OS 注册面，隐藏开关（GC-A5） */}
+                  {!mobile &&
+                    row("开机自启", autostart, "系统登录后自动启动 AeroFold 常驻接收", "autostart")}
                 </tbody>
               </table>
             </div>

@@ -337,6 +337,12 @@ export function toggleAutostart(enabled: boolean): Promise<void> {
   return invoke<void>("toggle_autostart", { enabled });
 }
 
+/** TS 平台探测单源（AN-06 裁定 C/CTR-A5）：壳命令 is_mobile 唯一真源；
+    移动端隐藏桌面专属面（autostart 开关/目录选择等），禁各屏自行发明探测。 */
+export function isMobile(): Promise<boolean> {
+  return invoke<boolean>("is_mobile");
+}
+
 /* ---- U-C-04 T2（C-4）：WS connect.candidates 帧 → Rust 候选缓冲转发 ---- */
 
 /** 对端候选帧转发（punch_peer_candidates 落 strict_direct pending 表/mpsc 双结构）。

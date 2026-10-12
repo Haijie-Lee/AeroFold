@@ -55,8 +55,8 @@ pub fn run() {
     // U-P-03 T1（plan §4）：开机自启插件（消费面=commands::toggle_autostart 经
     // ManagerExt；第二参 Option<Vec<&str>>=额外启动参数，None 即无——彩排 F4：
     // 2.6.0 起签名收 Option，vec![] 必 E0308）
-    // AN-02 彩排：autostart 全 crate desktop-only（vendored cfg(not(any(android,ios))) 实证），
-    // 注册面 cfg 门控；正式形态归 AN-06
+    // AN-06 定案：autostart 全 crate desktop-only（依赖 crate 内部 cfg 门控，类型层
+    // 消失——运行时替代不可行），注册面 cfg 裁剪
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_autostart::init(
         MacosLauncher::LaunchAgent,
@@ -67,8 +67,8 @@ pub fn run() {
         // setup 内建托盘（TrayIconBuilder feature="tray-icon"）；图标复用现有默认窗口
         // 图标（tauri.conf.json bundle.icon 的 icon.ico 编译期内嵌，R-2 不引新资源）。
         .setup(|app| {
-            // AN-02 彩排：托盘构建+闪烁线程整体迁 setup_tray_desktop（desktop-only——
-            // tauri::tray/menu 在 android 目标无编译面）；正式形态归 AN-06
+            // AN-06 定案：托盘构建+闪烁线程整体迁 setup_tray_desktop（desktop-only——
+            // tauri::tray/menu 在 android 目标无编译面，类型层消失），cfg 裁剪
             #[cfg(desktop)]
             {
                 setup_tray_desktop(app)?;
@@ -176,6 +176,8 @@ pub fn run() {
             commands::keys_create_fixed,
             commands::open_recv_dir,
             commands::toggle_autostart,
+            // AN-06 定案（裁定 C）：TS 平台探测单源——漏注册=command not found
+            commands::is_mobile,
             // 2026-09-28 hotfix 十一段：诊断文件日志（弹窗链观测，不改行为）
             commands::diag_trace,
             // UR-02：历史双屏接真（GET /api/v1/history invoke 面——漏注册=静默 404）
@@ -207,7 +209,7 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-// AN-02 彩排：托盘构建+闪烁线程整体自 setup 迁出（desktop-only——tauri::tray/menu 在
+// AN-06 定案：托盘构建+闪烁线程整体自 setup 迁出（desktop-only——tauri::tray/menu 在
 // android 目标无编译面）；彩排临时形态，正式处置归 AN-06
 #[cfg(desktop)]
 fn setup_tray_desktop(app: &mut tauri::App) -> tauri::Result<()> {

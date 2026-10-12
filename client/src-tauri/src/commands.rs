@@ -198,15 +198,22 @@ pub fn toggle_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdE
     Ok(())
 }
 
-// AN-02 彩排 stub：移动端无 OS 自启注册面（tauri-plugin-autostart 2.6.0 全 crate
-// cfg(not(any(android,ios)))，vendored 实证），仅落 settings 镜像保 UI 语义；
-// 彩排临时形态，正式处置归 AN-06
+// AN-06 定案（GC-A5 诚实形态）：移动端无 OS 自启注册面（依赖 crate 内部
+// cfg(not(any(android,ios))) 门控，类型层消失），返回显式不支持错误；**禁假成功
+// 写 settings 镜像**——彩排期 stub 曾撒谎（UI 显示已开、OS 零效果），本版修复；
+// TS 面经 is_mobile() 隐藏开关（CTR-A5）
 #[cfg(not(desktop))]
 #[tauri::command]
-pub fn toggle_autostart(_app: tauri::AppHandle, enabled: bool) -> Result<(), CmdError> {
-    crate::settings::update(&_app, |s| s.autostart = Some(enabled))
-        .map_err(|e| CmdError::internal(e.to_string()))?;
-    Ok(())
+pub fn toggle_autostart(_app: tauri::AppHandle, _enabled: bool) -> Result<(), CmdError> {
+    Err(CmdError::internal("not supported on Android"))
+}
+
+/// TS 平台探测单源（AN-06 定案/裁定 C/CTR-A5）：app 自有命令免 ACL（capabilities
+/// 仅管 core:/plugin: 面）；SettingsScreen/SendScreen/ReceiverSettingsScreen 统一
+/// 消费，禁各自发明探测面。Android=v1 实装面；iOS 后置（SRS 实现范围裁定 1）。
+#[tauri::command]
+pub fn is_mobile() -> bool {
+    cfg!(target_os = "android")
 }
 
 /// sign_ws_nonce 壳（§9-2 裁定①）：ws.ts Tauri 分支鉴权帧签名唯一入口；浏览器分支
