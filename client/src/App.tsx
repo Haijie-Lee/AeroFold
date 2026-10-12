@@ -44,6 +44,7 @@ import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { InboxScreen } from "./screens/InboxScreen";
 import { MobileMoreScreen } from "./screens/MobileMoreScreen";
 import { MobileHistoryScreen } from "./screens/MobileHistoryScreen";
+import { MobileSettingsScreen } from "./screens/MobileSettingsScreen";
 import { MobileBottomNav } from "./components/ui/MobileBottomNav";
 import ConnectionBanner from "./components/ui/ConnectionBanner";
 import Onboarding from "./components/ui/Onboarding";
@@ -87,10 +88,8 @@ const ENDS: Record<EndId, EndConfig> = {
   },
 };
 
-// AN-08 T2（C5）：移动合段屏占位——空片段函数组件（SCREENS 签名 () => JSX.Element，
-// null 不可赋，tsc 必红）；m-settings 待 T4 换真件（m-history 已于 T3 换）
-const MobilePlaceholderScreen = () => <></>;
-
+// AN-08 T4（C5/C7）：末席占位件随 m-settings 换真件退役删除——移动合段三屏全真件
+// （noUnusedLocals 开启，换件后占位件零引用必须同批删）
 const SCREENS: Record<ViewId, () => JSX.Element> = {
   send: SendScreen,
   transfer: TransferScreen,
@@ -101,10 +100,10 @@ const SCREENS: Record<ViewId, () => JSX.Element> = {
   inbox: InboxScreen,
   "recv-history": ReceiverHistoryScreen,
   "recv-settings": ReceiverSettingsScreen,
-  // AN-08 T2/T3（C5/C7）：more/m-history 真件即挂；m-settings 占位（T4 换）
+  // AN-08 T2/T3/T4（C5/C7）：more/m-history/m-settings 三移动合段屏真件全挂
   more: MobileMoreScreen,
   "m-history": MobileHistoryScreen,
-  "m-settings": MobilePlaceholderScreen,
+  "m-settings": MobileSettingsScreen,
 };
 
 /* ---- U-C-03 T3（C-4 触发闸 + C-3 send-event→store 映射）----
