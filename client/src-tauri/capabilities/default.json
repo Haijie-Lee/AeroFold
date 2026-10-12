@@ -1,7 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口默认能力（U-R-03 T0 五权限单源：通知默认面/对话框 open/通知点击聚焦三连窗口面——GC-C 恰所需，禁多余条目；2026-09-28 hotfix 增 core:event:default——listen 权限缺失致全部前端事件桥静默瘫（key-rotated 回填/send-event 进度/recv-event），真人验收实证）",
+  "description": "主窗口默认能力（U-R-03 T0 五权限单源：通知默认面/对话框 open/通知点击聚焦三连窗口面——GC-C 恰所需，禁多余条目；2026-09-28 hotfix 增 core:event:default——listen 权限缺失致全部前端事件桥静默瘫（key-rotated 回填/send-event 进度/recv-event），真人验收实证）。AN-06 T4（CTR-A5）：capabilities 桌面/移动双变体分域——本文件钉桌面三平台，移动面见 capabilities/mobile.json（android 变体）；无 platforms 字段=全平台生效（Tauri v2 语义），分域后桌面 ACL 面零变化（GC-A1）",
+  "platforms": ["macOS", "windows", "linux"],
   "windows": ["main"],
   "permissions": [
     "core:event:default",

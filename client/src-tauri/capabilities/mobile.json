@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/android-schema.json",
+  "identifier": "mobile",
+  "description": "AN-06 T4（CTR-A5）：Android 移动变体（platforms=[\"android\"]，桌面构建不加载）。三权限=T2 探针定案权限名（android-schema.json 实文核对在场）：core:event:default=前端事件桥（fgsBridge/onRecvEvent/onPresenceStatus——桌面 hotfix 判例同源，listen 缺失即静默瘫）；dialog:allow-open=SendScreen SAF 选件（open({multiple})→resolve_send_files，CTR-A2）；notification:default=NotificationBridge 无平台闸（App.tsx 仅 isTauri 闸，Android 亦调 isPermissionGranted/requestPermission/sendNotification）。自有命令（is_mobile/resolve_send_files/open_recv_dir/fgs* 等）免 ACL（tauri v2 应用内命令不进权限面——T2 探针定案）；core:window 三权限不入本变体（TS 零调用面+托盘聚焦三连在 Rust 桌面侧）。存储权限零申请：SAF 读侧免权限+received/ 落私有目录（CTR-A6；MediaStore 注册范围定案见 plan §1 T4④）",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    "dialog:allow-open",
+    "notification:default"
+  ]
+}

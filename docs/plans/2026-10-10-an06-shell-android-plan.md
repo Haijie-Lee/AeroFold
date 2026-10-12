@@ -26,6 +26,13 @@
 - **修订版 1 四裁定**（双席机制洞回填）：A. FGS 停侧可观测量=**core 纯函数 `active_send_count()/active_answer_count()`**（读运行表长度，纯读零 tauri 不违 GC-A2；否壳侧重算——会与 mark_done/cancel 边路漂移，单源真值=core 运行表）；B. **接收侧纳入 FGS 键控**（answers()/answer_start 同挂）；C. TS 平台探测单源=**壳命令 `is_mobile() -> bool`**（app 自有命令免 ACL，commands.rs:170 判例；T1②/T2⑤/T4③ 统一消费）；D. picked/ 目录基=**app_data_dir**（非 cacheDir——F7：cacheDir 可被 OS 驱逐/用户清缓存抹掉，续传权威不能放易失基）。
 - 被约束反推排除（留档）：桌面 fs 管线改泛型流、tray/autostart no-op 包装、全局换插件、lib.rs 模块重排、Go 服务端让步。
 
+**T4④ MediaStore 注册范围定案（2026-10-12，执行面裁定——CTR-A6 委托项收口；真机复核项归 T7）**：
+- 平台事实：MediaStore/媒体扫描只索引**共享存储卷**；app_data_dir（/data/data 私有存储）不产媒体条目——AN-02 learnings 条 7 反证链（push 文件「须媒体扫描才在选择器可见」⇒ 私有目录文件不进系统选择器）。
+- C3 已定案 received/=`{app_data_dir}/received/`（私有）⇒ **收到文件天然不在系统媒体库**。FR-11.4「经下载/文件管理器可见的落盘需完成媒体库注册」的 v1 承接=**不把收到文件做「下载默认可见」承诺**；可见面=应用内接收历史 + open_recv_dir（FileProvider 临时授权 intent，免存储权限）。
+- **何时不入**：v1 全部自动接收文件（received/ 落盘）不入媒体库。**何时入**：仅当后续引入「导出到下载/相册」显式用户动作（AN-07 后续面，本单元零代码）——届时走 `MediaStore.insert`+`RELATIVE_PATH`（Android 10+ 分区存储写共享卷免存储权限）；该面真机行为未测=待真机档。
+- 权限面连锁定案：Manifest **零存储权限**（不申请 READ_MEDIA_*/READ_EXTERNAL_STORAGE/WRITE_EXTERNAL_STORAGE；写侧只写私有目录同免）——CTR-A6「SAF 选件=免 READ_EXTERNAL/READ_MEDIA_*」行覆盖读写两侧。
+- capabilities 连锁定案（T4①同批）：桌面变体 default.json 钉 `platforms:["macOS","windows","linux"]` 权限面零变化（GC-A1）；移动变体 mobile.json=`platforms:["android"]` 三权限（core:event:default/dialog:allow-open/notification:default——T2 探针定名，android-schema.json 实文核对在场）；自有命令免 ACL；core:window 三权限不入移动面（TS 零调用面，托盘聚焦三连在 Rust 桌面侧）。
+
 ## 2. 前提与基线
 
 - 桌面闸基线（AN-05 终态实测，本单元全程不减）：根 `cargo test --workspace`（cwd=仓根）= **279 passed / 0 failed / 22 targets**；壳三闸（验证口径⑦）= **147 passed / 0 failed**。
@@ -52,7 +59,7 @@
 | CTR-A3 | 移动桥面 | Kotlin 单一桥类（gen/android 内，git 跟踪）：`copyContentUri`+FGS 起停+通知更新/取消+WakeLock；Rust 侧 cfg(android) 调用面走 tauri 移动插件形态（**探针定案 2026-10-12**：Rust `PluginApi::register_android_plugin("com.aerofold.app","AerofoldBridge")` 取 `PluginHandle`，`run_mobile_plugin<T>(cmd,payload)` 阻塞调 Kotlin `@TauriPlugin class AerofoldBridge(activity): Plugin(activity)` 的 `@Command`（Invoke resolve/reject 回包）；类装载反射形 `com/aerofold/app/AerofoldBridge`+(Activity) 构造，**否 JNI 直连**）；进度/取消=事件桥双向（复用 EventBridge 吞失败纪律） | T2/T3 |
 | CTR-A4 | FGS 生命周期（F3/F4/F11 修） | started service+START_STICKY+活动期 PARTIAL_WAKE_LOCK；**起停=收发双侧会话键控**：起=任一 send/answer 会话在册后，停=**双计数归零**（`active_send_count()==0 && active_answer_count()==0`——core 纯函数单源，壳 FGS 管理器在 bridge 事件钩子/命令返回点查询）；持久通知=进度（字节/百分比）+取消按钮→**壳命令 send_cancel/answer_cancel**（含清档+计数语义，禁直调 core cancel_send——F11）；杀进程恢复=send_sessions 落盘续传（既有），FGS 重启后空壳等下一会话 | T3 |
 | CTR-A5 | 权限面+平台探测 | AndroidManifest：POST_NOTIFICATIONS+FOREGROUND_SERVICE(+DATA_SYNC 按 targetSdk 定名)+WAKE_LOCK；运行时=首传前请求 POST_NOTIFICATIONS（拒绝→降级无通知 FGS+设置页重试，**不阻断传输**）；capabilities 桌面/移动双变体（T4 定形）；**TS 平台探测单源=壳命令 `is_mobile() -> bool`**（裁定 C）——T1②/T2⑤/T4③ 统一消费，禁各自发明 | T1/T3/T4 |
-| CTR-A6 | 文件面（F10 修补行） | dialog 选件走 CTR-A2；open_recv_dir 移动变体=ACTION_VIEW/DocumentsUI intent（壳侧平台分派——open_recv_dir_core 现仅 cfg(windows) 臂，移动臂落壳）；**移动 recv_root 固定=`{app_data_dir}/received/`**（C3 定案：非 cacheDir 非 documents）；SAF 选件=免 READ_EXTERNAL/READ_MEDIA_*（读侧授权模型）；下载可见面=MediaStore 注册（范围 T4④ 实测定案） | T2/T4 |
+| CTR-A6 | 文件面（F10 修补行） | dialog 选件走 CTR-A2；open_recv_dir 移动变体=ACTION_VIEW/DocumentsUI intent（壳侧平台分派——open_recv_dir_core 现仅 cfg(windows) 臂，移动臂落壳）；**移动 recv_root 固定=`{app_data_dir}/received/`**（C3 定案：非 cacheDir 非 documents）；SAF 选件=免 READ_EXTERNAL/READ_MEDIA_*（读侧授权模型）；下载可见面=MediaStore 注册（范围 T4④ 实测定案 2026-10-12：v1 不注册——私有目录不产媒体条目，触发=导出面立项，详见 §1 T4④） | T2/T4 |
 | CTR-A7 | 移动行为明裁 | keyring rotation_loop：Doze 冻结=暂停轮换非损坏（**注释字面「Doze 冻结=暂停轮换（AN-06 CTR-A7）」**——C4 修：canonical 串定死），不引 BOOT 广播；checkup 按需（现有手动入口即满足）；autostart UI 移动隐藏（消费 is_mobile()） | T5 |
 
 ## 5. 任务块
