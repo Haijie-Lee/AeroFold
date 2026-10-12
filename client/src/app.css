@@ -984,6 +984,14 @@
      上游 hifi .list-row 行（border-bottom/justify-content，源①母件）；font-size 显式
      16px——impl body 基号 14px，靠继承会静默缩一号 */
   .af-list-row{display:flex;justify-content:space-between;align-items:center;gap:var(--space-12);padding:var(--space-12) 0;border-bottom:1px solid var(--color-border);font-size:var(--fs-16);}
+  /* 历史合段行内件（T3）：badge/tag/次行三规则值 = baseline-history.json badge/tag/
+     card-desc role props 实读（GC2 源①，与 client tokens 既有档同值故全走 token 引用）
+     + 上游 hifi:29-31 形（inline-block 胶囊实底）；桌面 .af-tag/.af-badge 为边框 chip
+     异形件（components 层 ：254/:263），GC1 禁改故另起 af-list-row-* 族名 */
+  .af-list-row-badge{display:inline-block;font-size:var(--fs-11);line-height:var(--lh-body);border-radius:var(--radius-pill);padding:0 var(--space-8);background:var(--color-state-success);color:var(--color-text-inverse);}
+  .af-list-row-badge-danger{background:var(--color-state-danger);}
+  .af-list-row-tag{display:inline-block;font-size:var(--fs-11);line-height:var(--lh-body);border-radius:var(--radius-pill);padding:0 var(--space-8);background:var(--color-bg-muted);color:var(--color-text-secondary);}
+  .af-list-row-sub{display:block;font-size:var(--fs-13);line-height:var(--lh-body);color:var(--color-text-secondary);}
 }
 
 /* AN-08 T2（C3 补半）：断点外隐藏底导航——>720px 桌面与 721-1100 中间档零回归（GC3）；

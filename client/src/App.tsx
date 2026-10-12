@@ -43,6 +43,7 @@ import { ReceiverHistoryScreen } from "./screens/ReceiverHistoryScreen";
 import { ReceiverSettingsScreen } from "./screens/ReceiverSettingsScreen";
 import { InboxScreen } from "./screens/InboxScreen";
 import { MobileMoreScreen } from "./screens/MobileMoreScreen";
+import { MobileHistoryScreen } from "./screens/MobileHistoryScreen";
 import { MobileBottomNav } from "./components/ui/MobileBottomNav";
 import ConnectionBanner from "./components/ui/ConnectionBanner";
 import Onboarding from "./components/ui/Onboarding";
@@ -87,7 +88,7 @@ const ENDS: Record<EndId, EndConfig> = {
 };
 
 // AN-08 T2（C5）：移动合段屏占位——空片段函数组件（SCREENS 签名 () => JSX.Element，
-// null 不可赋，tsc 必红）；T3/T4 换真件
+// null 不可赋，tsc 必红）；m-settings 待 T4 换真件（m-history 已于 T3 换）
 const MobilePlaceholderScreen = () => <></>;
 
 const SCREENS: Record<ViewId, () => JSX.Element> = {
@@ -100,9 +101,9 @@ const SCREENS: Record<ViewId, () => JSX.Element> = {
   inbox: InboxScreen,
   "recv-history": ReceiverHistoryScreen,
   "recv-settings": ReceiverSettingsScreen,
-  // AN-08 T2（C5/C7）：more 枢纽真件即挂；m-history/m-settings 占位（T3/T4 换）
+  // AN-08 T2/T3（C5/C7）：more/m-history 真件即挂；m-settings 占位（T4 换）
   more: MobileMoreScreen,
-  "m-history": MobilePlaceholderScreen,
+  "m-history": MobileHistoryScreen,
   "m-settings": MobilePlaceholderScreen,
 };
 
