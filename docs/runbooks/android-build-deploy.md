@@ -21,7 +21,7 @@ export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin:$PATH
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="C:/Users/Administrator/AppData/Local/Android/Sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android21-clang.cmd"
 ```
 
-活样例见仓库内脚本 `.gotmp/an06-t2-aarch64.sh`（AN-06 T2 实证形态，linker 绝对路径处置）。
+活样例见本机 AN-06 T2 实测残留脚本 `.gotmp/an06-t2-aarch64.sh`（**`.gotmp/` 被 gitignore 不随仓**——复现以上方内联 env 块为准）。
 
 ## 磁盘与缓存重定向（避 C: 红线 + Gradle 代理）
 
@@ -39,14 +39,23 @@ export http_proxy="http://127.0.0.1:7897"
 export https_proxy="http://127.0.0.1:7897"
 ```
 
-在 `client/src-tauri/gen/android/gradle.properties` 追加代理与超时（与 env 配套）：
+代理落位 = **`$GRADLE_USER_HOME/gradle.properties`**（K4 实证位置=用户缓存级；本机即
+`.gotmp/gradle-home/gradle.properties` 四条 systemProp。**勿动项目级**
+`gen/android/gradle.properties`——tauri 默认 jvmargs 已在，重复声明 `org.gradle.jvmargs`
+会产生重复键）：
 
 ```properties
 systemProp.http.proxyHost=127.0.0.1
 systemProp.http.proxyPort=7897
 systemProp.https.proxyHost=127.0.0.1
 systemProp.https.proxyPort=7897
-org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8 -Dgradle.wrapper.networkTimeout=60000
+```
+
+wrapper 分发下载的超时经 `JAVA_OPTS` 放宽（an01 实证生效位——daemon 的 jvmargs
+不作用于 wrapper 下载）：
+
+```bash
+export JAVA_OPTS="-Dgradle.wrapper.networkTimeout=60000"
 ```
 
 ## Rust aarch64 编译闸（AN-06 核心门控）
