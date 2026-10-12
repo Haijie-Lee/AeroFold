@@ -1,0 +1,12 @@
+/* AeroFold 移动端 token —— AN-08 T1 新件（client 侧只增不改，GC1）
+   六行逐字抄自 docs/designs/mobile-ui/design-tokens.css 触控/行高/安全区三族（C2 契约钉源）；
+   字号八档勿在此件重复——client/src/tokens/design-tokens.css 已含同值八档，重定义即违 GC1。
+   安全区 env() 生效前提：index.html viewport meta 含 viewport-fit=cover（C1），缺则恒 0px。 */
+:root {
+  --m-tap-min:44px;
+  --m-lh-control:normal;
+  --m-safe-top:env(safe-area-inset-top);
+  --m-safe-right:env(safe-area-inset-right);
+  --m-safe-bottom:env(safe-area-inset-bottom);
+  --m-safe-left:env(safe-area-inset-left);
+}

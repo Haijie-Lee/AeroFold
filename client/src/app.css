@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./tokens/design-tokens.css";
+@import "./tokens/design-tokens-mobile.css";
 
 /* 语义层：组件只允许经这些类消费 token 色/字体，禁止在 tsx 写死色值 */
 @layer base {
@@ -960,4 +961,18 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* ===== AN-08 移动壳（T1）：C3 断点独立尾块——落位文件尾保 cascade 覆写序；
+   桌面与 721-1100 中间档既有规则一律不动（GC3），底导航件本体归 T2 ===== */
+@media (max-width: 720px) {
+  /* 安全区顶垫 + 高度放行：基础规则固定高 64px，只加 padding 会吃内容盒挤没 wordmark */
+  .af-header{padding-top:var(--m-safe-top);height:auto;min-height:calc(64px + var(--m-safe-top));}
+  /* 单行瘦身：端切换 tabs 与状态注记撤下，底导航接管端切换（T2 落件） */
+  .af-endtabs{display:none;}
+  .af-wfnote{display:none;}
+  /* 横排 chips 撤下；721-1100 中间档横排由既有 1100 块保留 */
+  .af-side{display:none;}
+  /* 让位底导航（tap 高度 + 底安全区 + 基础底距）；.af-page/.af-shell 左右 padding 沿既有 720 块口径不另设 */
+  .af-main{padding-bottom:calc(var(--m-tap-min) + var(--m-safe-bottom) + var(--space-16));}
 }
