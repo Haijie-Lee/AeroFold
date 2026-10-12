@@ -180,7 +180,7 @@ export function MobileSettingsScreen() {
           <span className="af-card-t">临时密钥参数</span>
         </div>
         <div className="af-card-b">
-          <dl className="af-kv" style={{ gridTemplateColumns: "170px 1fr" }}>
+          <dl className="af-kv">
             <dt>TTL</dt>
             {tauri ? (
               <dd>
@@ -275,7 +275,7 @@ export function MobileSettingsScreen() {
               </span>
             )}
           </div>
-          <dl className="af-kv" style={{ gridTemplateColumns: "170px 1fr" }}>
+          <dl className="af-kv">
             <dt>传输缓存（.part）</dt>
             <dd style={{ fontSize: "var(--fs-13)" }}>
               与最终文件<b>同目录</b>：接收中写 .part，校验后<b>原子改名</b>为最终文件
@@ -308,7 +308,7 @@ export function MobileSettingsScreen() {
           <span className="af-card-t">设备信息</span>
         </div>
         <div className="af-card-b">
-          <dl className="af-kv" style={{ gridTemplateColumns: "170px 1fr" }}>
+          <dl className="af-kv">
             <dt>设备 ID</dt>
             <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>
               {deviceId ? shortId(deviceId) : "未注册"}
