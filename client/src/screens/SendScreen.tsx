@@ -453,7 +453,10 @@ export function SendScreen() {
                 }}
               >
                 <div className="af-dz-icon"></div>
-                <div className="af-dropzone-big">将文件拖拽到此处，或点击选择</div>
+                {/* C12 文案双态：桌面原文案不动、移动断点显「点击选择文件」（去拖拽语义）——
+                    双文案断点控显（显隐规则落 app.css 移动块）；aria-label 断点无关保留 */}
+                <div className="af-dropzone-big af-dz-text-d">将文件拖拽到此处，或点击选择</div>
+                <div className="af-dropzone-big af-dz-text-m">点击选择文件</div>
                 <div className="af-dropzone-small">
                   支持多选 · 单次最多 9 个文件 · 单文件最大 100 GB
                 </div>

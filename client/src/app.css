@@ -307,6 +307,11 @@
     font-size: var(--fs-12);
     color: var(--color-text-secondary);
   }
+  /* AN-08 T5（C12）dropzone 文案双态：移动变体默认隐藏（桌面原文案不动）；
+     720 断点内翻转见文件尾移动块——层外断点规则胜过本层默认 */
+  .af-dz-text-m {
+    display: none;
+  }
   .af-dz-icon {
     width: 44px;
     height: 34px;
@@ -992,6 +997,23 @@
   .af-list-row-badge-danger{background:var(--color-state-danger);}
   .af-list-row-tag{display:inline-block;font-size:var(--fs-11);line-height:var(--lh-body);border-radius:var(--radius-pill);padding:0 var(--space-8);background:var(--color-bg-muted);color:var(--color-text-secondary);}
   .af-list-row-sub{display:block;font-size:var(--fs-13);line-height:var(--lh-body);color:var(--color-text-secondary);}
+  /* ===== AN-08 T5 逐屏移动态打磨（C12）===== */
+  /* 空态收敛（C12）+ 待命出血修复（步骤 3）：min-height 归零——空态巨型高度真源 =
+     本元素基础规则 min-height:580px（components 层），桌面保留不动（GC3）；断言量
+     .af-main 本体非内层卡。min-width:0——出血根因 = .af-shell 网格 item 的 auto 最小
+     尺寸被待命槽位卡 6 列表 min-content 撑爆（2026-10-13 CDP 实测 569px，右缘被壳
+     overflow:hidden 裁掉；「400px 出血」同族，先测后改纪律探针实锚） */
+  .af-main{min-height:0;min-width:0;}
+  /* 出血链第二环（步骤 3）：.af-g2 断点内单列后 item 仍 auto 最小尺寸，同一
+     min-content 穿透——不放行则卡片轨仍按 569px 解析、壳内右缘裁切照旧；
+     宽表由 .af-tbl-wrap overflow-x:auto 容内滚动（既有机制，live 实证 scrollW=392） */
+  .af-g2>*{min-width:0;}
+  /* dropzone 文案双态（C12）：桌面变体撤下、移动变体放行——变体默认隐藏规则在 components 层 */
+  .af-dz-text-d{display:none;}
+  .af-dz-text-m{display:block;}
+  /* 两栏 dl 单栏堆叠（C12）：dt/dd 在单列 grid 各占整行即全宽；
+     行距沿基础 row-gap:10px 不另设 */
+  .af-kv{grid-template-columns:1fr;}
 }
 
 /* AN-08 T2（C3 补半）：断点外隐藏底导航——>720px 桌面与 721-1100 中间档零回归（GC3）；
