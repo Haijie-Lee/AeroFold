@@ -445,6 +445,8 @@ pub async fn start_send(
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
             .await
             .map_err(CmdError::internal)?;
+        // AN-10 T2：dir 先绑——基址与 token 同源身份目录（生效基址单源，override 感知）
+        let dir = dir_of()?;
         let opts = StrictOpts {
             session_id: session_id.clone(),
             // relay 会话 id（T1 组装面零消费点 → C-5 起为 punch tag 派生域消费）
@@ -452,10 +454,10 @@ pub async fn start_send(
             // 发送端恒 host：触发闸 P1 角色卫（relayOffer.role !== "host" 不起跑），
             // send_start 无其他调用方（guest 侧打洞应答 = aerofold-recv，plan C-7）
             role: Role::Host,
-            // 基址/token = 壳层单源（get_server_base/get_device_token 同消费）
-            base_url: crate::commands::server_base(),
+            // 基址/token = 生效基址单源（override>env>常量，get_server_base 同链）
+            base_url: crate::commands::effective_server_base_in_dir(&dir),
             // 目录解析失败原错透传（原 device_token 内 resolve_identity_dir? 同语义）
-            device_token: identity_or_missing(&dir_of()?)?.token,
+            device_token: identity_or_missing(&dir)?.token,
             stun_servers,
             // 发起侧不公告（C10：体检发起侧探测的是对端应答器口，本端无应答器）
             probe_port: None,
@@ -671,9 +673,10 @@ async fn report_relay_usage(
         let dir = dir_of().ok().ok_or(())?;
         let token = identity_or_missing(&dir).ok().ok_or(())?.token;
         let client = crate::rest::http_client().ok().ok_or(())?;
+        // AN-10 T2：生效基址单源（override>env>常量）——上报与前端同基址源不破
         report_usage_retry(
             &client,
-            &crate::commands::server_base(),
+            &crate::commands::effective_server_base_in_dir(&dir),
             &token,
             session_id,
             bytes,

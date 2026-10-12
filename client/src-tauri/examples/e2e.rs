@@ -403,12 +403,18 @@ fn parse_args(raw: &[String]) -> Result<Cli, String> {
     Ok(cli)
 }
 
-/// 服务器参数序（C-1）：--server > env AEROFOLD_SERVER_URL > 壳层默认。
-/// server_base() = env 非空优先回退常量（commands.rs 单源），CLI 包一层即得全序。
+/// 服务器参数序（C-1 + AN-10 T2）：--server > 身份目录 override > env > 壳层默认。
+/// effective_server_base_in_dir = override 优先回退 env/常量（commands.rs 单源），
+/// CLI 包一层即得全序；identity_dir 未传时无 override 可读，落 env/常量链。
 fn resolve_server(cli: &Cli) -> String {
-    match &cli.server {
-        Some(s) if !s.is_empty() => s.clone(),
-        _ => aerofold_ui_lib::commands::server_base(),
+    if let Some(s) = &cli.server {
+        if !s.is_empty() {
+            return s.clone();
+        }
+    }
+    match &cli.identity_dir {
+        Some(dir) => aerofold_ui_lib::commands::effective_server_base_in_dir(dir),
+        None => aerofold_ui_lib::commands::server_base(),
     }
 }
 

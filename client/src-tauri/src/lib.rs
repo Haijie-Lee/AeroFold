@@ -173,6 +173,9 @@ pub fn run() {
             commands::send_cancel,
             commands::send_status,
             commands::get_server_base,
+            // AN-10 T2：服务器地址 override 写/删双态 + 设置页展示读面（漏注册=command not found）
+            commands::set_server_base,
+            commands::get_server_base_info,
             commands::get_device_token,
             commands::sign_ws_nonce,
             commands::get_settings,

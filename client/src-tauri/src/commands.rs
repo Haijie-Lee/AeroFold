@@ -36,9 +36,32 @@ pub(crate) fn resolve_identity_dir(app: &tauri::AppHandle) -> Result<PathBuf, Cm
 // ---- U-C-03 T2（C-4）：发送命令三薄壳 + 身份/基址两只读命令 ----
 
 /// get_server_base 壳（C-4①）：前端 rest.ts/ws.ts 基址归一的唯一 invoke 消费点。
+/// AN-10 T2：取值改走生效基址单源（override>env>常量）；目录解析失败降级 env/常量
+/// 链——基址是启动关键面，禁因目录解析抖动整面拒答（返回 String 契约不动）。
 #[tauri::command]
-pub fn get_server_base() -> String {
-    server_base()
+pub fn get_server_base(app: tauri::AppHandle) -> String {
+    resolve_identity_dir(&app)
+        .map(|dir| effective_server_base_in_dir(&dir))
+        .unwrap_or_else(|_| server_base())
+}
+
+/// set_server_base 壳（AN-10 T2 裁定 3）：override 写/删双态同命令——空串=删档恢复
+/// 默认（幂等），非空=校验归一落档（非法就地报错禁写盘）；返回写后生效基址+来源
+///（UI 即时反馈免二次 invoke）。写盘核 set_server_override_in_dir 在 core（io 归
+/// 核面既有模式，壳零逻辑）。
+#[tauri::command]
+pub fn set_server_base(url: String, app: tauri::AppHandle) -> Result<ServerBaseInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    set_server_override_in_dir(&dir, &url)
+}
+
+/// get_server_base_info 壳（AN-10 T2 裁定 5）：设置页展示读面（生效基址+来源）。
+/// get_server_base 返回 String 契约不动（rest.ts/ws.ts 数十消费点零涟漪），来源
+/// 标注另起只读命令（后端单源，禁前端按「等于常量」重推）。
+#[tauri::command]
+pub fn get_server_base_info(app: tauri::AppHandle) -> Result<ServerBaseInfo, CmdError> {
+    let dir = resolve_identity_dir(&app)?;
+    Ok(server_base_info_in_dir(&dir))
 }
 
 /// token 读取面（C-4② 归一单源）：identity.json 既有加载（三分支语义，缺失/损坏
@@ -234,7 +257,8 @@ pub fn sign_ws_nonce(
 pub async fn ws_auth_frame(app: tauri::AppHandle) -> Result<WsAuthFrame, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
-    ws_auth_frame_core(&client, &dir, &server_base()).await
+    // AN-10 T2：生效基址单源（override 感知）——presence/WS 面随设置页改址切换
+    ws_auth_frame_core(&client, &dir, &effective_server_base_in_dir(&dir)).await
 }
 
 /// send_start 薄壳（C-4 逐字段 + C-5 T4 增 strict/stun_servers；参数经 Tauri 桥
@@ -541,7 +565,7 @@ pub fn set_key_ttl(
 pub async fn key_rotate_now(app: tauri::AppHandle) -> Result<crate::keyring::KeyState, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
-    let rest_client = RestClient::with_identity(client, &server_base(), &dir);
+    let rest_client = RestClient::with_identity(client, &effective_server_base_in_dir(&dir), &dir);
     let current = crate::keyring::fetch_current(&rest_client).await?;
     let rotated = match &current {
         Some(k) => crate::keyring::rotate_key(&rest_client, &k.key_id, true).await,
@@ -718,15 +742,21 @@ pub async fn device_id_get(app: tauri::AppHandle) -> Result<Option<String>, CmdE
     Ok(device_id_get_core(&dir))
 }
 
-/// pending_recv_list 壳：InboxScreen 待续收表消费。server 取 server_base() 单源
-///（前端零 server 入参，ws_auth_frame 判例）；recv_root 与 answer_start 同源
+/// pending_recv_list 壳：InboxScreen 待续收表消费。server 取生效基址单源
+///（effective_server_base_in_dir，前端零 server 入参，ws_auth_frame 判例）；recv_root 与 answer_start 同源
 /// default_recv_root（plan §4-T2 钉定，禁另起派生）。
 #[tauri::command]
 pub async fn pending_recv_list(app: tauri::AppHandle) -> Result<Vec<PendingRecvSession>, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
     let recv_root = crate::recv_answer::default_recv_root(&app);
-    pending_recv_list_core(&client, &dir, &server_base(), &recv_root).await
+    pending_recv_list_core(
+        &client,
+        &dir,
+        &effective_server_base_in_dir(&dir),
+        &recv_root,
+    )
+    .await
 }
 
 /// send_session_paths 壳（RB-02 C3 读面，pending_recv_list 薄壳同形态）：跨重启取
@@ -761,7 +791,7 @@ pub fn send_session_list(app: tauri::AppHandle) -> Result<Vec<(String, i64)>, Cm
     Ok(crate::send_sessions::list(&app))
 }
 
-/// resume_state 壳：InboxScreen「继续」消费。server 取 server_base() 单源（同
+/// resume_state 壳：InboxScreen「继续」消费。server 取生效基址单源（同
 /// pending_recv_list 判例）。
 #[tauri::command]
 pub async fn resume_state(
@@ -771,7 +801,14 @@ pub async fn resume_state(
 ) -> Result<(), CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
-    resume_state_core(&client, &dir, &server_base(), &session_id, &files).await
+    resume_state_core(
+        &client,
+        &dir,
+        &effective_server_base_in_dir(&dir),
+        &session_id,
+        &files,
+    )
+    .await
 }
 
 /// file_stats 壳：SendScreen dialog/drop 双站点回填消费。恒 Ok——单路径 stat 失败
@@ -781,16 +818,16 @@ pub async fn file_stats(paths: Vec<String>) -> Result<Vec<FileStat>, CmdError> {
     Ok(file_stats_core(&paths))
 }
 
-/// get_me 壳：ReceiveScreen 暂停卡读面消费。server 取 server_base() 单源（resume_state
+/// get_me 壳：ReceiveScreen 暂停卡读面消费。server 取生效基址单源（resume_state
 /// 壳判例，前端零 server 入参）。
 #[tauri::command]
 pub async fn get_me(app: tauri::AppHandle) -> Result<MeInfo, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
-    get_me_core(&client, &dir, &server_base()).await
+    get_me_core(&client, &dir, &effective_server_base_in_dir(&dir)).await
 }
 
-/// me_set_receiving_paused 壳：ReceiveScreen 暂停卡写面消费。server 取 server_base()
+/// me_set_receiving_paused 壳：ReceiveScreen 暂停卡写面消费。server 取生效基址
 /// 单源（同上判例）。
 #[tauri::command]
 pub async fn me_set_receiving_paused(
@@ -799,7 +836,7 @@ pub async fn me_set_receiving_paused(
 ) -> Result<MeInfo, CmdError> {
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
-    me_set_receiving_paused_core(&client, &dir, &server_base(), paused).await
+    me_set_receiving_paused_core(&client, &dir, &effective_server_base_in_dir(&dir), paused).await
 }
 
 // ---- AN-06 T2（CTR-A2/GC-A7）：resolve_send_files 双臂 + picked 生命周期钩子 ----

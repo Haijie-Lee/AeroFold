@@ -56,6 +56,8 @@ export const CODE_TEXT: Record<string, string> = {
   // 壳内本地态码（PC-02 C6 checkup_cmd_error——非契约码，IDENTITY_MISSING 判例同位）
   CHECKUP_CANCELLED: "体检已取消", // checkup.rs Cancelled 臂（用户取消/令牌施放）
   CHECKUP_COOLDOWN: "体检冷却中，请稍后再试", // checkup.rs CooldownActive 臂（冷却门禁）
+  // AN-10 T2：服务器地址校验（commands.rs normalize_server_base 本地态码）
+  INVALID_SERVER_URL: "地址无效：须为 http(s)://主机[:端口]，不带路径",
 };
 
 /** phaseText：相位中文，未命中回退原串。 */

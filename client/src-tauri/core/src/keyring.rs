@@ -318,7 +318,6 @@ pub async fn rotation_loop(
     settings_of: Arc<dyn Fn() -> crate::settings::Settings + Send + Sync>,
     bridge: Arc<dyn EventBridge>,
 ) {
-    let base = crate::commands::server_base();
     let client = match crate::rest::http_client() {
         Ok(c) => c,
         Err(_) => return, // Client 构造失败（极罕见）无退避意义，终止循环
@@ -332,7 +331,13 @@ pub async fn rotation_loop(
         // authed_send 现取——原 device_token 显式预取臂收编）。解析失败 = 壳态
         // 异常（极罕见），原 token 缺失同族 TOKEN_BACKOFF 退避
         let rest = match dir_of() {
-            Ok(dir) => RestClient::with_identity(client.clone(), &base, &dir),
+            // AN-10 T2：生效基址单源（override>env>常量）每轮重读——设置页改址后
+            // 下一轮即切新址，零重启（ttl 每轮重读同判例）
+            Ok(dir) => RestClient::with_identity(
+                client.clone(),
+                &crate::commands::effective_server_base_in_dir(&dir),
+                &dir,
+            ),
             Err(_) => {
                 tokio::time::sleep(TOKEN_BACKOFF).await;
                 continue;

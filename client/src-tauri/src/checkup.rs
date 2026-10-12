@@ -44,7 +44,8 @@ pub async fn checkup_run(
     checkup_run_core(
         &client,
         &dir,
-        &commands::server_base(),
+        // AN-10 T2：生效基址单源（override 感知）——体检信令随设置页改址切换
+        &commands::effective_server_base_in_dir(&dir),
         &session_id,
         deep,
         &move |p| {

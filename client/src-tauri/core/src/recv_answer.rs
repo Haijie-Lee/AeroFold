@@ -403,6 +403,8 @@ pub async fn answer_start(
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
             .await
             .map_err(CmdError::internal)?;
+        // AN-10 T2：dir 先绑——基址与 token 同源身份目录（生效基址单源，override 感知）
+        let dir = dir_of()?;
         let opts = StrictOpts {
             session_id: session_id.clone(),
             // relay 会话 id（punch tag 派生域 = demux_tag(sid)，双端同值）
@@ -410,10 +412,10 @@ pub async fn answer_start(
             // 应答端恒 guest：accept 弹窗 acceptSession 后起跑（C-4 接收向，
             // plan §3-2 时序），answer_start 无其他调用方
             role: Role::Guest,
-            // 基址/token = 壳层单源（get_server_base/get_device_token 同消费）
-            base_url: crate::commands::server_base(),
+            // 基址/token = 生效基址单源（override>env>常量，get_server_base 同链）
+            base_url: crate::commands::effective_server_base_in_dir(&dir),
             // 目录解析失败原错透传（原 device_token 内 resolve_identity_dir? 同语义）
-            device_token: identity_or_missing(&dir_of()?)?.token,
+            device_token: identity_or_missing(&dir)?.token,
             stun_servers,
             // C10 公告位：应答器口随候选上报（None = 绑定/读口失败降级，缺席语义）
             probe_port,

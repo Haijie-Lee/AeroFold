@@ -1,16 +1,13 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
+import { ServerAddressCard } from "../components/ui/ServerAddressCard";
 import {
   getRecvDir,
-  getServerBase,
   getSettings,
   isMobile,
   isTauri,
-  onPresenceStatus,
   openRecvDir,
-  presenceStatus,
   setKeyTtl,
   setRecvDir,
 } from "../lib/api/invoke";
@@ -20,7 +17,8 @@ import {
    dialog open({directory:true}) 选目录 → setRecvDir 落档）+ TTL 下拉实化（[1,60] 分钟
    常用档 → setKeyTtl）；浏览器形态 = 原静态壳逐字保留（无 invoke 桥，demo 路径零改动
    ——D-24 开关组件态裁定同口径）。FR chips 为裁定排除项不渲染。
-   UR-03 T3：无持久化源/不可证的开关与静态参数行已清场（D6），接收行为转事实卡。 */
+   UR-03 T3：无持久化源/不可证的开关与静态参数行已清场（D6），接收行为转事实卡。
+   AN-10 T2：服务器卡换 ServerAddressCard 单件（地址可编辑+来源标注，与发送端同链）。 */
 
 // TTL 常用档（T4/C-5 钉面）：[1,60] 分钟域（server create 校验面 60–3600s 换算）
 // 内取常用六档；setKeyTtl Rust 侧再钳 [1,60]，双面一致
@@ -33,17 +31,12 @@ export function ReceiverSettingsScreen() {
      接收行为卡转「当前版本固定」事实卡，自动刷新转恒开启事实文本。 */
 
   /* Tauri 实化态（C-5）：生效目录（getRecvDir 优先级链解析+惰性建目录）/ TTL 档
-     （getSettings null→默认 10min）；浏览器恒 null = 静态占位原文（双态钉死）。
-     UR-03 T3 补：服务器卡真源两态（getServerBase host + presence 在线），照 T2
-     SettingsScreen 头部写法。 */
+     （getSettings null→默认 10min）；浏览器恒 null = 静态占位原文（双态钉死）。 */
   const tauri = isTauri();
   const [recvDir, setRecvDirState] = useState<string | null>(null);
   const [ttlMinutes, setTtlMinutes] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirErr, setDirErr] = useState<string | null>(null);
-  // UR-03 T3 服务器卡真源两态（照 T2 SettingsScreen 头部写法）
-  const [serverHost, setServerHost] = useState<string | null>(null);
-  const [online, setOnline] = useState<boolean | null>(null);
   // AN-06 T2（CTR-A5/A6）：平台探测单源 is_mobile()——Android 固定目录臂分流
   const [mobile, setMobile] = useState(false);
 
@@ -52,20 +45,6 @@ export function ReceiverSettingsScreen() {
     void isMobile().then(setMobile);
     void getRecvDir().then(setRecvDirState);
     void getSettings().then((s) => setTtlMinutes(s.key_ttl_minutes ?? TTL_DEFAULT_MINUTES));
-    void getServerBase()
-      .then((b) => {
-        try {
-          setServerHost(new URL(b).host);
-        } catch {
-          setServerHost(b);
-        }
-      })
-      .catch(() => {});
-    void presenceStatus().then((p) => setOnline(p.online));
-    const sub = onPresenceStatus((p) => setOnline(p.online));
-    return () => {
-      void sub.then((u) => u());
-    };
   }, [tauri]);
 
   /* 选目录（C-5）：dialog open({directory:true, multiple:false}) → string|null
@@ -267,26 +246,9 @@ export function ReceiverSettingsScreen() {
         </div>
       </div>
 
-      <div className="af-card" style={{ marginTop: "var(--space-24)" }}>
-        <div className="af-card-h">
-          <span className="af-card-t">服务器连接</span>
-        </div>
-        <div className="af-card-b">
-          <dl className="af-kv" style={{ gridTemplateColumns: "170px 1fr" }}>
-            <dt>服务端地址</dt>
-            <dd className="af-mono" style={{ fontSize: "var(--fs-13)" }}>
-              {serverHost ?? "—"}
-            </dd>
-            <dt>连通状态</dt>
-            <dd className="inline-flex items-center gap-2">
-              <StatusDot state={online ? "online" : "offline"} />
-              {online === null ? "未连接" : online ? "已连接（心跳保活）" : "未连接"}
-            </dd>
-          </dl>
-          <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
-            地址由首次引导的注册流程写入本机身份档；连接状态来自 presence 心跳。
-          </div>
-        </div>
+      {/* 服务器连接卡（AN-10 T2 单件化：地址可编辑+保存/恢复默认+来源标注） */}
+      <div style={{ marginTop: "var(--space-24)" }}>
+        <ServerAddressCard />
       </div>
     </section>
   );

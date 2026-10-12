@@ -123,6 +123,129 @@ fn server_base_from(env_value: Option<String>) -> String {
     }
 }
 
+// ---- AN-10 T2：服务器地址 override 链（设置页可编辑的单源底座） ----
+// 优先级裁定：用户显式 override > env AEROFOLD_SERVER_URL > 内置常量（用户显式
+// 设置最高）；override 文件与 identity.json 同目录同权限语义（纯文本单行）。
+
+/// override 文件名（AN-10 T2 裁定 1）：identity 目录同住单行文本。
+pub const SERVER_OVERRIDE_FILE: &str = "server_override";
+
+/// 生效基址+来源（AN-10 T2 设置页展示面）。source ∈ override|env|default——
+/// 链上实际命中层，前端照抄展示禁本地重推（后端单源）。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ServerBaseInfo {
+    pub base: String,
+    pub source: String,
+}
+
+/// URL 校验+归一（写盘闸，裁定 3/5）：scheme 必须 http(s)，host 段非空，禁
+/// path/query/fragment/userinfo/空白，去尾斜杠归一。Err 面就地呈现，禁写盘。
+pub fn normalize_server_base(url: &str) -> Result<String, CmdError> {
+    let invalid = || CmdError {
+        code: "INVALID_SERVER_URL".to_string(),
+        message: "server base must be http(s)://host[:port] (no path/query)".to_string(),
+        retry_after_seconds: None,
+    };
+    let parsed = url::Url::parse(url.trim()).map_err(|_| invalid())?;
+    // 基址只收 origin 形：path 仅容根 "/"，query/fragment 一律拒（ws.ts 按
+    // scheme 替换直拼 wss，带路径会静默产出错址——写盘前闸死）；userinfo 显式拒
+    // （url crate 解析后 host_str() 不含 userinfo，不拒则凭据被静默剥离）
+    if (parsed.scheme() != "http" && parsed.scheme() != "https")
+        || parsed.host_str().is_none_or(|h| h.is_empty())
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || (parsed.path() != "/" && !parsed.path().is_empty())
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    let host = parsed.host_str().map(|h| h.to_string()).unwrap_or_default();
+    Ok(format!(
+        "{}://{}{}",
+        parsed.scheme(),
+        host,
+        // 显式端口保留（LAN http://192.168.x.x:8080 主形态），默认口不补
+        parsed.port().map(|p| format!(":{p}")).unwrap_or_default()
+    ))
+}
+
+/// override 读面（裁定 4）：None = 缺档/读失败/空/非法——读失败不致命、非法内容
+/// 视同无 override，统一落 env/常量链（坏档禁阻断启动取值面）。
+pub fn server_override_from_dir(dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(dir.join(SERVER_OVERRIDE_FILE)).ok()?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    normalize_server_base(&trimmed).ok()
+}
+
+/// 优先级链纯函数（裁定 2）：override（已过 normalize 闸）> env 非空 > 常量。
+/// env 入参分离同 server_base_from 判例（std::env 全进程态禁入并行测试）。
+pub fn effective_server_base_chain(
+    override_value: Option<String>,
+    env_value: Option<String>,
+) -> String {
+    match override_value {
+        Some(v) if !v.is_empty() => v,
+        _ => server_base_from(env_value),
+    }
+}
+
+/// 生效基址（override 优先，回退既有 env/常量链）：override 臂读失败/非法 = None 不致命。
+pub fn effective_server_base_from(override_value: Option<String>) -> String {
+    effective_server_base_chain(override_value, std::env::var("AEROFOLD_SERVER_URL").ok())
+}
+
+/// 生效基址单源（壳层全面消费口）：dir = 身份目录（override 同住）。
+pub fn effective_server_base_in_dir(dir: &Path) -> String {
+    effective_server_base_from(server_override_from_dir(dir))
+}
+
+/// 来源判定（展示面）：override 在档且合法 = override；否则 env 非空 = env；否则 default。
+/// 与 effective 链同闸（server_override_from_dir 已滤非法档），source 与 base 恒一致。
+fn server_base_source(override_value: Option<&str>, env_value: Option<&str>) -> &'static str {
+    if override_value.is_some() {
+        "override"
+    } else if env_value.is_some_and(|v| !v.is_empty()) {
+        "env"
+    } else {
+        "default"
+    }
+}
+
+/// 生效基址+来源（设置页读面）：来源 = 链上实际命中层。
+pub fn server_base_info_in_dir(dir: &Path) -> ServerBaseInfo {
+    let ov = server_override_from_dir(dir);
+    let env = std::env::var("AEROFOLD_SERVER_URL").ok();
+    ServerBaseInfo {
+        source: server_base_source(ov.as_deref(), env.as_deref()).to_string(),
+        base: effective_server_base_from(ov),
+    }
+}
+
+/// override 写/删双态同命令内核（裁定 3）：空串=删档恢复默认（无档幂等成功）；
+/// 非空=校验归一先于任何 IO（非法输入就地报错禁写盘）。返回写后生效基址+来源
+///（UI 即时反馈，免二次 invoke）。
+pub fn set_server_override_in_dir(dir: &Path, url: &str) -> Result<ServerBaseInfo, CmdError> {
+    let path = dir.join(SERVER_OVERRIDE_FILE);
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            // 无档再删 = 已是默认态：「恢复默认」重按不报错（幂等）
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CmdError::internal(e.to_string())),
+        }
+    } else {
+        let normalized = normalize_server_base(trimmed)?;
+        std::fs::create_dir_all(dir).map_err(|e| CmdError::internal(e.to_string()))?;
+        std::fs::write(&path, normalized).map_err(|e| CmdError::internal(e.to_string()))?;
+    }
+    Ok(server_base_info_in_dir(dir))
+}
+
 // ---- 2026-09-28 hotfix（五段）：GET relay-offer 兜底拉取命令 ----
 // WS connect.session_offer 双推间歇丢失（推送时刻连接断线重连中/宽容解析缺键落零值）
 // → relayOffer 未就位 → SendBridge 闸不触发（host 引擎不起跑，双机实测两轮一挂）。
@@ -593,7 +716,7 @@ pub struct WsAuthFrame {
 /// ensureDevice 语义由本错误面承担，未注册用户应走引导，错误冒泡 ws.ts onerror 链）→
 /// challenge 免鉴权取新鲜 nonce（服务端 nonce 单次消费，注册期 server_nonce 不可复用
 /// ——presence.rs 同判例）→ sign_nonce 前缀/编码 rest.rs 单源。server 显式入参（单测
-/// 注入面，壳用 server_base() 单源）。壳 ws_auth_frame 命令跨 crate 消费
+/// 注入面，壳用生效基址单源）。壳 ws_auth_frame 命令跨 crate 消费
 /// （AN-05 T5 升 pub）。
 pub async fn ws_auth_frame_core(
     client: &reqwest::Client,
@@ -1265,6 +1388,126 @@ mod tests {
             server_base_from(Some("http://127.0.0.1:8080".to_string())),
             "http://127.0.0.1:8080"
         );
+    }
+
+    /// AN-10 T2 归一闸：http(s) scheme 强制 + 去尾斜杠 + 禁 path/query——ws.ts 按
+    /// scheme 替换直拼 wss，带路径的基址会静默产出错址（写盘前闸死）。
+    #[test]
+    fn normalize_server_base_rules() {
+        assert_eq!(
+            normalize_server_base("https://x.test").unwrap(),
+            "https://x.test"
+        );
+        // 去尾斜杠归一（裁定 3）
+        assert_eq!(
+            normalize_server_base("https://x.test/").unwrap(),
+            "https://x.test"
+        );
+        // 端口保留 + 首尾空白容忍（输入面手滑臂）
+        assert_eq!(
+            normalize_server_base(" http://192.168.1.10:8080/ ").unwrap(),
+            "http://192.168.1.10:8080"
+        );
+        // 非 http(s) scheme 拒
+        assert!(normalize_server_base("ftp://x.test").is_err());
+        assert!(normalize_server_base("javascript:alert(1)").is_err());
+        // 无 scheme / 空 host 拒
+        assert!(normalize_server_base("x.test").is_err());
+        assert!(normalize_server_base("https://").is_err());
+        // 带 path / query 拒（基址只收 origin 形）
+        assert!(normalize_server_base("https://x.test/api").is_err());
+        // userinfo 拒（审查 LOW：静默剥离会让输入凭据凭空消失，改显式拒绝）
+        assert!(normalize_server_base("http://user:pass@192.168.1.10:8080").is_err());
+        assert!(normalize_server_base("https://x.test/?a=1").is_err());
+    }
+
+    /// AN-10 T2 优先级链三分支（裁定 2）：override 最高 / 无 override 落 env /
+    /// 双无落内置常量（env 入参分离——std::env 全进程态禁入并行测试）。
+    #[test]
+    fn effective_server_base_chain_three_branches() {
+        let ov = Some("http://override.test".to_string());
+        let env = Some("http://env.test".to_string());
+        assert_eq!(
+            effective_server_base_chain(ov.clone(), env.clone()),
+            "http://override.test",
+            "override > env"
+        );
+        assert_eq!(
+            effective_server_base_chain(None, env),
+            "http://env.test",
+            "无 override 落 env"
+        );
+        assert_eq!(
+            effective_server_base_chain(None, None),
+            TAURI_DEFAULT_SERVER,
+            "双无落内置常量"
+        );
+    }
+
+    /// AN-10 T2 override 文件语义（裁定 1/4）：缺档=None；合法档归一读回；非法/空
+    /// 内容视同无 override（坏档禁阻断取值面）；非法档生效基址落回 env/常量链现值。
+    #[test]
+    fn server_override_read_and_invalid_fallback() {
+        let dir = temp_dir("svov-read");
+        // 缺档 = None
+        assert_eq!(server_override_from_dir(&dir), None);
+        // 合法档（含尾斜杠+换行的落盘形）→ 归一读回
+        fs::write(dir.join(SERVER_OVERRIDE_FILE), "https://ov.test/\n").unwrap();
+        assert_eq!(
+            server_override_from_dir(&dir).as_deref(),
+            Some("https://ov.test")
+        );
+        // 非法内容 = 视同无 override
+        fs::write(dir.join(SERVER_OVERRIDE_FILE), "not-a-url").unwrap();
+        assert_eq!(server_override_from_dir(&dir), None);
+        // 生效基址 = env/常量链现值（env 无关断言：与 server_base() 恒等）
+        assert_eq!(effective_server_base_in_dir(&dir), server_base());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// AN-10 T2 写/删双态往返（裁定 3）：非法禁写盘；合法落档且生效+来源 override；
+    /// 空串删档恢复默认（无档重按幂等）；删后生效+来源回落链现值。
+    #[test]
+    fn set_server_override_dual_state_roundtrip() {
+        let dir = temp_dir("svov-set");
+        let override_path = dir.join(SERVER_OVERRIDE_FILE);
+        // 非法输入就地报错禁写盘
+        assert!(set_server_override_in_dir(&dir, "javascript:alert(1)").is_err());
+        assert!(!override_path.exists(), "非法输入禁写盘");
+        // 写合法 → 生效即新址 + 来源 override
+        let info = set_server_override_in_dir(&dir, "https://new.test").unwrap();
+        assert_eq!(info.base, "https://new.test");
+        assert_eq!(info.source, "override");
+        assert_eq!(
+            fs::read_to_string(&override_path).unwrap(),
+            "https://new.test"
+        );
+        // 空串 = 删档恢复默认（裁定 3 双态同命令）
+        let info = set_server_override_in_dir(&dir, "").unwrap();
+        assert!(!override_path.exists(), "空串删 override 档");
+        assert_ne!(info.source, "override", "删后来源回落链现值");
+        assert_eq!(info.base, server_base(), "删后生效基址 = env/常量链现值");
+        // 无档再删 = 幂等成功（「恢复默认」重按不报错）
+        set_server_override_in_dir(&dir, "").unwrap();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// AN-10 T2 来源判定与生效基址恒一致：override 档在 = override；无档 = env/default
+    /// 按 env 现值分流（ServerBaseInfo 两字段禁互相矛盾——前端照抄展示）。
+    #[test]
+    fn server_base_info_matches_chain() {
+        let dir = temp_dir("svov-info");
+        let info = server_base_info_in_dir(&dir);
+        assert_eq!(info.base, server_base());
+        assert_eq!(
+            info.source,
+            server_base_source(None, std::env::var("AEROFOLD_SERVER_URL").ok().as_deref())
+        );
+        fs::write(dir.join(SERVER_OVERRIDE_FILE), "http://override.test").unwrap();
+        let info = server_base_info_in_dir(&dir);
+        assert_eq!(info.base, "http://override.test");
+        assert_eq!(info.source, "override");
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// ① 注册+换票成功路径：三请求体形态逐一断言 + token 落盘 + created=true；

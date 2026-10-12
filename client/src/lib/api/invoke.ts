@@ -74,9 +74,28 @@ export function onPresenceStatus(handler: (p: PresenceInfo) => void): Promise<Un
 /* ---- U-C-03 T2（C-4/C-5）：发送命令面 + 身份/基址只读命令 + send-event 订阅 ---- */
 
 /** 基址单源（C-4①）：Rust TAURI_DEFAULT_SERVER / env AEROFOLD_SERVER_URL 解析结果，
-    覆盖逻辑在 Rust 侧单源，前端只读。 */
+    覆盖逻辑在 Rust 侧单源，前端只读。AN-10 T2：解析链扩 override 档（override >
+    env > 内置常量），取值口径不变。 */
 export function getServerBase(): Promise<string> {
   return invoke<string>("get_server_base");
+}
+
+/** 生效基址+来源（AN-10 T2）：source ∈ override|env|default = 链上实际命中层，
+    后端单源禁前端重推（ServerBaseInfo Rust 面逐字镜像）。设置页展示读面——
+    get_server_base 返回 String 契约不动（rest/ws 数十消费点零涟漪）。 */
+export interface ServerBaseInfo {
+  base: string;
+  source: string;
+}
+
+export function getServerBaseInfo(): Promise<ServerBaseInfo> {
+  return invoke<ServerBaseInfo>("get_server_base_info");
+}
+
+/** 生效基址写/删双态（AN-10 T2，空串=删 override 恢复默认）；非法 URL reject
+    INVALID_SERVER_URL（Rust 侧禁写盘，前端同闸预检双面一致）。 */
+export function setServerBase(url: string): Promise<ServerBaseInfo> {
+  return invoke<ServerBaseInfo>("set_server_base", { url });
 }
 
 /** 壳内身份 token（C-4②）：identity.json 既有读取面；未注册 reject（IDENTITY_MISSING
