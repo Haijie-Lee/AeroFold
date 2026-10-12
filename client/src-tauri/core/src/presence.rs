@@ -80,7 +80,10 @@ impl<S: EventSink> PresenceCore<S> {
     }
 
     /// 主循环（可测入口）：每次连接 = challenge→connect→auth→心跳；断线 = emit
-    /// offline→退避→重来；challenge HTTP 失败与 4401 = fatal（返回 Err）。
+    /// offline→退避→重来；循环内 fatal（返回 Err）仅两态：challenge 401
+    /// （DEVICE_AUTH_FAILED，身份无效/吊销禁无限重试）与 WS close 4401。challenge 瞬态
+    /// 失败（传输/限流/5xx）与 connect 失败同为退避重试（2026-10-12 恒离线修复：瞬态
+    /// 曾误判 fatal）。另：入环前身份档缺失/损坏（identity_or_err）亦直接 Err 出环。
     pub async fn run_with_ws(
         &self,
         client: &reqwest::Client,
@@ -96,26 +99,46 @@ impl<S: EventSink> PresenceCore<S> {
         let rest = RestClient::new(client.clone(), server);
         let mut backoff_idx = 0usize;
         loop {
-            // challenge 每连接独立（C-1：nonce 单次使用；register 的 server_nonce 弃用）
-            let ch: ChallengeResponse = rest
+            // challenge 每连接独立（C-1：nonce 单次使用；register 的 server_nonce 弃用）。
+            // 瞬态失败（传输/限流/5xx）退避重试不致命——2026-10-12 真机恒离线根因：
+            // 冷启网络未就绪时一次 challenge 瞬态失败即 fatal 杀死任务，壳层
+            // presence_start 同 server 幂等短路又不复活死任务 → 本会话永久离线。
+            // 仅 DEVICE_AUTH_FAILED（身份无效/吊销；401 无信封经 fallback_code 同码
+            // 收敛）保持 fatal——C-1「禁无限重试吊销身份」语义逐字保留。
+            let ch: ChallengeResponse = match rest
                 .post_json(
                     "/api/v1/devices/auth/challenge",
                     &serde_json::json!({ "device_id": id.device_id }),
                     None,
                 )
                 .await
-                .map_err(|e| {
+            {
+                Ok(ch) => ch,
+                Err(e) => {
+                    // 协议码映射单源 = commands::to_cmd_error（审查 P3：禁他处建 status→code 表）
+                    let err = crate::commands::to_cmd_error(e);
                     self.sink.emit_status(PresenceInfo {
                         online: false,
                         since_unix: unix_now(),
                     });
-                    // 协议码映射单源 = commands::to_cmd_error（审查 P3：禁他处建 status→code 表）
-                    crate::commands::to_cmd_error(e)
-                })?;
+                    if err.code == "DEVICE_AUTH_FAILED" {
+                        return Err(err);
+                    }
+                    // 信封 retry_after_seconds 不消费：退避阶梯封顶 30s 已覆盖限流窗
+                    // （429 面），presence 单流远低于服务端 IP 限 200/60s——单源退避禁双轨。
+                    eprintln!("presence: challenge transient failure (will retry): {err:?}");
+                    backoff_wait(&mut backoff_idx).await;
+                    continue;
+                }
+            };
             let signature = rest::sign_nonce(&id.secret_key, &ch.nonce);
             let (ws, _) = match tokio_tungstenite::connect_async(ws_addr).await {
                 Ok(x) => x,
-                Err(_) => {
+                Err(e) => {
+                    // 连接失败不再静默吞错（2026-10-12 排查实害：错误串被弃 = 只能靠
+                    // 真机加日志重装才能定位）；错误面 = tungstenite Display（URL/IO
+                    // 层），无凭据入日志（G4）
+                    eprintln!("presence: ws connect failed (will retry): {e}");
                     self.sink.emit_status(PresenceInfo {
                         online: false,
                         since_unix: unix_now(),
@@ -522,5 +545,111 @@ mod ws_tests {
         assert_eq!(ws_url("http://127.0.0.1:1"), "ws://127.0.0.1:1/api/v1/ws");
         assert_eq!(ws_url("x.test"), "x.test/api/v1/ws");
         assert!(ws_url("x.test").starts_with("x.test")); // 无 scheme 不加 ws:// → connect 失败即 fail-closed
+    }
+
+    /// 首连接「读毕即断」（无 HTTP 响应 → reqwest 传输层错误；模拟 Android 冷启
+    /// 网络未就绪/连接中断——2026-10-12 真机恒离线的实测触发形态）；其后恒 200。
+    async fn spawn_flap_challenge() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut flapped = false;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                if flapped {
+                    let body = r#"{"nonce":"fx1"}"#;
+                    let out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(out.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else {
+                    flapped = true;
+                    drop(stream); // 无响应即断（transport error）
+                }
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// ⑥ 恒离线根因回归（2026-10-12）：challenge 传输层瞬态失败 → 退避重试 →
+    /// 二次成功 → 照常 online。修复前：任何 challenge 失败 = fatal 一击杀任务，
+    /// online 永不出现（本测试红）。
+    #[tokio::test]
+    async fn challenge_transport_failure_retries_then_online() {
+        let dir = identity_dir("flap");
+        let rest_base = spawn_flap_challenge().await;
+        let ws_addr = spawn_ws(
+            vec![Directive::AuthOk],
+            Arc::new(StdMutex::new(Vec::new())),
+            default_beats(),
+        )
+        .await;
+
+        let sink = Arc::new(StdMutex::new(Vec::new()));
+        let core = PresenceCore::new(Arc::new(TestSink(sink.clone())), Duration::from_millis(50));
+        let client = crate::rest::http_client_test();
+        let (dir_t, base_t, ws_t) = (dir.clone(), rest_base.clone(), ws_addr.clone());
+        let client_t = client.clone();
+        let task =
+            tokio::spawn(async move { core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await });
+
+        assert!(
+            wait_for(
+                || sink.lock().unwrap().iter().any(|p| p.online),
+                Duration::from_secs(5)
+            )
+            .await,
+            "challenge 瞬态失败必须退避重试并最终 online: {:?}",
+            sink.lock().unwrap()
+        );
+        task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ⑦ 恒离线根因回归（2026-10-12）：challenge 429（RATE_LIMITED 信封）非
+    /// fatal——退避重试后照常 online。修复前 429 同样一击致命（本测试红）。
+    /// 4401/401 的 fatal 语义由 ④ challenge_401_emits_offline_and_errors 锁定不变。
+    #[tokio::test]
+    async fn challenge_429_retries_then_online() {
+        let dir = identity_dir("r429");
+        let (rest_base, _log) = crate::testutil::spawn_server(vec![
+            (
+                429,
+                r#"{"error":"RATE_LIMITED","message":"rate limit exceeded","details":{"retry_after_seconds":17}}"#.to_string(),
+            ),
+            (200, r#"{"nonce":"n1"}"#.to_string()),
+        ])
+        .await;
+        let ws_addr = spawn_ws(
+            vec![Directive::AuthOk],
+            Arc::new(StdMutex::new(Vec::new())),
+            default_beats(),
+        )
+        .await;
+
+        let sink = Arc::new(StdMutex::new(Vec::new()));
+        let core = PresenceCore::new(Arc::new(TestSink(sink.clone())), Duration::from_millis(50));
+        let client = crate::rest::http_client_test();
+        let (dir_t, base_t, ws_t) = (dir.clone(), rest_base.clone(), ws_addr.clone());
+        let client_t = client.clone();
+        let task =
+            tokio::spawn(async move { core.run_with_ws(&client_t, &dir_t, &base_t, &ws_t).await });
+
+        assert!(
+            wait_for(
+                || sink.lock().unwrap().iter().any(|p| p.online),
+                Duration::from_secs(5)
+            )
+            .await,
+            "429 限流必须退避重试并最终 online: {:?}",
+            sink.lock().unwrap()
+        );
+        task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

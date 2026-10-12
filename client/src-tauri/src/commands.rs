@@ -403,8 +403,16 @@ fn presence_state() -> &'static tokio::sync::Mutex<Option<PresenceHandle>> {
     STATE.get_or_init(|| tokio::sync::Mutex::new(None))
 }
 
-/// presence_start 壳（C-3 签名逐字）：幂等——同 server 重入 Ok；异 server 换连接
-/// （abort 旧循环再启新）。循环体错误只记录不上抛（伴生循环口径，sweeper 同判例）。
+/// presence_start 幂等判定（纯决策，可单测）：同 server ∧ 运行任务未结束才短路
+/// 复用。「同 server 即 Ok」旧语义会把一次瞬态 fatal 固化成本会话恒离线
+/// （2026-10-12 真机根因第二腿：任务死了但重入全被幂等挡掉）——死任务必须重启。
+fn presence_task_reusable(h: &PresenceHandle, server: &str) -> bool {
+    h.server == server && !h.abort.is_finished()
+}
+
+/// presence_start 壳（C-3 签名逐字）：幂等——同 server 且任务存活重入 Ok；异 server
+/// 或任务已终（fatal 退出）则换连接重启（abort 旧循环再启新）。循环体错误只记录不
+/// 上抛（伴生循环口径，sweeper 同判例）。
 #[tauri::command]
 pub async fn presence_start(server: String, app: tauri::AppHandle) -> Result<(), CmdError> {
     let dir = resolve_identity_dir(&app)?;
@@ -412,7 +420,7 @@ pub async fn presence_start(server: String, app: tauri::AppHandle) -> Result<(),
     let state = presence_state();
     let mut guard = state.lock().await;
     if let Some(h) = guard.as_ref() {
-        if h.server == server {
+        if presence_task_reusable(h, &server) {
             return Ok(());
         }
         h.abort.abort();
@@ -1005,5 +1013,46 @@ mod tests {
         assert!(crate::TRAY_PENDING.load(Ordering::Relaxed));
         super::pending_flash_set(false);
         assert!(!crate::TRAY_PENDING.load(Ordering::Relaxed));
+    }
+
+    /// 恒离线根因回归（壳侧第二腿，2026-10-12）：presence_task_reusable 幂等判定
+    /// ——同 server 且任务活 = 复用短路；任务已终 = 必须判不可复用（否则死任务被
+    /// 幂等挡住，恒离线无法自愈——修复前「同 server 即 Ok」正是此形态）；异 server
+    /// 恒不可复用（换连接语义不变）。
+    #[tokio::test]
+    async fn presence_task_reusable_only_while_alive() {
+        let status = || {
+            Arc::new(std::sync::Mutex::new(crate::presence::PresenceInfo {
+                online: false,
+                since_unix: 0,
+            }))
+        };
+        let live = tokio::spawn(std::future::pending::<()>());
+        let h_alive = PresenceHandle {
+            server: "https://x.test".to_string(),
+            abort: live.abort_handle(),
+            status: status(),
+        };
+        assert!(
+            presence_task_reusable(&h_alive, "https://x.test"),
+            "同 server 且任务活：复用"
+        );
+        assert!(
+            !presence_task_reusable(&h_alive, "https://y.test"),
+            "异 server：换连接"
+        );
+        let done = tokio::spawn(async {});
+        let dead_handle = done.abort_handle();
+        let _ = done.await; // JoinHandle 返回 = 任务确定已结束
+        let h_dead = PresenceHandle {
+            server: "https://x.test".to_string(),
+            abort: dead_handle,
+            status: status(),
+        };
+        assert!(
+            !presence_task_reusable(&h_dead, "https://x.test"),
+            "死任务：必须重启自愈"
+        );
+        live.abort();
     }
 }
