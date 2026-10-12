@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- AN-06 T3（CTR-A5 逐字）：POST_NOTIFICATIONS+FOREGROUND_SERVICE(+DATA_SYNC 按
+         targetSdk 定名)+WAKE_LOCK。POST_NOTIFICATIONS=运行时权限（13+；首传前请求，
+         拒绝→降级无通知 FGS 不阻断传输）；FOREGROUND_SERVICE/WAKE_LOCK=安装期 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -33,5 +40,13 @@
             android:name="android.support.FILE_PROVIDER_PATHS"
             android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- AN-06 T3（CTR-A4/C24）：前台服务——started+START_STICKY+PARTIAL_WAKE_LOCK
+             （AerofoldFgsService）；foregroundServiceType=dataSync 对应
+             FOREGROUND_SERVICE_DATA_SYNC 权限（targetSdk 34 定名面） -->
+        <service
+            android:name=".AerofoldFgsService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

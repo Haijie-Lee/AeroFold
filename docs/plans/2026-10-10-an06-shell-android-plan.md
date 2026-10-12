@@ -17,6 +17,10 @@
 
 ## 1. 方案裁定记录（阶段 1 停止点+修订裁定，缺席默认可翻盘）
 
+**T1-T2 审查汇总裁定（2026-10-12，code-reviewer 席归队后编排者裁定）**：
+- MEDIUM-2 副本丢失臂口径：**维持双臂同报 SourceLost**（缺源是双平台真实错误；桌面旧链路引擎侧本就报 SourceLost 错误码，早报不改错误面），但消费面钉**可恢复**——自动腿 SourceLost 与他败同走 60s 抑制窗（撤死端集，桌面源恢复自动回归）；手动入口「标不可续传」= 出 resumeableIds（reload 回归）。§7 分派表「副本丢失→重选臂」行按此读（Android=重选为主诉，桌面=同码早报）。
+- MEDIUM-1 采落盘后重读 referenced 修（delete 决策以持久化后档案为准）；LOW-1 采 picked_root_from_identity_dir 单源修。两条修随 T3 批落地。
+
 - **否决**（留档）：挑战者「v1 砍 FGS+POST_NOTIFICATIONS 延 v1.5」案——撞 C24/用户裁定 2 逐字，重审既定裁定不受理。
 - **采纳**：①cfg 裁剪（含 stub 诚实化）②B 形翻译层 ③FGS 会话键控（收发双侧）④keyring 移动明裁（Doze 冻结=暂停轮换非损坏，不引 BOOT 广播）⑤checkup 按需⑥open_recv_dir=系统文件管理器 intent。
 - **修订版 1 四裁定**（双席机制洞回填）：A. FGS 停侧可观测量=**core 纯函数 `active_send_count()/active_answer_count()`**（读运行表长度，纯读零 tauri 不违 GC-A2；否壳侧重算——会与 mark_done/cancel 边路漂移，单源真值=core 运行表）；B. **接收侧纳入 FGS 键控**（answers()/answer_start 同挂）；C. TS 平台探测单源=**壳命令 `is_mobile() -> bool`**（app 自有命令免 ACL，commands.rs:170 判例；T1②/T2⑤/T4③ 统一消费）；D. picked/ 目录基=**app_data_dir**（非 cacheDir——F7：cacheDir 可被 OS 驱逐/用户清缓存抹掉，续传权威不能放易失基）。

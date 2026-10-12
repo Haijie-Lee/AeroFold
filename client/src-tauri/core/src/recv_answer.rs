@@ -230,6 +230,13 @@ pub fn answer_status(session_id: &str) -> &'static str {
     }
 }
 
+/// 活跃接收会话数（AN-06 T3/裁定 A+B/CTR-A4）：运行表长度纯读——FGS 停侧双计数
+/// 之二（**接收侧纳入键控**，B 形裁定：answer 会话同样挂 FGS 保活）。零平台符号；
+/// R-A8 单测含取消/重复启动边路。
+pub fn active_answer_count() -> usize {
+    answers().lock().unwrap().len()
+}
+
 // ---- T4 引擎层互证测试钩子（U-R-02 T4；形态报备见 doc） ----
 
 /// 以 [`answer_start`] 同款注册形态（先在册后可取消）置入「运行中」会话：oneshot 发送
@@ -698,7 +705,11 @@ mod tests {
     /// T4 引擎层互证 + T6 live_smoke 背书，plan C-7 口径）。
     #[test]
     fn cancel_and_status_lifecycle() {
-        // 纳秒后缀防并行测试互踩（全局静态表；模式同 commands.rs temp_dir）
+        // 纳秒后缀防并行测试互踩（全局静态表；模式同 commands.rs temp_dir）；
+        // RUN_TABLE_SERIAL 串行（AN-06 T3 计数断言独占窗口，R-A8）
+        let _g = crate::testutil::RUN_TABLE_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let session = format!(
             "sess-answer-lifecycle-{}",
             std::time::SystemTime::now()
@@ -725,6 +736,39 @@ mod tests {
         assert!(!cancel_answer(&session), "重复取消幂等 false");
         assert_eq!(answer_status(&session), "done");
         assert_eq!(answer_status("no-such-session"), "idle", "未知会话 idle");
+
+        done_answers().lock().unwrap().remove(&short);
+    }
+
+    /// AN-06 T3（R-A8）：active_answer_count 双计数面边路（接收侧纳入键控，裁定 B）——
+    /// 注册 +1 / 同键重复启动计数不漂移 / 取消 -1 / 重复取消不动。delta 断言 +
+    /// RUN_TABLE_SERIAL 独占（全局静态表并行共表防护）。
+    #[test]
+    fn active_answer_count_register_cancel_reregister() {
+        let _g = crate::testutil::RUN_TABLE_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let session = format!(
+            "sess-acount-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let short = short_id(&session);
+        let base = active_answer_count();
+
+        let _rx = test_register_session(&session);
+        assert_eq!(active_answer_count(), base + 1, "注册即 +1");
+
+        // 同键重复启动（R-A8 边路）：insert 覆盖同键——计数不得漂移
+        let _rx2 = test_register_session(&session);
+        assert_eq!(active_answer_count(), base + 1, "同键重启动计数不漂移");
+
+        assert!(cancel_answer(&session), "取消在册会话");
+        assert_eq!(active_answer_count(), base, "取消即 -1");
+        assert!(!cancel_answer(&session), "重复取消幂等 false");
+        assert_eq!(active_answer_count(), base, "重复取消计数不动");
 
         done_answers().lock().unwrap().remove(&short);
     }

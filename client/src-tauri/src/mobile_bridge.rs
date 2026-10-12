@@ -87,3 +87,63 @@ pub fn open_dir(app: &tauri::AppHandle, path: &Path) -> Result<(), CmdError> {
         )
         .map_err(invoke_err)
 }
+
+// ---- T3（CTR-A4/A5）：FGS 起停 + 通知更新 + 运行时权限（阻塞式，调用方走线程）----
+
+/// fgsStart：started service（onCreate=startForeground+PARTIAL_WAKE_LOCK）。
+pub fn fgs_start(app: &tauri::AppHandle) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>("fgsStart", ())
+        .map_err(invoke_err)
+}
+
+/// fgsStop：停令只来自壳 FGS 管理器（双计数归零）。
+pub fn fgs_stop(app: &tauri::AppHandle) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>("fgsStop", ())
+        .map_err(invoke_err)
+}
+
+#[derive(serde::Serialize)]
+struct NotifyReq<'a> {
+    title: &'a str,
+    body: &'a str,
+    session_ids: &'a [String],
+}
+
+/// notifyUpdate：同 ID 覆写持久通知（取消按钮载荷=session_ids 控制面）。
+pub fn notify_update(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    session_ids: &[String],
+) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>(
+            "notifyUpdate",
+            NotifyReq {
+                title,
+                body,
+                session_ids,
+            },
+        )
+        .map_err(invoke_err)
+}
+
+#[derive(serde::Deserialize)]
+struct NotifPermResp {
+    granted: bool,
+}
+
+/// requestNotifPermission：POST_NOTIFICATIONS 运行时请求（CTR-A5 首传前/设置页重试）。
+/// granted=结果观测；降级行为在 Kotlin notify 面（未授=静默无通知 FGS）。
+pub fn request_notif_permission(app: &tauri::AppHandle) -> Result<bool, CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<NotifPermResp>("requestNotifPermission", ())
+        .map(|r| r.granted)
+        .map_err(invoke_err)
+}

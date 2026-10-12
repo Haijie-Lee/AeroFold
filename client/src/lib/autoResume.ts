@@ -34,11 +34,6 @@ const resuming = new Set<string>();
 /** 发端自动起跑失败记录（session_id → 上次失败毫秒 ts）：60s 抑制窗防自旋。 */
 const sendAttempts = new Map<string, number>();
 
-/** GC-A7 副本丢失臂（AN-06 T2）：SourceLost 死端集——源缺失不可自动恢复，入集即
-    进程内永久跳过自动腿（60s 窗重试徒劳自旋）；手动「继续发送」仍走并同报 SourceLost
-    标不可续传+提示重选（SenderHistoryScreen）。 */
-const sourceLost = new Set<string>();
-
 /** 固定抑制窗（plan F9 登记：brief「新 resume.state 到达重置该窗」采固定窗读法——
     窗内事件全吞，防自旋最稳；手动「继续发送」不受限）。 */
 const RETRY_SUPPRESS_MS = 60_000;
@@ -128,7 +123,6 @@ export async function onPresenceOnline(): Promise<void> {
 export function onResumeState(sessionId: string): void {
   if (!isTauri()) return;
   if (resuming.has(sessionId)) return;
-  if (sourceLost.has(sessionId)) return; // GC-A7 死端：源缺失不再自动重试
   const lastAttempt = sendAttempts.get(sessionId);
   if (lastAttempt !== undefined && Date.now() - lastAttempt < RETRY_SUPPRESS_MS) {
     return;
@@ -158,6 +152,9 @@ export function onResumeState(sessionId: string): void {
       sendAttempts.delete(sessionId); // 成功清抑制窗
       useSessionStore.getState().set({ resumeHint: "自动续传已起跑" });
     } catch (err) {
+      // T1-T2 审查 MEDIUM-2 修：SourceLost 与他败同走 60s 抑制窗**可自愈**（撤死端集
+      // ——桌面源暂时不可及〔未挂载盘/网络共享〕恢复后续传必须自动回归；GC-A7「标不可
+      // 续传」面收在手动入口 SenderHistoryScreen，自动腿只给提示）
       sendAttempts.set(sessionId, Date.now()); // 失败记窗（60s 防自旋）
       const e = toCmdError(err);
       // G4：只取 code 不取 message（message 可内嵌绝对路径）
@@ -169,8 +166,6 @@ export function onResumeState(sessionId: string): void {
               ? "自动续传失败：源文件缺失，请到发送页重新选择"
               : `自动续传失败：${e.code}`,
         });
-      // GC-A7：SourceLost=死端入集（源缺失禁自旋重试；提示面已指引重选）
-      if (e.code === "SourceLost") sourceLost.add(sessionId);
     } finally {
       resuming.delete(sessionId);
     }

@@ -258,7 +258,8 @@ pub async fn send_start(
     let bridge = Arc::new(crate::bridge::TauriEventBridge(app.clone()));
     let dir_app = app.clone();
     let dir_of: DirFn = Arc::new(move || resolve_identity_dir(&dir_app));
-    crate::send_engine::start_send(
+    let sid_keep = session_id.clone();
+    let result = crate::send_engine::start_send(
         bridge,
         dir_of,
         session_id,
@@ -271,7 +272,15 @@ pub async fn send_start(
         strict,
         stun_servers,
     )
-    .await
+    .await;
+    // AN-06 T3（CTR-A4）：命令返回点=FGS 起停查询点之一（收发双侧会话键控）
+    #[cfg(target_os = "android")]
+    if result.is_ok() {
+        crate::fgs::on_session_started(&app, &sid_keep);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = sid_keep;
+    result
 }
 
 /// send_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
@@ -282,6 +291,9 @@ pub fn send_cancel(app: tauri::AppHandle, session_id: String) -> bool {
     let cancelled = crate::send_engine::cancel_send(&session_id);
     if cancelled {
         crate::send_sessions::clear(&app, &session_id);
+        // AN-06 T3（CTR-A4）：命令返回点=FGS 起停查询点（双计数归零即停）
+        #[cfg(target_os = "android")]
+        crate::fgs::on_session_cancelled(&app, &session_id);
     }
     cancelled
 }
@@ -314,7 +326,8 @@ pub async fn answer_start(
     let bridge = Arc::new(crate::bridge::TauriEventBridge(app.clone()));
     let dir_app = app.clone();
     let dir_of: DirFn = Arc::new(move || resolve_identity_dir(&dir_app));
-    crate::recv_answer::answer_start(
+    let sid_keep = session_id.clone();
+    let result = crate::recv_answer::answer_start(
         bridge,
         dir_of,
         session_id,
@@ -326,13 +339,30 @@ pub async fn answer_start(
         stun_servers,
         recv_root,
     )
-    .await
+    .await;
+    // AN-06 T3（CTR-A4/裁定 B）：接收侧纳入 FGS 键控——命令返回点查询（同 send_start）
+    #[cfg(target_os = "android")]
+    if result.is_ok() {
+        crate::fgs::on_session_started(&app, &sid_keep);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = sid_keep;
+    result
 }
 
 /// answer_cancel 薄壳（C-4）：返回是否确有运行中会话被取消（幂等，无在册 false）。
+/// AN-06 T3：app 为框架注入参（F2 判例 TS 调用面零改动）——FGS 起停查询点消费。
 #[tauri::command]
-pub fn answer_cancel(session_id: String) -> bool {
-    crate::recv_answer::cancel_answer(&session_id)
+pub fn answer_cancel(app: tauri::AppHandle, session_id: String) -> bool {
+    let cancelled = crate::recv_answer::cancel_answer(&session_id);
+    // AN-06 T3（CTR-A4）：命令返回点=FGS 起停查询点（双计数归零即停）
+    #[cfg(target_os = "android")]
+    if cancelled {
+        crate::fgs::on_session_cancelled(&app, &session_id);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = &app;
+    cancelled
 }
 
 /// probe_counts 薄壳（U-R-02 T2，C-4）：探针接收器全局计数表读取（无会话/未登记 0；
@@ -771,6 +801,9 @@ pub async fn me_set_receiving_paused(
 /// 目录，互不相交**（R-A2/F12 不相交断言）——picked 只存发送副本归 GC-A7 面，镜像
 /// 缓存归 cache_gov 面，两域红线各自独立、互不代管。Android app_data_dir =
 /// activity.dataDir（tauri path/android.rs app_dir(Data)→getDataDir 映射）。
+/// 仅 Android 拷贝臂消费（桌面 identity 臂零 picked 根；生命周期清扫经
+/// picked_root_from_identity_dir 单源）。
+#[cfg(target_os = "android")]
 fn picked_root(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
     use tauri::Manager;
     Ok(app
@@ -788,9 +821,10 @@ pub fn picked_startup_sweep(app: &tauri::AppHandle) {
         return;
     };
     let referenced = aerofold_core::send_sessions::referenced_paths(&dir);
-    let Ok(root) = picked_root(app) else {
-        return;
-    };
+    // T1-T2 审查 LOW-1 修：sweep 根与 clear_from 同源（picked_root_from_identity_dir
+    // 随 env 注入走）——禁混用 app_data_dir 直推根（AEROFOLD_IDENTITY_DIR 覆写下
+    // 会拿错基座把真实副本当孤儿清）
+    let root = aerofold_core::picked::picked_root_from_identity_dir(&dir);
     let removed = aerofold_core::picked::sweep_unreferenced(&root, &referenced);
     if removed > 0 {
         eprintln!("picked sweep: {removed} orphan cop(ies)");

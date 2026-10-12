@@ -325,6 +325,13 @@ pub fn send_status(session_id: &str) -> &'static str {
     }
 }
 
+/// 活跃发送会话数（AN-06 T3/裁定 A/CTR-A4）：运行表长度纯读——FGS 停侧双计数
+/// 之一（`active_send_count()==0 && active_answer_count()==0` 才许停，收发双侧
+/// 会话键控）。零平台符号（GC-A2）；R-A8 单测含取消/重复启动边路。
+pub fn active_send_count() -> usize {
+    sends().lock().unwrap().len()
+}
+
 // ---- C-2 组装入口 + C-9 cache_root ----
 
 /// 数据面连接二型归一（C-5）：run_send 泛型面要求单一具体类型，strict 分支的两种
@@ -983,7 +990,11 @@ mod tests {
     /// live_smoke + U-C-02 九集成场景背书，plan C-7/彩排 F10 口径）。
     #[test]
     fn cancel_and_status_lifecycle() {
-        // 纳秒后缀防并行测试互踩（全局静态表；模式同 commands.rs temp_dir）
+        // 纳秒后缀防并行测试互踩（全局静态表；模式同 commands.rs temp_dir）；
+        // RUN_TABLE_SERIAL 串行（AN-06 T3 计数断言独占窗口，R-A8）
+        let _g = crate::testutil::RUN_TABLE_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let session = format!(
             "sess-lifecycle-{}",
             std::time::SystemTime::now()
@@ -1010,6 +1021,53 @@ mod tests {
         assert!(!cancel_send(&session), "重复取消幂等 false");
         assert_eq!(send_status(&session), "done");
         assert_eq!(send_status("no-such-session"), "idle", "未知会话 idle");
+
+        done_sends().lock().unwrap().remove(&short);
+    }
+
+    /// AN-06 T3（R-A8）：active_send_count 双计数面边路——注册 +1 / 同键重复启动
+    /// 计数不漂移（insert 覆盖同键）/ 取消 -1 / 重复取消不动。delta 断言 +
+    /// RUN_TABLE_SERIAL 独占（全局静态表并行共表防护）。
+    #[test]
+    fn active_send_count_register_cancel_reregister() {
+        let _g = crate::testutil::RUN_TABLE_SERIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let session = format!(
+            "sess-count-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let short = short_id(&session);
+        let base = active_send_count();
+
+        let (tx, _rx) = oneshot::channel::<()>();
+        sends().lock().unwrap().insert(
+            short.clone(),
+            SendHandle {
+                cancel: tx,
+                session_short: short.clone(),
+            },
+        );
+        assert_eq!(active_send_count(), base + 1, "注册即 +1");
+
+        // 同键重复启动（R-A8 边路）：insert 覆盖同键——计数不得漂移
+        let (tx2, _rx2) = oneshot::channel::<()>();
+        sends().lock().unwrap().insert(
+            short.clone(),
+            SendHandle {
+                cancel: tx2,
+                session_short: short.clone(),
+            },
+        );
+        assert_eq!(active_send_count(), base + 1, "同键重启动计数不漂移");
+
+        assert!(cancel_send(&session), "取消在册会话");
+        assert_eq!(active_send_count(), base, "取消即 -1");
+        assert!(!cancel_send(&session), "重复取消幂等 false");
+        assert_eq!(active_send_count(), base, "重复取消计数不动");
 
         done_sends().lock().unwrap().remove(&short);
     }

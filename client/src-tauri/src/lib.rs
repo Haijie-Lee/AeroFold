@@ -12,6 +12,9 @@ pub mod keyring;
 // run_mobile_plugin，探针定案 2026-10-12）；android-only，桌面零编译面
 #[cfg(target_os = "android")]
 pub mod mobile_bridge;
+// AN-06 T3（CTR-A4）：FGS 管理器（双计数键控起停+通知节流+取消按钮登记）；android-only
+#[cfg(target_os = "android")]
+pub mod fgs;
 pub use aerofold_core::presence;
 // U-R-02 T2 探针接收器本体已迁 aerofold_checkup 统一应答器（PC-02 C4B 裁定一：
 // 单 socket 同口分诊）；probe_counts 命令经 commands::probe_counts 委托，注册见

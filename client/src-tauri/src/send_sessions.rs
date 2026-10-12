@@ -18,7 +18,8 @@ pub(crate) fn clear(app: &tauri::AppHandle, session_id: &str) {
     }
 }
 
-/// paths 壳：send_session_paths 命令读面（恒 Ok，None 透传）。
+/// paths 壳：send_session_paths 命令读面（缺档 None 透传；GC-A7 副本丢失臂在命令层
+///——在档缺源→SourceLost Err，见 commands.rs，本壳不查）。
 pub(crate) fn paths(app: &tauri::AppHandle, session_id: &str) -> Option<Vec<String>> {
     identity_dir(app).and_then(|dir| paths_from(&dir, session_id))
 }

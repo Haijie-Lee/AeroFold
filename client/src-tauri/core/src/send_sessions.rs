@@ -112,11 +112,9 @@ pub fn clear_from(dir: &Path, session_id: &str) -> usize {
         return 0;
     };
     write_file(dir, &f);
-    let referenced: HashSet<String> = f
-        .sessions
-        .values()
-        .flat_map(|e| e.file_paths.iter().cloned())
-        .collect();
+    // T1-T2 审查 MEDIUM-1 修：删除决策以**落盘后重读**的档为准（read-modify-write
+    // 窗内他线程 upsert 的新引用不得被内存旧快照漏判——防共享副本误删）
+    let referenced = referenced_paths(dir);
     crate::picked::delete_unreferenced(
         &crate::picked::picked_root_from_identity_dir(dir),
         &removed.file_paths,

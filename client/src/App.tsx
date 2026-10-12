@@ -31,6 +31,7 @@ import {
   type RecvEventPayload,
 } from "./lib/api/invoke";
 import * as autoResume from "./lib/autoResume";
+import { initFgsBridge } from "./lib/fgsBridge";
 import { connectWS } from "./lib/api/ws";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
@@ -445,6 +446,17 @@ function PresenceResumeBridge(): null {
   return null;
 }
 
+/* AN-06 T3（CTR-A3/A4）：通知取消回流桥（Kotlin trigger→JS Channel→壳命令）。
+   挂载一次幂等（initFgsBridge 自带 started 闸）；仅移动面注册（isMobile 内判）；
+   浏览器/demo 零进（isTauri 闸，同桥形态）。 */
+function FgsBridge(): null {
+  useEffect(() => {
+    if (!isTauri()) return;
+    initFgsBridge();
+  }, []);
+  return null;
+}
+
 /* ---- U-R-03 T1（C-2/F2）：密钥轮换暂停桥 ----
    KeyringPauseBridge：Rust 后台循环读不到 TS store（跨语言态），此桥把「会话忙」
    投影到壳内 AtomicBool——incomingRequest≠null（待确认弹窗在案）或 state=="transferring"
@@ -617,6 +629,7 @@ export default function App() {
       <SendBridge />
       <RecvBridge />
       <PresenceResumeBridge />
+      <FgsBridge />
       <KeyringPauseBridge />
       <PendingFlashBridge />
       <NotificationBridge />

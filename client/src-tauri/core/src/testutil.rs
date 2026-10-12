@@ -25,6 +25,12 @@ pub struct Recorded {
 
 pub type Log = Arc<Mutex<Vec<Recorded>>>;
 
+/// AN-06 T3（R-A8）：运行表计数断言串行锁——send_engine/recv_answer 运行表是全局
+/// 静态表（并行测试共表），`active_send_count/active_answer_count` 的精确计数断言
+/// 必须独占测量窗口；触表测试统一持锁（生产路径禁用，与本模块其余件同纪律）。
+/// 中毒→into_inner 续用（相邻测试 panic 不连锁放大）。
+pub static RUN_TABLE_SERIAL: Mutex<()> = Mutex::new(());
+
 /// 循环 accept 应答器：每连接收一请求恒回 200 `{}`，记录 path+body 供断言与
 /// guest 侧「对端候选发现」消费（strict_direct_loop 判例语义原样）。
 pub async fn spawn_ok() -> (String, Log) {

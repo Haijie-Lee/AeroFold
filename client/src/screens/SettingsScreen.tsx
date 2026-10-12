@@ -13,6 +13,7 @@ import {
   toCmdError,
   toggleAutostart,
   isMobile,
+  requestNotifPermission,
   type CheckupLayerADto,
 } from "../lib/api/invoke";
 import { maskSids } from "../lib/format";
@@ -29,6 +30,14 @@ export function SettingsScreen() {
   const [online, setOnline] = useState<boolean | null>(null);
   // UI-01：开关乐观置位失败时的行内错误短码（null=无错；回滚语义见 plan UI-01）
   const [errCode, setErrCode] = useState<string | null>(null);
+  // AN-06 T3（CTR-A5）：POST_NOTIFICATIONS 重试结果短讯（设置页重试面）
+  const [notifPerm, setNotifPerm] = useState<string | null>(null);
+  const onRetryNotif = () => {
+    setNotifPerm(null);
+    void requestNotifPermission()
+      .then((r) => setNotifPerm(r.granted ? "已授权" : "已拒绝（传输不受影响）"))
+      .catch(() => setNotifPerm("请求失败"));
+  };
   // AN-06 定案（裁定 C）：平台探测单源 is_mobile——移动端隐藏 autostart 开关
   // （GC-A5 诚实形态：无 OS 对应物即不展示，禁留假开关面）
   const [mobile, setMobile] = useState(false);
@@ -230,6 +239,33 @@ export function SettingsScreen() {
                   {/* AN-06 定案：autostart 移动端无 OS 注册面，隐藏开关（GC-A5） */}
                   {!mobile &&
                     row("开机自启", autostart, "系统登录后自动启动 AeroFold 常驻接收", "autostart")}
+                  {/* AN-06 T3（CTR-A5）：POST_NOTIFICATIONS 设置页重试（移动端）——
+                      首传前壳已自动请求一次；拒绝=降级无通知 FGS，**不阻断传输** */}
+                  {mobile && (
+                    <tr>
+                      <td>系统通知权限</td>
+                      <td style={{ fontSize: "var(--fs-13)" }}>
+                        传输进度与「取消」按钮的通知需要此权限；拒绝不影响传输本身
+                      </td>
+                      <td>
+                        <Button size="sm" variant="ghost" onClick={onRetryNotif}>
+                          请求权限
+                        </Button>
+                        {notifPerm !== null && (
+                          <span
+                            className="af-mono"
+                            style={{
+                              marginLeft: "var(--space-8)",
+                              fontSize: "var(--fs-11)",
+                              color: "var(--color-text-secondary)",
+                            }}
+                          >
+                            {notifPerm}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

@@ -1,22 +1,33 @@
 package com.aerofold.app
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
 import java.io.File
+import org.json.JSONArray
 
 // AN-06 T2（CTR-A3 探针定案 2026-10-12）：Rust↔Kotlin 桥 = tauri 移动插件形态（否 JNI
 // 直连）。本类经反射装载：类路径 com/aerofold/app/AerofoldBridge（= plugin_identifier
 // "com.aerofold.app" 点转斜杠 + 类名）+ (Activity) 构造——Rust 侧
 // mobile_bridge.rs init() register_android_plugin 两参数须与本类包名/类名同改。
-// 命令面（T2）：copyContentUri（GC-A7 picked 副本落地唯一写手）/ openDir（CTR-A6
-// 文件管理器 intent，best-effort）；T3 起 FGS 起停/通知/WakeLock 追加（CTR-A3）。
+// 命令面（T2+T3）：copyContentUri/openDir（T2）；fgsStart/fgsStop/notifyUpdate/
+// requestNotifPermission（T3，CTR-A3 命令面清单：FGS 起停+通知更新/取消+WakeLock——
+// WakeLock 由 AerofoldFgsService 生命周期持有）。
 
 @InvokeArg
 class CopyContentUriArgs {
@@ -29,8 +40,21 @@ class OpenDirArgs {
     lateinit var path: String
 }
 
+@InvokeArg
+class FgsNotifyArgs {
+    lateinit var title: String
+    lateinit var body: String
+    var session_ids: ArrayList<String>? = null
+}
+
 @TauriPlugin
 class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
+    companion object {
+        // 通知取消按钮 → MainActivity（singleTask onNewIntent）→ PluginManager →
+        // 本类 onNewIntent → trigger → JS → 壳命令（F11：清档+计数语义在壳命令面）
+        const val ACTION_FGS_CANCEL = "com.aerofold.app.action.FGS_CANCEL"
+    }
+
     // GC-A7（CTR-A2）：SAF URI → dest 流拷贝。resolve()=成功（size 由 Rust 侧拷贝后
     // fs 实测回填——「size 权威」钉 Rust，禁双源）；reject(msg, code) 显式失败（code
     // 面 COPY_FAILED，Rust invoke_err 原样透传 CmdError.code——F10 行内只显 code）。
@@ -80,6 +104,110 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject(e.message ?: "no handler", "OPEN_DIR_FAILED")
+        }
+    }
+
+    // ---- T3（CTR-A4/A5）：FGS 起停 + 持久通知 + 运行时权限 ----
+
+    // FGS 起（CTR-A4）：started service——onCreate 内 startForeground+PARTIAL_WAKE_LOCK；
+    // START_STICKY 由服务本体回。重复起=幂等（服务已跑时 startService 仅重投递）。
+    @Command
+    fun fgsStart(invoke: Invoke) {
+        try {
+            val intent = Intent(activity, AerofoldFgsService::class.java)
+            activity.startForegroundService(intent)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "fgs start failed", "FGS_START_FAILED")
+        }
+    }
+
+    // FGS 停（CTR-A4）：停令只来自壳 FGS 管理器（双计数归零）——通知按钮不在此收口。
+    @Command
+    fun fgsStop(invoke: Invoke) {
+        try {
+            activity.stopService(Intent(activity, AerofoldFgsService::class.java))
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "fgs stop failed", "FGS_STOP_FAILED")
+        }
+    }
+
+    // 持久通知更新（CTR-A4）：同 ID 覆写（FGS 关联不断）。取消按钮=ACTION_FGS_CANCEL
+    // → MainActivity onNewIntent → 本类 onNewIntent → trigger("fgs-cancel")（事件桥
+    // 双向；webview 不在=吞失败纪律）。POST_NOTIFICATIONS 未授时 notify 静默无效=
+    // CTR-A5 降级态（无通知 FGS），非错误。
+    @Command
+    fun notifyUpdate(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(FgsNotifyArgs::class.java)
+            val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val cancelIntent = Intent(activity, MainActivity::class.java).apply {
+                action = ACTION_FGS_CANCEL
+                args.session_ids?.let { putStringArrayListExtra("session_ids", it) }
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val cancelPending = PendingIntent.getActivity(
+                activity, 0, cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(activity, AerofoldFgsService.CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle(args.title)
+                .setContentText(args.body)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(0, "取消", cancelPending)
+                .build()
+            nm.notify(AerofoldFgsService.NOTIF_ID, notification)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "notify failed", "NOTIFY_FAILED")
+        }
+    }
+
+    // POST_NOTIFICATIONS 运行时请求（CTR-A5）：首传前由壳触发，**不阻断传输**——
+    // 结果仅决定通知面降级。API<33 通知免权限=恒 granted；API≥33 经 PluginManager
+    // 既有 launcher（请求结果回调 resolve）。
+    @Command
+    fun requestNotifPermission(invoke: Invoke) {
+        if (Build.VERSION.SDK_INT < 33) {
+            val res = JSObject()
+            res.put("granted", true)
+            invoke.resolve(res)
+            return
+        }
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            val res = JSObject()
+            res.put("granted", true)
+            invoke.resolve(res)
+            return
+        }
+        PluginManager.requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+        ) { permissions ->
+            val res = JSObject()
+            res.put(
+                "granted",
+                permissions[Manifest.permission.POST_NOTIFICATIONS] == true
+            )
+            invoke.resolve(res)
+        }
+    }
+
+    // 通知取消按钮回流（事件桥双向 Kotlin→JS）：trigger 到 registerListener 注册的
+    // 通道（webview 亡=无监听者即吞，EventBridge 吞失败纪律）。session_ids=控制面
+    // 载荷（非遥测面——G4 管日志/指标/git；本通道进程内直连不落盘），JS 收后逐 id
+    // 走壳命令 send_cancel/answer_cancel（幂等，陈旧 id 无害）。
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ACTION_FGS_CANCEL) {
+            val payload = JSObject()
+            val ids = intent.getStringArrayListExtra("session_ids") ?: arrayListOf()
+            payload.put("session_ids", JSONArray(ids))
+            trigger("fgs-cancel", payload)
         }
     }
 }
