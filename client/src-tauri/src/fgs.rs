@@ -27,6 +27,11 @@ static NOTIF_ASKED: AtomicBool = AtomicBool::new(false);
 /// 通知节流位（≥2s 或 force 才刷——chunk 事件高频，禁逐事件刷通知）。
 static LAST_NOTIFY: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// T3 审查 M-2 修：起令失败时间闸——API 31+ 后台起 FGS 可抛异常（ForegroundService
+/// StartNotAllowed），失败回退 FGS_RUNNING 后 30s 内不重试（防 chunk 频率下逐事件
+/// 起令风暴）；窗口过后下次 sync 点自然重试。
+static LAST_START_FAIL: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// 进度累计（通知文案面；近似口径见 progress_text 注）。
 struct Prog {
     total: u64,
@@ -120,10 +125,26 @@ pub fn sync(app: &tauri::AppHandle) {
                 let _ = crate::mobile_bridge::fgs_stop(&app);
             });
         }
-    } else if !FGS_RUNNING.swap(true, Ordering::SeqCst) {
+    } else if !FGS_RUNNING.load(Ordering::SeqCst) {
+        // T3 审查 M-2 修：起令失败回退+30s 时间闸（失败即 FGS_RUNNING 归位，
+        // 后续 sync 点过闸后重试——防「失败一次永不重试」与「逐事件风暴」双害）
+        {
+            let last = LAST_START_FAIL.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(t) = *last {
+                if t.elapsed() < Duration::from_secs(30) {
+                    return;
+                }
+            }
+        }
+        if FGS_RUNNING.swap(true, Ordering::SeqCst) {
+            return; // 并发 sync 已有人起令
+        }
         let app = app.clone();
         std::thread::spawn(move || {
-            let _ = crate::mobile_bridge::fgs_start(&app);
+            if crate::mobile_bridge::fgs_start(&app).is_err() {
+                FGS_RUNNING.store(false, Ordering::SeqCst);
+                *LAST_START_FAIL.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+            }
         });
     }
 }

@@ -111,7 +111,7 @@ Interfaces：Consumes=CTR-A3/A4/A5+core 访问器；Produces=C24 裁定面落地
 
 ### T7 全局验证+证据+result（inline；挂 verification-before-completion）
 
-步骤：①全量新鲜复跑（桌面 279/147+三闸+core 零平台闸仓根跑+aarch64 0 错+env 三件套）；②真机最小链**收发两腿**（选件→显示→发送触网+FGS 通知→取消；接收腿=answer 会话退后台存活）；③证据 `.campaign/evidence/android/an06-shell-android.md`（G 计分板+方案裁定记录〔含否决案+修订四裁定〕+真机锚）；④result 五行+第六行；⑤收口 commit。
+步骤：①全量新鲜复跑（桌面 279/147+三闸+core 零平台闸仓根跑+aarch64 0 错+env 三件套）；②真机最小链**收发两腿**（选件→显示→发送触网+FGS 通知→取消；接收腿=answer 会话退后台存活）；**M-2 增补**：后台期间 autoResume 触发新会话的 FGS 起令（API 31+ 后台起 FGS 异常面→失败回退+30s 闸后重试是否生效）；③证据 `.campaign/evidence/android/an06-shell-android.md`（G 计分板+方案裁定记录〔含否决案+修订四裁定〕+真机锚）；④result 五行+第六行；⑤收口 commit。
 真机缺席降级（显式）：全真机腿（含锁屏/退后台断言）统一降编译级证据+「待真机档」明示不声称。
 
 ## 6. 执行编排预分配表

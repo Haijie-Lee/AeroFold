@@ -109,12 +109,14 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
 
     // ---- T3（CTR-A4/A5）：FGS 起停 + 持久通知 + 运行时权限 ----
 
-    // FGS 起（CTR-A4）：started service——onCreate 内 startForeground+PARTIAL_WAKE_LOCK；
-    // START_STICKY 由服务本体回。重复起=幂等（服务已跑时 startService 仅重投递）。
+    // FGS 起（CTR-A4）：started service——onCreate 内 startForeground；live 标=
+    // 活信号（M-1 修：WakeLock 只在活信号路径持——服务 onStartCommand 据此持锁，
+    // STICKY 空壳重启不持锁）。重复起=幂等（服务已跑时 startService 仅重投递）。
     @Command
     fun fgsStart(invoke: Invoke) {
         try {
             val intent = Intent(activity, AerofoldFgsService::class.java)
+            intent.putExtra("live", true)
             activity.startForegroundService(intent)
             invoke.resolve()
         } catch (e: Exception) {
@@ -123,10 +125,15 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
     }
 
     // FGS 停（CTR-A4）：停令只来自壳 FGS 管理器（双计数归零）——通知按钮不在此收口。
+    // T3 审查 L-1 修：stopService 后补 nm.cancel——兜死「stop 后落地」的晚到 notify
+    // 孤儿（setOngoing 不可划掉）与一切残留通知。
     @Command
     fun fgsStop(invoke: Invoke) {
         try {
             activity.stopService(Intent(activity, AerofoldFgsService::class.java))
+            val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(AerofoldFgsService.NOTIF_ID)
+            AerofoldFgsService.releaseWakeLock()
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject(e.message ?: "fgs stop failed", "FGS_STOP_FAILED")
@@ -160,6 +167,10 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
                 .addAction(0, "取消", cancelPending)
                 .build()
             nm.notify(AerofoldFgsService.NOTIF_ID, notification)
+            // M-1 修：非空会话=活信号，滑动刷新 WakeLock 有界持锁（30min 超时兜底）
+            if (!args.session_ids.isNullOrEmpty()) {
+                AerofoldFgsService.ensureWakeLock(activity)
+            }
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject(e.message ?: "notify failed", "NOTIFY_FAILED")
