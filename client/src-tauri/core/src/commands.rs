@@ -1154,6 +1154,38 @@ pub fn file_stats_core(paths: &[String]) -> Vec<FileStat> {
         .collect()
 }
 
+// ---- AN-06 T2：resolve_send_files 直通臂（CTR-A2；desktop identity，纯）----
+
+/// CTR-A2 逐字三键 + uri：`PickedFile{uri, display_name, size, cached_path}`（serde
+/// 字段名 = JSON 键）。cached_path = 后续 file_stats/start_send 消费的本地路径——
+/// 桌面 identity 臂 = 原路径原样；移动拷贝臂 = picked 副本路径（壳臂构造，不入本文件）。
+/// size=None 语义同 FileStat（stat 失败禁伪造数值）。
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PickedFile {
+    pub uri: String,
+    pub display_name: String,
+    pub size: Option<u64>,
+    pub cached_path: String,
+}
+
+/// resolve_send_files 直通臂（CTR-A2 desktop identity，T2 验证「直通臂单测」挂此）：
+/// uri 原样回 cached_path（用户原件永不动——GC-A7 红线的前提），display_name =
+/// 路径尾段（含尾分隔的空串→whole 兜底），size = stat（失败 None）。零出站零拷贝。
+/// 挂 core 只为可测纯逻辑；移动拷贝臂（fs 拷贝 + Kotlin 桥）在壳侧平台分派。
+pub fn resolve_send_files_direct_core(uris: &[String]) -> Vec<PickedFile> {
+    uris.iter()
+        .map(|u| {
+            let tail = u.rsplit(['/', '\\']).next().filter(|s| !s.is_empty());
+            PickedFile {
+                uri: u.clone(),
+                display_name: tail.unwrap_or(u.as_str()).to_string(),
+                size: std::fs::metadata(u).ok().map(|m| m.len()),
+                cached_path: u.clone(),
+            }
+        })
+        .collect()
+}
+
 // ---- 批 0 T4：待命页暂停接收卡接真（GET/PATCH /me 命令面）----
 
 /// C-7 逐字：MeInfo 五键镜像 server me.go meResponse（GET/PATCH /me 200 同形——
@@ -2862,6 +2894,36 @@ mod tests {
         assert_eq!(out[0].size, Some(5));
         assert_eq!(out[1].path, paths[1]);
         assert_eq!(out[1].size, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 直通臂单测（T2 验证门「直通臂单测过」挂此）：uri→同路径 cached_path 原样、
+    /// display_name=尾段、size=stat 实测；缺失文件 size=None 不阻断（FileStat 判例）。
+    /// 合成 uri 形用双斜杠伪路径（core 禁 SAF URI 字面量——零命中验证门）。
+    #[test]
+    fn resolve_send_files_direct_identity_arm() {
+        let dir = temp_dir("resolve-direct");
+        let hit = dir.join("hit.bin");
+        fs::write(&hit, b"abcde").unwrap();
+        let hit_s = hit.to_string_lossy().into_owned();
+        let missing = dir.join("gone.bin");
+        let missing_s = missing.to_string_lossy().into_owned();
+        let uris = vec![hit_s.clone(), missing_s.clone()];
+        let out = resolve_send_files_direct_core(&uris);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].uri, hit_s, "uri 原样");
+        assert_eq!(
+            out[0].cached_path, hit_s,
+            "直通臂 cached_path=同路径（uri→同路径）"
+        );
+        assert_eq!(out[0].display_name, "hit.bin", "display_name=路径尾段");
+        assert_eq!(out[0].size, Some(5), "size=stat 实测");
+        assert_eq!(
+            out[1].cached_path, missing_s,
+            "缺失文件也原样回（不阻断选件链）"
+        );
+        assert_eq!(out[1].size, None, "stat 失败=None（禁伪造数值）");
+        assert_eq!(out[1].display_name, "gone.bin");
         fs::remove_dir_all(&dir).ok();
     }
 

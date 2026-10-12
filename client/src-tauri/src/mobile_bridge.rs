@@ -1,0 +1,89 @@
+//! AN-06 T2（CTR-A3 探针定案 2026-10-12）：Rust↔Kotlin 桥 = **tauri 移动插件形态**
+//! （否 JNI 直连）。Rust 侧 `PluginApi::register_android_plugin("com.aerofold.app",
+//! "AerofoldBridge")` 取 `PluginHandle`，`run_mobile_plugin` 阻塞调 Kotlin
+//! `@TauriPlugin class AerofoldBridge(activity): Plugin(activity)` 的 `@Command`
+//! （Invoke resolve/reject 回包）；类装载反射形 `com/aerofold/app/AerofoldBridge`
+//! +(Activity) 构造。Kotlin 本体 = gen/android/app/src/main/java/com/aerofold/app/
+//! AerofoldBridge.kt（本文件镜像其命令面，改名须两侧同改）。
+//!
+//! 本模块仅 cfg(android) 编译（lib.rs 挂 cfg）；桌面侧零引用零编译。命令面：
+//! - `copyContentUri`：SAF URI → dest 流拷贝（GC-A7 picked 副本落地的唯一写手）；
+//! - `openDir`：文件管理器 intent（CTR-A6 open_recv_dir 移动臂；best-effort，
+//!   失败显式 reject 禁假装成功——GC-A5）。
+//! （T3 起另有 FGS 起停/通知/WakeLock 命令入本类，CTR-A3 命令面清单为准。）
+
+use std::path::Path;
+
+use tauri::plugin::mobile::PluginInvokeError;
+use tauri::plugin::{PluginApi, PluginHandle};
+use tauri::Manager;
+
+use aerofold_core::commands::CmdError;
+
+/// Kotlin 桥实例句柄（setup 注册入 manage，命令侧 `state()` 取）。
+pub struct BridgeState(pub PluginHandle<tauri::Wry>);
+
+/// 插件注册（dialog 判例同构：tauri::plugin::Builder + setup 内 register_android_plugin）。
+/// 插件名 `aerofold-bridge` 仅 Rust 侧标识；Kotlin 类查找走 register 参数两元组。
+pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("aerofold-bridge")
+        .setup(|app, api: PluginApi<tauri::Wry, ()>| {
+            let handle = api.register_android_plugin("com.aerofold.app", "AerofoldBridge")?;
+            app.manage(BridgeState(handle));
+            Ok(())
+        })
+        .build()
+}
+
+/// Kotlin reject→CmdError 映射：显式 code 原样透传（F10 行内只显 code，语义须真）；
+/// 无 code/通道类失败→INTERNAL_ERROR（message 可含路径，G4 不落 UI/日志判例同 F10）。
+fn invoke_err(e: PluginInvokeError) -> CmdError {
+    match e {
+        PluginInvokeError::InvokeRejected(r) => CmdError {
+            code: r.code.unwrap_or_else(|| "BRIDGE_REJECTED".to_string()),
+            message: r.message.unwrap_or_default(),
+            retry_after_seconds: None,
+        },
+        other => CmdError::internal(other.to_string()),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct CopyReq<'a> {
+    uri: &'a str,
+    dest: &'a str,
+}
+
+/// copyContentUri 调用面：阻塞式（调用方 spawn_blocking 里跑，禁占 async worker）。
+/// 成功=dest 落盘（size 由调用方 stat 实测——CTR-A2「size 权威=拷贝后 fs 实测」）。
+pub fn copy_content_uri(app: &tauri::AppHandle, uri: &str, dest: &Path) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>(
+            "copyContentUri",
+            CopyReq {
+                uri,
+                dest: &dest.to_string_lossy(),
+            },
+        )
+        .map_err(invoke_err)
+}
+
+#[derive(serde::Serialize)]
+struct OpenDirReq<'a> {
+    path: &'a str,
+}
+
+/// openDir 调用面（CTR-A6）：文件管理器 intent best-effort。Kotlin 侧无 handler
+/// 即 reject OPEN_DIR_FAILED——调用方把该 code 透给 UI，禁吞成功。
+pub fn open_dir(app: &tauri::AppHandle, path: &Path) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>(
+            "openDir",
+            OpenDirReq {
+                path: &path.to_string_lossy(),
+            },
+        )
+        .map_err(invoke_err)
+}

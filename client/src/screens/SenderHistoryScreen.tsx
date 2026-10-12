@@ -134,7 +134,18 @@ export function SenderHistoryScreen() {
           stun_servers: offer.stun_servers,
         });
       } catch (err) {
-        setRowErr({ id: s.session_id, code: toCmdError(err).code });
+        const code = toCmdError(err).code;
+        // GC-A7 副本丢失臂（AN-06 T2）：SourceLost=源缺失→标该会话不可续传
+        // （出 resumeableIds，续传按钮即隐）+行内提示重选（禁静默吞）；档案条目
+        // 保留（源找回重启重载后按钮自愈回归）
+        if (code === "SourceLost") {
+          setResumeableIds((prev) => {
+            const next = new Set(prev);
+            next.delete(s.session_id);
+            return next;
+          });
+        }
+        setRowErr({ id: s.session_id, code });
       } finally {
         setResumingId(null);
       }
@@ -272,6 +283,7 @@ export function SenderHistoryScreen() {
                   role="status"
                 >
                   {shortId(rowErr.id)}：继续发送失败（{codeText(rowErr.code)}）
+                  {rowErr.code === "SourceLost" && "——源文件缺失，请到发送页重新选择文件"}
                 </div>
               )}
               {moreButton}

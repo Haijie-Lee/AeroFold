@@ -6,8 +6,10 @@ import {
   getRecvDir,
   getServerBase,
   getSettings,
+  isMobile,
   isTauri,
   onPresenceStatus,
+  openRecvDir,
   presenceStatus,
   setKeyTtl,
   setRecvDir,
@@ -42,9 +44,12 @@ export function ReceiverSettingsScreen() {
   // UR-03 T3 服务器卡真源两态（照 T2 SettingsScreen 头部写法）
   const [serverHost, setServerHost] = useState<string | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
+  // AN-06 T2（CTR-A5/A6）：平台探测单源 is_mobile()——Android 固定目录臂分流
+  const [mobile, setMobile] = useState(false);
 
   useEffect(() => {
     if (!tauri) return;
+    void isMobile().then(setMobile);
     void getRecvDir().then(setRecvDirState);
     void getSettings().then((s) => setTtlMinutes(s.key_ttl_minutes ?? TTL_DEFAULT_MINUTES));
     void getServerBase()
@@ -77,6 +82,24 @@ export function ReceiverSettingsScreen() {
           .then(() => getRecvDir())
           .then(setRecvDirState);
       })
+      .catch((err) => {
+        setDirErr(
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code: unknown }).code)
+            : "INTERNAL_ERROR",
+        );
+      })
+      .finally(() => setBusy(false));
+  };
+
+  /* 打开目录（AN-06 T2/CTR-A6）：open_recv_dir 移动臂 = 文件管理器 intent（壳侧
+     AerofoldBridge.openDir best-effort）；失败落 code 短行（F10：message 可内嵌路径
+     不入 UI 态，G4 同口径），OPEN_DIR_FAILED=设备无可接 intent 的文件管理器。 */
+  const onOpenDir = () => {
+    if (busy) return;
+    setBusy(true);
+    setDirErr(null);
+    void openRecvDir()
       .catch((err) => {
         setDirErr(
           typeof err === "object" && err !== null && "code" in err
@@ -124,9 +147,17 @@ export function ReceiverSettingsScreen() {
               readOnly
             />
             {tauri ? (
-              <Button variant="default" size="sm" disabled={busy} onClick={onPickDir}>
-                {busy ? "选择中…" : "浏览…"}
-              </Button>
+              mobile ? (
+                // AN-06 T2（CTR-A6）：Android recv 根固定（settings.recv_dir 不入链）——
+                // 「浏览…」换「打开目录」（文件管理器 intent 臂）
+                <Button variant="default" size="sm" disabled={busy} onClick={onOpenDir}>
+                  {busy ? "打开中…" : "打开目录"}
+                </Button>
+              ) : (
+                <Button variant="default" size="sm" disabled={busy} onClick={onPickDir}>
+                  {busy ? "选择中…" : "浏览…"}
+                </Button>
+              )
             ) : (
               <Button variant="default" size="sm">
                 浏览…
@@ -153,10 +184,17 @@ export function ReceiverSettingsScreen() {
               确认接收前校验剩余空间 ≥ 待收总量；不足则拒绝并提示更换路径
             </dd>
           </dl>
-          <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
-            <b>修改路径的影响</b>：新会话用新路径；进行中会话继续写原路径；已有 .part
-            与待续收会话保留在原路径；残留保留期默认 7 天。
-          </div>
+          {tauri && mobile ? (
+            <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
+              Android 端目录<b>固定为应用内 received/</b>（CTR-A6/C3：系统缓存清不掉、
+              媒体库不索引）；「打开目录」经系统文件管理器查看（设备不支持时提示失败）。
+            </div>
+          ) : (
+            <div className="af-annot" style={{ marginTop: "var(--space-14)" }}>
+              <b>修改路径的影响</b>：新会话用新路径；进行中会话继续写原路径；已有 .part
+              与待续收会话保留在原路径；残留保留期默认 7 天。
+            </div>
+          )}
         </div>
       </div>
 

@@ -2,4 +2,10 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />
   <cache-path name="my_cache_images" path="." />
+  <!-- AN-06 T2（CTR-A6）：open_recv_dir 移动臂经 FileProvider 发文件管理器 intent。
+       received/ = {app_data_dir}/received（app 数据根下，tauri getDataDir=activity.dataDir），
+       不在 files/ 子树——files-path 覆不到，root-path 兜底。授权面收窄纪律：URI 只经
+       FLAG_GRANT_READ_URI_PERMISSION 单发本 intent 对应单目录（AerofoldBridge.openDir），
+       不建持久授权。 -->
+  <root-path name="app_data_root" path="." />
 </paths>

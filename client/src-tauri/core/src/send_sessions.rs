@@ -9,7 +9,7 @@
 //! 壳-核分层（plan F12）：内核层 dir 参（单测 tempdir 直调）/ 壳层 app 参一行委托
 //! （目录解析失败静默回退空/不写），判例 = settings.rs :59/:83。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -91,12 +91,37 @@ pub fn upsert_from(dir: &Path, session_id: &str, file_paths: &[String]) {
     }
 }
 
-/// clear 核：真终态（completed/显式 cancel）摘除条目；档中无此条目时不重写（幂等）。
-pub fn clear_from(dir: &Path, session_id: &str) {
+/// 全档引用并集（GC-A7 启动孤儿清扫的 referenced 面）：所有存活会话 file_paths 并集。
+/// 缺档/空档 = 空集。壳启动清扫点消费。
+pub fn referenced_paths(dir: &Path) -> HashSet<String> {
+    read_file(dir)
+        .sessions
+        .values()
+        .flat_map(|e| e.file_paths.iter().cloned())
+        .collect()
+}
+
+/// clear 核：真终态（completed/显式 cancel）摘除条目 + GC-A7 副本清理；档中无此条目时
+/// 不重写（幂等）。摘档后该会话 picked 副本中「不被存活会话引用」者删除（picked 根外
+/// 候选恒跳过——桌面原件路径不入 picked 根→永不动，GC-A7 红线；同副本被两会话引用时
+/// 保留防误删他会话源）；abandoned/崩溃不走本函数→副本保留（续传权威）。
+/// G4：禁 log 路径。返回副本删除数（测试观测面，壳侧无视）。
+pub fn clear_from(dir: &Path, session_id: &str) -> usize {
     let mut f = read_file(dir);
-    if f.sessions.remove(session_id).is_some() {
-        write_file(dir, &f);
-    }
+    let Some(removed) = f.sessions.remove(session_id) else {
+        return 0;
+    };
+    write_file(dir, &f);
+    let referenced: HashSet<String> = f
+        .sessions
+        .values()
+        .flat_map(|e| e.file_paths.iter().cloned())
+        .collect();
+    crate::picked::delete_unreferenced(
+        &crate::picked::picked_root_from_identity_dir(dir),
+        &removed.file_paths,
+        &referenced,
+    )
 }
 
 /// paths 核：跨重启取 file_paths；缺档/空 Vec 一律 None（空 Vec=无续传物理基础，
@@ -221,5 +246,62 @@ mod tests {
             "空 Vec 视为 None（无续传物理基础）"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑥ GC-A7 真终态收口：clear_from = 摘档 + 该会话 picked 副本清理。双会话共享副本
+    /// 保留（A 终止不得连删 B 的源）、根外原件恒不动、无共享者删净（GC-A7 三臂全表）。
+    /// 布局仿生产双子目录（base/aerofold + base/picked）——picked 根由身份根父推导。
+    #[test]
+    fn clear_from_purges_copies_keeps_shared_and_originals() {
+        let base = temp_dir("gc7-clear");
+        let dir = base.join("aerofold");
+        let picked = base.join("picked");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&picked).unwrap();
+        let a = picked.join("a.bin");
+        let b = picked.join("b.bin");
+        let original = base.join("original.bin");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        std::fs::write(&original, b"o").unwrap();
+        let a_s = a.to_string_lossy().into_owned();
+        let b_s = b.to_string_lossy().into_owned();
+        let o_s = original.to_string_lossy().into_owned();
+        upsert_from(&dir, "sess-1", &[a_s.clone(), o_s.clone()]);
+        upsert_from(&dir, "sess-2", &[a_s.clone(), b_s.clone()]);
+        let removed = clear_from(&dir, "sess-1");
+        assert_eq!(removed, 0, "a 被 sess-2 共享→留；o 根外→不删（红线）");
+        assert!(a.exists(), "共享副本必须留（防连删他会话源）");
+        assert!(original.exists(), "根外原件恒不动（GC-A7 红线）");
+        let removed = clear_from(&dir, "sess-2");
+        assert_eq!(removed, 2, "无共享后 a+b 副本删净");
+        assert!(
+            !a.exists() && !b.exists(),
+            "sess-2 副本必须删（真终态清理）"
+        );
+        assert!(original.exists(), "原件二轮仍不动");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// ⑦ GC-A7 abandoned 判例：err 臂不 clear（send-engine 语义）→ 副本自然保留；
+    /// referenced_paths 并集给启动清扫当 referenced 面。
+    #[test]
+    fn abandoned_keeps_copies_via_referenced_paths() {
+        let base = temp_dir("gc7-abandoned");
+        let dir = base.join("aerofold");
+        let picked = base.join("picked");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&picked).unwrap();
+        let a = picked.join("a.bin");
+        std::fs::write(&a, b"a").unwrap();
+        let a_s = a.to_string_lossy().into_owned();
+        upsert_from(&dir, "sess-1", std::slice::from_ref(&a_s));
+        upsert_from(&dir, "sess-2", std::slice::from_ref(&a_s));
+        // 不 clear（abandoned/崩溃臂）→ referenced 集含 a → 启动清扫留
+        let referenced = referenced_paths(&dir);
+        assert!(referenced.contains(&a_s), "存活会话引用并集必须含副本");
+        crate::picked::sweep_unreferenced(&picked, &referenced);
+        assert!(a.exists(), "被引用副本清扫必须留（abandoned=续传权威）");
+        std::fs::remove_dir_all(&base).ok();
     }
 }

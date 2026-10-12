@@ -8,6 +8,10 @@ pub use aerofold_core::identity;
 // U-R-03 T1（plan §5-T1/C-2）：临时密钥轮换器（decide 纯函数+rotate 端点+暂停桥）；
 // 命令三件注册见 generate_handler，后台循环在 setup 启动
 pub mod keyring;
+// AN-06 T2（CTR-A3）：Rust↔Kotlin 桥 = tauri 移动插件形态（register_android_plugin +
+// run_mobile_plugin，探针定案 2026-10-12）；android-only，桌面零编译面
+#[cfg(target_os = "android")]
+pub mod mobile_bridge;
 pub use aerofold_core::presence;
 // U-R-02 T2 探针接收器本体已迁 aerofold_checkup 统一应答器（PC-02 C4B 裁定一：
 // 单 socket 同口分诊）；probe_counts 命令经 commands::probe_counts 委托，注册见
@@ -62,6 +66,11 @@ pub fn run() {
         MacosLauncher::LaunchAgent,
         None,
     ));
+    // AN-06 T2（CTR-A3）：Rust↔Kotlin 桥插件注册（android-only；插件 setup 内
+    // register_android_plugin("com.aerofold.app","AerofoldBridge") 取桥句柄入
+    // manage，命令面经 mobile_bridge::copy_content_uri/open_dir 调 Kotlin @Command）
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(crate::mobile_bridge::init());
     builder
         // U-R-03 T0（C-1）：托盘常驻（FR-5.2 前置：关窗=隐藏驻留，托盘菜单显/隐/退出）。
         // setup 内建托盘（TrayIconBuilder feature="tray-icon"）；图标复用现有默认窗口
@@ -79,6 +88,10 @@ pub fn run() {
             // PC-02 C6：体检取消链单点注册（前端 emit `checkup-cancel` → 在册 run
             // 令牌 cancel()）；挂后台链启动区与 keyring::start 同列，一次注册无重入
             crate::checkup::register_cancel_listener(app.handle().clone());
+            // AN-06 T2（GC-A7）：picked 副本启动孤儿清扫（picked/ 中不被 send_sessions
+            // 档案引用的条目删除=上一进程 abandoned 残件）；仅启动点调（运行中暂存
+            // 副本不得被全扫波及）；G4 只记件数禁记路径
+            crate::commands::picked_startup_sweep(app.handle());
             // T3 件②：镜像缓存生命周期治理后台清扫（启动即扫一次，契约矩阵壳接线行）：
             // sweep_ttl 摘 7 天外镜像数据（保 state.json）→ enforce_cap 按 4GiB 容量
             // LRU 整目录收紧。治理 = 尽力而为面：Err 仅 eprintln! 兜底（逐字消息），禁
@@ -186,6 +199,9 @@ pub fn run() {
             commands::device_id_get,
             // 批 0 T1：发送页文件大小 stat 回填（SendScreen dialog/drop 双站点清 0 B）
             commands::file_stats,
+            // AN-06 T2（CTR-A2）：选件解析双臂（桌面 identity 直通/Android picked 副本
+            // 拷贝——漏注册=command not found）
+            commands::resolve_send_files,
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）

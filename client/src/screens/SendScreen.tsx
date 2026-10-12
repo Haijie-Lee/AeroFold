@@ -14,6 +14,7 @@ import {
   fetchRelayOffer,
   diagTrace,
   fileStats,
+  resolveSendFiles,
   type FileStat,
   type PairReceiverIdent,
 } from "../lib/api/invoke";
@@ -323,9 +324,11 @@ export function SendScreen() {
 
   /* 壳内「点击选择」改走 dialog 原生对话框（2026-09-28 hotfix 四段）：HTML input 拾取
      的 File 载荷无 abs_path，App.tsx SendBridge 触发闸要求清单全量含 abs_path——壳内
-     走旧线引擎永不起跑（对端 attach 等窗 120s 超时根因）。选中路径数组与拖拽汇入点
-     同形态逐字（rel_path=路径尾段、size=0 占位）；浏览器形态保留 HTML input 线（demo
-     线零回归）。 */
+     走旧线引擎永不起跑（对端 attach 等窗 120s 超时根因）；浏览器形态保留 HTML input 线
+     （demo 线零回归）。AN-06 T2（CTR-A2）：选中 URI 经 resolve_send_files 双臂——桌面
+     identity 直通（cached_path=原路径）/ Android picked 副本拷贝；展示名/size 由解析面
+     直接回填（免 file_stats 二次回填），cached_path 入 abs_path → file_stats/start_send/
+     send_sessions 全消费副本路径（FR-11.3）。 */
   const openPicker = () => {
     if (!isTauri()) {
       fileInputRef.current?.click();
@@ -338,30 +341,22 @@ export function SendScreen() {
           setRejectMsg(MSG_TOO_MANY); // 整批拒绝：一项都不入清单（与拖拽/HTML5 闸同语义）
           return;
         }
-        addFiles(
-          picked.map((p) => ({
-            // 文件名派生自路径尾段（载荷无独立 name 面；分隔符双兼容 Win/Unix 形）
-            rel_path: p.split(/[\\/]/).pop() ?? p,
-            size: 0, // 占位：真实字节由 Rust build_manifest 实测（store.ts 注记）
-            abs_path: p,
-          })),
-        );
-        // 批 0 T1 stat 回填：同拖拽线（file_stats 实测字节覆写 0 占位；null 过滤）
-        void fileStats(picked)
-          .then((stats) =>
-            applyFileSizes(
-              stats
-                .filter((s): s is FileStat & { size: number } => s.size !== null)
-                .map((s) => ({ abs_path: s.path, size: s.size })),
-            ),
-          )
-          .catch(() => {}); // stat 失败静默：size 留 0 与现行为一致
-        setRejectMsg(null);
+        return resolveSendFiles(picked).then((resolved) => {
+          addFiles(
+            resolved.map((r) => ({
+              rel_path: r.display_name,
+              size: r.size ?? 0, // null（stat 失败）→ 0 占位与现行为一致，禁伪造数值
+              abs_path: r.cached_path,
+            })),
+          );
+          setRejectMsg(null);
+        });
       })
       .catch((err) => {
-        // 对话框 invoke 失败不静默吞（ ReceiverSettingsScreen code 短行同口径），
-        // 走 reject-reason 既有提示面
-        setRejectMsg(`选择失败：${errText(err)}`);
+        // 对话框/解析 invoke 失败不静默吞（ReceiverSettingsScreen code 短行同口径）。
+        // F10（G4 不落 UI）：CmdError.message 可内嵌路径 → 有 code 显 code，无 code
+        // 才回退 message
+        setRejectMsg(`选择失败：${errCode(err) ?? errText(err)}`);
       });
   };
 

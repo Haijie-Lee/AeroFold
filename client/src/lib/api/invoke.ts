@@ -223,7 +223,9 @@ export function sendStatus(sessionId: string): Promise<"idle" | "running" | "don
 /* ---- RB-02 C3：发送会话 file_paths 持久化读面（跨重启续传数据源）---- */
 
 /** 跨重启取某会话持久化 file_paths（缺档/空 = null——同 lastSendPaths null 判例）；
-    恒成功（容错内卷 settings 域，Rust 侧禁阻断）。 */
+    读档失败恒成功（容错内卷 settings 域，Rust 侧禁阻断）。GC-A7 副本丢失臂：在档但
+    任一源文件缺失 → 拒绝 code "SourceLost"（禁静默吞；调用方标该会话不可续传+提示
+    重选——SenderHistoryScreen/autoResume 双消费点）。 */
 export function sendSessionPaths(sessionId: string): Promise<string[] | null> {
   return invoke<string[] | null>("send_session_paths", { sessionId });
 }
@@ -711,6 +713,26 @@ export interface FileStat {
     失败折为 size=null）。SendScreen dialog/drop 双站点回填消费。 */
 export function fileStats(paths: string[]): Promise<FileStat[]> {
   return invoke<FileStat[]>("file_stats", { paths });
+}
+
+/* ---- AN-06 T2（CTR-A2）：选件解析双臂（桌面 identity 直通/Android picked 副本）---- */
+
+/** 选件解析结果（CTR-A2 逐字三键+uri，snake 键禁本地改名；cached_path = 后续
+    file_stats/start_send/send_sessions 消费的本地路径——桌面=原路径，Android=
+    picked/ 副本路径（FR-11.3）；size=null 语义同 FileStat 禁伪造数值）。 */
+export interface PickedFile {
+  uri: string;
+  display_name: string;
+  size: number | null;
+  cached_path: string;
+}
+
+/** 选件解析（CTR-A2）：dialog/drop 选中 URI → 本地路径+展示名+size。桌面 identity
+    直通（cached_path=原路径，用户原件不动）；Android 拷贝臂（SAF URI →
+    {app_data_dir}/picked/{uri-hash8}-{sanitized-name} 副本）。任一 uri 失败整批拒绝
+    （C-4 判例）。 */
+export function resolveSendFiles(uris: string[]): Promise<PickedFile[]> {
+  return invoke<PickedFile[]>("resolve_send_files", { uris });
 }
 
 /* ---- 批 0 T4（C-7/C-10）：待命页暂停接收卡 GET/PATCH /me invoke 面 ---- */

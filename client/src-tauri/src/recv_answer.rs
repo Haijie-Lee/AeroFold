@@ -16,9 +16,29 @@ use tauri::AppHandle;
 /// settings.recv_dir 为用户 dialog 持久化选择（set_recv_dir 落档）；默认仅双前缺省兜底
 /// （FR-5.3）。settings 读失败 = Default（settings.rs 容错语义）→ None → 默认面，
 /// 零 panic 零上抛。
+#[cfg(not(target_os = "android"))]
 pub fn default_recv_root(app: &AppHandle) -> PathBuf {
     recv_root_from(
         std::env::var("AEROFOLD_RECV_DIR").ok(),
         crate::settings::load(app).recv_dir,
     )
+}
+
+/// AN-06 T2（CTR-A6/C3 定案）：Android recv_root **固定** = `{app_data_dir}/received/`
+/// （非 cacheDir 非 documents——cacheDir 会被系统清、documents 面向用户可见区；
+/// app_dataDir 下 app 私有稳存）。settings.recv_dir 不入链（移动端无选目录 UI，
+/// ReceiverSettingsScreen 显示固定目录+文件管理器 intent，CTR-A6）；env
+/// AEROFOLD_RECV_DIR 仍最高 = 测试/live 注入通道不变（与桌面同序）。
+#[cfg(target_os = "android")]
+pub fn default_recv_root(app: &AppHandle) -> PathBuf {
+    if let Ok(dir) = std::env::var("AEROFOLD_RECV_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .map(|b| b.join("received"))
+        .unwrap_or_else(|_| PathBuf::from("received"))
 }

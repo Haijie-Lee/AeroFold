@@ -607,10 +607,22 @@ pub async fn allowlist_delete(
 /// open_recv_dir 壳（C-4/F9 + T4/C-5 接线）：目录源 = recv 根优先级链（recv_answer
 /// default_recv_root：env AEROFOLD_RECV_DIR > settings.recv_dir > 默认——T4 起
 /// settings.recv_dir 已入链，原「T4 前临时口径」注记作废）。
+#[cfg(desktop)]
 #[tauri::command]
 pub fn open_recv_dir(app: tauri::AppHandle) -> Result<(), CmdError> {
     let dir = crate::recv_answer::default_recv_root(&app);
     open_recv_dir_core(&dir)
+}
+
+// AN-06 T2（CTR-A6）：open_recv_dir 移动臂 = 文件管理器 intent（壳侧平台分派——
+// open_recv_dir_core 现仅 cfg(windows) 臂）。经 AerofoldBridge.openDir（FileProvider
+// URI + ACTION_VIEW）best-effort；无 handler/无文件管理器→显式 OPEN_DIR_FAILED
+// 上抛（GC-A5 禁假成功）；CTR-A6 钉「真机必须实测核验（不可跳过）」→T7 验。
+#[cfg(not(desktop))]
+#[tauri::command]
+pub fn open_recv_dir(app: tauri::AppHandle) -> Result<(), CmdError> {
+    let dir = crate::recv_answer::default_recv_root(&app);
+    crate::mobile_bridge::open_dir(&app, &dir)
 }
 
 // ---- U-C-04 T2（C-4）：WS connect.candidates 帧转发 ----
@@ -680,14 +692,27 @@ pub async fn pending_recv_list(app: tauri::AppHandle) -> Result<Vec<PendingRecvS
 }
 
 /// send_session_paths 壳（RB-02 C3 读面，pending_recv_list 薄壳同形态）：跨重启取
-/// 持久化 file_paths（缺档/空=None——TS 面 null，同 lastSendPaths null 判例）；
-/// 恒 Ok——容错内卷 settings 域（读失败不得阻断续传入口渲染）。
+/// 持久化 file_paths（缺档/空=None——TS 面 null，同 lastSendPaths null 判例）。
+/// 读档失败仍恒 Ok——容错内卷 settings 域（读失败不得阻断续传入口渲染）。
+/// GC-A7 副本丢失臂（AN-06 T2）：在档但任一源文件缺失→显式 SourceLost Err
+/// （禁静默吞；TS 面标该会话不可续传+提示重选——SenderHistoryScreen/autoResume
+/// 双消费点；code 挂 CODE_TEXT 既有 SourceLost 键，F10 行内只显 code）。
 #[tauri::command]
 pub fn send_session_paths(
     app: tauri::AppHandle,
     session_id: String,
 ) -> Result<Option<Vec<String>>, CmdError> {
-    Ok(crate::send_sessions::paths(&app, &session_id))
+    let Some(paths) = crate::send_sessions::paths(&app, &session_id) else {
+        return Ok(None);
+    };
+    if paths.iter().any(|p| !Path::new(p).is_file()) {
+        return Err(CmdError {
+            code: "SourceLost".to_string(),
+            message: "resume source missing".to_string(),
+            retry_after_seconds: None,
+        });
+    }
+    Ok(Some(paths))
 }
 
 /// send_session_list 壳（RB-02 C3 读面）：持久化条目清单（[session_id,
@@ -737,6 +762,106 @@ pub async fn me_set_receiving_paused(
     let dir = resolve_identity_dir(&app)?;
     let client = rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
     me_set_receiving_paused_core(&client, &dir, &server_base(), paused).await
+}
+
+// ---- AN-06 T2（CTR-A2/GC-A7）：resolve_send_files 双臂 + picked 生命周期钩子 ----
+
+/// picked 副本根（GC-A7/CTR-A2 逐字）：`{app_data_dir}/picked`。与 cache_gov 治理根
+/// mirror-cache（send_engine cache_root_from = {base}/mirror-cache）同 base **异子
+/// 目录，互不相交**（R-A2/F12 不相交断言）——picked 只存发送副本归 GC-A7 面，镜像
+/// 缓存归 cache_gov 面，两域红线各自独立、互不代管。Android app_data_dir =
+/// activity.dataDir（tauri path/android.rs app_dir(Data)→getDataDir 映射）。
+fn picked_root(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
+    use tauri::Manager;
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| CmdError::internal(e.to_string()))?
+        .join("picked"))
+}
+
+/// GC-A7 启动孤儿清扫：picked/ 中不被 send_sessions 档案引用的条目删除（上一进程
+/// abandoned 且已出档的残件）。**仅启动点调**——运行中「已选未发送」暂存副本不得被
+/// 全扫波及（真终态清理走 clear_from 的收窄候选面）。G4：只记件数禁记路径。
+pub fn picked_startup_sweep(app: &tauri::AppHandle) {
+    let Ok(dir) = resolve_identity_dir(app) else {
+        return;
+    };
+    let referenced = aerofold_core::send_sessions::referenced_paths(&dir);
+    let Ok(root) = picked_root(app) else {
+        return;
+    };
+    let removed = aerofold_core::picked::sweep_unreferenced(&root, &referenced);
+    if removed > 0 {
+        eprintln!("picked sweep: {removed} orphan cop(ies)");
+    }
+}
+
+/// resolve_send_files 壳（CTR-A2）：选件解析双臂——桌面 identity 直通（cached_path=
+/// 原路径，用户原件永不动）/ Android 拷贝臂（SAF URI → picked/ 副本，cached_path=
+/// 副本路径，此后 file_stats/start_send/send_sessions 全消费副本——FR-11.3）。
+/// 全臂 spawn_blocking：Android 臂含 fs 拷贝+阻塞式 Kotlin 桥调用，禁占 async worker。
+#[tauri::command]
+pub async fn resolve_send_files(
+    app: tauri::AppHandle,
+    uris: Vec<String>,
+) -> Result<Vec<PickedFile>, CmdError> {
+    tauri::async_runtime::spawn_blocking(move || resolve_send_files_sync(app, uris))
+        .await
+        .map_err(|e| CmdError::internal(format!("resolve_send_files join: {e}")))?
+}
+
+/// 桌面 identity 臂（T2 验证「直通臂单测」挂 core resolve_send_files_direct_core）。
+#[cfg(not(target_os = "android"))]
+fn resolve_send_files_sync(
+    _app: tauri::AppHandle,
+    uris: Vec<String>,
+) -> Result<Vec<PickedFile>, CmdError> {
+    Ok(resolve_send_files_direct_core(&uris))
+}
+
+/// Android 拷贝臂（CTR-A2）：逐 uri 门——SAF URI 字面量只落本文件（core 零命中验证
+/// 门；壳侧白名单=本文件+mobile_bridge.rs）。非 SAF 形 uri 落 identity 兜底直通
+/// （不拷贝）；SAF 形→picked_file_name 命名落 picked/ 根，size=拷贝后 fs 实测
+/// （CTR-A2「size 权威」）。任一 uri 失败整令 Err（C-4 整批拒绝判例）。
+#[cfg(target_os = "android")]
+fn resolve_send_files_sync(
+    app: tauri::AppHandle,
+    uris: Vec<String>,
+) -> Result<Vec<PickedFile>, CmdError> {
+    use tauri::Manager;
+    let root = picked_root(&app)?;
+    std::fs::create_dir_all(&root).map_err(|e| CmdError::internal(e.to_string()))?;
+    let mut out = Vec::with_capacity(uris.len());
+    for uri in &uris {
+        if !uri.starts_with("content://") {
+            out.extend(resolve_send_files_direct_core(std::slice::from_ref(uri)));
+            continue;
+        }
+        // 展示名：tauri PathResolver::file_name（Android 臂 content-aware，
+        // getFileNameFromUri 查 DISPLAY_NAME）；空/缺失→uri 尾段兜底
+        let display_name = app
+            .path()
+            .file_name(uri)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                uri.rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("file")
+                    .to_string()
+            });
+        let dest = root.join(aerofold_core::picked::picked_file_name(uri, &display_name));
+        crate::mobile_bridge::copy_content_uri(&app, uri, &dest)?;
+        let size = std::fs::metadata(&dest).ok().map(|m| m.len());
+        out.push(PickedFile {
+            uri: uri.clone(),
+            display_name,
+            size,
+            cached_path: dest.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
