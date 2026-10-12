@@ -22,6 +22,11 @@
 //! start 薄壳 setup 启动，壳不测——「薄壳不测」裁定见 commands.rs `server_base_from`
 //! 注）。暂停桥：`AtomicBool` 静态单源（Rust 读不到
 //! TS store，彩排 F2——TS 侧 App.tsx 桥接 invoke keyring_set_paused）。
+//!
+//! AN-06（CTR-A7）移动明裁：**Doze 冻结=暂停轮换（AN-06 CTR-A7）**——Android 进入
+//! Doze 后进程冻结，rotation_loop 随之中止（同暂停桥语义）= 正常行为**非损坏**，
+//! Doze 恢复后下一轮 fetch 即继续；**不引 BOOT_COMPLETED 广播**（冻结非进程被杀，
+//! 无需开机自启拉活）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

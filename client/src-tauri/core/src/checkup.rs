@@ -3,6 +3,10 @@
 //! 进度事件（emit `checkup-progress` 四态值域）+ 取票注入 + path profile 落盘。
 //! plan = docs/plans/2026-10-03-pc02-link-checkup-plan.md 任务块 C6。
 //!
+//! AN-06（CTR-A7）移动明裁：checkup 按需（现有手动入口即满足）——移动端不新增
+//! 自动/定时体检调度面；本机网络画像自检=用户手动触发（设置页 Layer A 腿 + 体检页），
+//! 既有手动入口即满足按需语义。
+//!
 //! 实现形态裁定（首跑核实记录，详见 task-C6-report.md）：
 //! 1. **进度为壳侧派生**（plan/仓库冲突裁定「以仓库为准+记 concern」）：brief/
 //!    plan A-F3 要求 CheckupOptions.progress mpsc 通道由引擎 emit ProgressEvent，
