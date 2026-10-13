@@ -1,6 +1,7 @@
 # Android 构建与部署手册（AN-06 编译/部署面）
 
-> 最后更新：2026-10-12
+> 最后更新：2026-10-13
+> [MODIFIED 2026-10-13] NDK 版本锚按 AN-08 T6 实证修订为 28.1；补充 am start 显式组件启动校验与发布包 sideload 前置注记。
 > 用途：在 Windows/Git Bash 环境下复现 AeroFold Android 壳层的编译、出包与安装启动。
 > 范围边界（F14 修）：**出包链固件（发布签名、多渠道 ABI 集、APK/AAB 上架形态）归 AN-09 收录**；本册只覆盖 AN-06 所需的编译闸、本地调试包构建与部署面。
 
@@ -9,16 +10,17 @@
 以下三条 env 为 `cargo build --target aarch64-linux-android` 与 `tauri android build` 的硬门槛，缺一不可（plan §2 验证口径⑥ / F8 修）。建议写进 `.gotmp/an06-env.sh` 一类的本地脚本，不要手敲。
 
 ```bash
-# 1) NDK 钉 27.1.12297006
-#    tauri CLI 会自选更高版 NDK（AN-02 F5 实测，env 钉版无效），必须显式钉 27.1。
-export ANDROID_NDK_HOME="C:/Users/Administrator/AppData/Local/Android/Sdk/ndk/27.1.12297006"
+# 1) NDK 钉 28.1.13356709
+#    tauri CLI 实选 NDK 28.1（AN-08 T6 实测），env 必须显式指向同版本，否则 cargo 链接器
+#    与 tauri 内部解析的 NDK 分叉会导致混编或符号找不到。
+export ANDROID_NDK_HOME="C:/Users/Administrator/AppData/Local/Android/Sdk/ndk/28.1.13356709"
 
 # 2) NDK clang bin 入 PATH
 export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin:$PATH"
 
 # 3) Cargo linker 必须用绝对路径
 #    Git Bash 下只传 `aarch64-linux-android21-clang.cmd` 会解析失败，须钉绝对路径。
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="C:/Users/Administrator/AppData/Local/Android/Sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android21-clang.cmd"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="C:/Users/Administrator/AppData/Local/Android/Sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android21-clang.cmd"
 ```
 
 活样例见本机 AN-06 T2 实测残留脚本 `.gotmp/an06-t2-aarch64.sh`（**`.gotmp/` 被 gitignore 不随仓**——复现以上方内联 env 块为准）。
@@ -80,7 +82,7 @@ npm run tauri -- android build --debug --apk --target aarch64 --target x86_64
 
 期望锚：
 - 产物 `gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` 存在。
-- tauri CLI 解析到的 NDK 须为 27.1.12297006；如发现 28.x 混编，检查 `ANDROID_NDK_HOME` 与 `ndk.dir` 强制项（AN-02 learnings 条 2）。
+- tauri CLI 解析到的 NDK 须为 28.1.13356709；若发现 27.1 残留混编，检查 `ANDROID_NDK_HOME` 与 `ndk.dir` 强制项（AN-08 T6 实测修订）。
 - universal APK 同时含 `aarch64` 与 `x86_64` 两个 ABI 的 `.so`（AN-02 learnings 条 1）。
 
 ## 部署与启动
@@ -111,6 +113,8 @@ adb shell am start -n com.aerofold.app/.MainActivity
 ```
 
 期望锚：命令返回 `Starting` 且无异常；`adb shell pidof com.aerofold.app` 返回非空 pid。
+
+> 显式组件启动优于 monkey `LAUNCHER`：首启时序更可控，避免 `pidof` 空判（AN-01 §6 实测）。发布包 sideload 后的无 reverse 冒烟步骤见 `.campaign/program/AN-09-manual-test-card.md` P4。
 
 ### 4. 日志快速验证
 

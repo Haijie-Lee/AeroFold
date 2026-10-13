@@ -59,4 +59,4 @@
 | 2026-10-13 | 移动端 a11y 与触达目标批（AN-08 终审合并 T2①+T8⑤）：①更多枢纽三行 div+onClick 补 role/tabIndex/键盘可达/cursor:pointer；②af-btn/af-input 实高 36/33-36px 补至 ≥44px 触达锚（FIDELITY-LOG 触达面残余条，P-10/P-11 桌面控件重皮同源） | 移动控件重皮批或 a11y 专项批 | open |
 | 2026-10-13 | `.af-wfnote` 冗余行（AN-08 T1，来源标签=计划强制：app.css:978 重复 :951 声明，plan 钉死文本所致、删即违 spec；零运行时危害） | plan 解冻或下次修订 app.css 移动壳块时 | open |
 | 2026-10-13 | 移动历史屏次行第三段 pathTypeLabel（AN-08 T3 轻微扩权登记不修：impl 次行=时间+大小+路径类型三段 vs 设计/hifi card-desc 两段；path_type 为网络路径枚举非敏感路径；文本面不在对拍 14-prop 闸内） | 移动历史屏下次修订（对齐设计两段或登记为有意扩展） | open |
-| 2026-10-13 | runbook `android-build-deploy.md` NDK 版本锚修订（AN-08 T6 实证：tauri CLI 实选 NDK 28.1 vs 既有锚 27.1；AN-02 F5 判例同形） | 下次触及该 runbook / 构建链批（AN-09 runbook 增补天然窗口） | open |
+| 2026-10-13 | runbook `android-build-deploy.md` NDK 版本锚修订（AN-08 T6 实证：tauri CLI 实选 NDK 28.1 vs 既有锚 27.1；AN-02 F5 判例同形）【2026-10-13 关闭】AN-09 runbook 增补窗口：NDK 锚按 28.1.13356709 修订，`ANDROID_NDK_HOME` 与 cargo linker 同步更新；期望锚同步改为 28.1 | — | closed |
