@@ -55,3 +55,8 @@
 | 2026-10-02 | wire/send 名字拒则两段字面双副本提取共享谓词（禁用字符段 transfer.rs:242-249 vs manifest.rs:88-97、尾随点空格段 transfer.rs:250-254 vs manifest.rs:99-102；保留名段已有共享锚先例 name_is_windows_device。漂移无测试会红——双侧各自自洽，发收拒则不对称静默复发。来源 SEC-01 终审 #5，当前字节级同源已核） | 下次触碰 wire validate_name / send build_manifest 名字判定面，或工程清债批（DEBT 系） | open |
 | 2026-10-04 | C9B 测试哨兵两处 `==` 改 errors.Is（checkup_relaymeter_integration_test.go:103/:204，纯风格功能等价——PC-02 终审挂账 a） | 下次触及 server integration 测试面的单元顺手修 | open |
 | 2026-10-04 | paused 态起跑深度档后中途 resume 争带宽残留（C7 置灰仅钉 transferring 字面合规——PC-02 终审挂账 c；UI 增 paused+深度档互斥或引擎侧拒跑） | 下次触及 CheckupScreen 门控或 checkup_run 前置检查面 | open |
+| 2026-10-13 | 移动设置「设备指纹」行数据源缺口（AN-08 T4 编排者裁定删除挂起：plan C8 钉死「设备 id/指纹行」但全客户端无指纹数据源，git -S 双设置屏全历史零命中；现移动设置屏只落设备 id 行[源 SideInfo 消费链]，指纹行待数据源） | invoke 产出设备指纹面 / 对端白名单（指纹校验）面落地时 | open |
+| 2026-10-13 | 移动端 a11y 与触达目标批（AN-08 终审合并 T2①+T8⑤）：①更多枢纽三行 div+onClick 补 role/tabIndex/键盘可达/cursor:pointer；②af-btn/af-input 实高 36/33-36px 补至 ≥44px 触达锚（FIDELITY-LOG 触达面残余条，P-10/P-11 桌面控件重皮同源） | 移动控件重皮批或 a11y 专项批 | open |
+| 2026-10-13 | `.af-wfnote` 冗余行（AN-08 T1，来源标签=计划强制：app.css:978 重复 :951 声明，plan 钉死文本所致、删即违 spec；零运行时危害） | plan 解冻或下次修订 app.css 移动壳块时 | open |
+| 2026-10-13 | 移动历史屏次行第三段 pathTypeLabel（AN-08 T3 轻微扩权登记不修：impl 次行=时间+大小+路径类型三段 vs 设计/hifi card-desc 两段；path_type 为网络路径枚举非敏感路径；文本面不在对拍 14-prop 闸内） | 移动历史屏下次修订（对齐设计两段或登记为有意扩展） | open |
+| 2026-10-13 | runbook `android-build-deploy.md` NDK 版本锚修订（AN-08 T6 实证：tauri CLI 实选 NDK 28.1 vs 既有锚 27.1；AN-02 F5 判例同形） | 下次触及该 runbook / 构建链批（AN-09 runbook 增补天然窗口） | open |

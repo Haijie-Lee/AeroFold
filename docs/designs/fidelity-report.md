@@ -241,6 +241,7 @@ S-*=结构差预登记（合段契约取代）；P-*=unchanged-code 既有差；
 - **wordmark 文案面**：设计稿字标文本=AEROFOLD（全大写）vs impl=AeroFold——文本不在 14 prop 对拍域，P-7 只登记字形差；文案为桌面壳既有品牌形（出处：hifi.html:59 vs App.tsx af-wordmark）
 - **wordmark 全局 selector 形**：more 屏基线 wordmark selector=.wordmark（全局），其余屏=.wordmark, .brand（内置集缺省）——extract-baseline 合并覆盖语义，映射同落 .af-wordmark（出处：baseline-more.json vs baseline-send.json meta）
 - **豁免授权面扩面裁定（2026-10-13）**：plan 原授权面（§4.6 两行+步骤1④两族）未预见 impl 既有差与测量域差两类别；P/M/S 三族经编排者裁定纳入授权面（plan 步骤 3 末修订块/execution-log T8 节/commit 97f0c6e），注册表 = impl-selector-map.md §④
+- **滚动条占位族（GC3 罚则未触发态登记）**：桌面 1440 档 scrollWidth native 1425 / 392 档 native 377——竖向滚动条占位 pre-existing，scrollbars-hidden 模式复读=钉值 1440/392 精确命中（断言取 hidden 更严形，只反映内容横溢；T4 探针+stash A/B 实锤占位源）；发送屏桌面 scrollHeight 999>900 竖滚动条在先（非本单元引入，高度无钉无闸仅登记）——T4 deferred ④/T5 GC3 同族 ×2/T5 deferred ② 三处登记义务在此合账；A/B 证据脚本 = `.gotmp/ui-survey/an08-t4-pre-ab.cjs` + `an08-t4-scrollwidth-probe.cjs`（出处：execution-log T4/T5 节）
 
 ### 真机档指针
 
