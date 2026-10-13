@@ -122,7 +122,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-checkup .alert-title | （全部/元素缺失面） | D-7 |
 | #sub-checkup .alert | （全部/元素缺失面） | D-7 |
 
-### 传输历史（豁免条目=13，覆盖 diff=21）
+### 传输历史（豁免条目=14，覆盖 diff=21）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -134,7 +134,8 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-history .card | fontSize,lineHeight | P-12 |
 | #sub-history .card | marginBottom,padding | P-2 |
 | #sub-history .card | height | M-1 |
-| #sub-history .empty-note | height,marginBottom | M-1 |
+| #sub-history .empty-note | height | M-1 |
+| #sub-history .empty-note | marginBottom | S-2 |
 | #sub-history .card-desc | （全部/元素缺失面） | D-9 |
 | #sub-history .tag | （全部/元素缺失面） | D-9 |
 | #sub-history .badge | （全部/元素缺失面） | D-9 |
