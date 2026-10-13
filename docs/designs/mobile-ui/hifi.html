@@ -48,6 +48,9 @@ input{font-family:var(--font-body);font-size:var(--fs-14);line-height:var(--m-lh
 .nav-on{color:var(--color-action-primary);border-bottom:2px solid var(--color-action-primary);padding-bottom:2px}
 .bottom-nav{display:flex;position:sticky;bottom:0}
 .empty-note{text-align:center;color:var(--color-text-secondary);font-size:var(--fs-13);padding:var(--space-24) 0}
+/* 子页显隐（实证 2026-10-13 提取批：本规则原缺席，prepare JS 注入隔离；补档使稿件与切屏约定自洽） */
+.subpage{display:none}
+.subpage.on{display:block}
 </style>
 </head>
 <body>
@@ -238,6 +241,17 @@ input{font-family:var(--font-body);font-size:var(--fs-14);line-height:var(--m-lh
     <h2 class="card-title">无权限降级</h2>
     <p class="card-desc">通知权限拒绝时：应用内进度条替代（sub-transfer 常驻）。</p>
     <div class="progress"><span></span></div>
+  </div>
+</section>
+
+<!-- 编排期增补（AN-08 D-D：枢纽页原无设计图，2026-10-13 补档；件全用既有 card/list-row，零新 token） -->
+<section class="subpage" id="sub-more">
+  <h1 class="page-title">更多</h1>
+  <p class="page-desc">历史、收件箱与设置入口</p>
+  <div class="card">
+    <div class="list-row"><span>传输历史</span></div>
+    <div class="list-row"><span>收件箱</span></div>
+    <div class="list-row" style="border-bottom:none"><span>设置</span></div>
   </div>
 </section>
 

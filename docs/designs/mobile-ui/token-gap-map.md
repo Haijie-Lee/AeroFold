@@ -7,6 +7,8 @@
 |---|---|---|---|---|
 | （全局控件） | .btn / input / .nav-item | line-height | normal | 补档已回写（--m-lh-control:normal，出处=learnings 2026-09-25 控件行高实证） |
 | sub-standby | .keycode | letter-spacing | 0.08em | 孤值登记（字距族无刻度档） |
+| sub-standby | .ring | width | 120px | 孤值登记（几何值不属七族刻度审计面，由 AN-08 基线提取实测捕获） |
+| sub-standby | .ring | height | 120px | 孤值登记（几何值不属七族刻度审计面，由 AN-08 基线提取实测捕获） |
 
 ## 审计记录
 

@@ -11,7 +11,7 @@
 
 | 文件 | 作用 | 谁用 |
 |---|---|---|
-| `hifi.html` | 移动高保真（10 段移动态+3 系统 UI 标本） | 前端对照 |
+| `hifi.html` | 移动高保真（11 段移动态+3 系统 UI 标本） | 前端对照 |
 | `index.html` | 移动线框（结构参照） | 前端对照 |
 | `design-tokens.css` / `.json` | 视觉契约（移动档扩展） | 主题层 / 工程化 |
 | `state-data-contract.md` | 移动屏状态机契约 | 前端 + 测试 |
@@ -41,6 +41,7 @@
 | sub-share-landing | 分享落地标本+确认行 | [iOS-面] 对照 FR-11.6 Share Extension（需求面·未仓内实证） | FR-11.5 |
 | sub-perm-guide | pre-prompt 理由页/降级横幅 | 拒绝后完整可用路径 | FR-11.8/11.4 |
 | sub-fgnotif | 持久通知标本/无权限降级 | [iOS-面] 对照 FR-11.9 后台存活差异（需求面·未仓内实证） | FR-11.7/11.8/C24 |
+| sub-more | 枢纽页：历史/收件箱/设置入口 | 零新 token，全用既有 card/list-row | AN-08 D-D |
 
 ## 3. 交互六态移动增补
 
@@ -100,11 +101,15 @@
 | sub-perm-guide | nav-item | .nav-item | --m-tap-min/--fs-13 |
 | sub-fgnotif | wordmark | .wordmark | --fs-22/--font-display |
 
-（缺席登记：`end-tab`/`side-item`/`side-cap` 三 role 移动形态缺席——侧导航移除并入底导航；新增 role=`nav-item`/`sheet`/`specimen`，selector 见上表。）
+> 注记（2026-10-13 提取批实证）：role `wordmark` / `nav-item` 的 selector 取全局 `.wordmark` / `.nav-item`，因二者分别属于共享 topbar / bottom-nav，物理位置在所有 `section.subpage` 之外；`#sub-fgnotif .wordmark` / `#sub-perm-guide .nav-item` 结构性必不命中，本表已修正。
+>
+> impl 类名映射（AN-08 GC5 语义类前缀纪律）：`.bottom-nav → .af-bottom-nav` / `.nav-item → .af-nav-item` / `.nav-on → .af-nav-item-on`。
+
+（缺席登记：`end-tab`/`side-item`/`side-cap` 三 role 移动形态缺席——侧导航移除并入底导航；新增 role=`nav-item`/`sheet`/`specimen`，selector 见上表；新增 `sub-more` 段 role 沿用 `page-title`/`page-desc`/`card`/`list-row`。）
 
 ### 4.5 视口钉定记录
 
-视口钉定：393×851（推算，待 adb 实测）
+视口钉定：392×851（2026-10-12 adb/CDP 实测 innerWidth×innerHeight，dpr 2.75，真机 Mi 10 Pro 2d4553bd；原推算 393×851 勘误）
 
 ### 4.6 豁免预登记表
 
@@ -114,6 +119,7 @@
 | [data-system-ui="1"]（sub-perm-guide .specimen） | 全部 | 系统权限弹窗=系统 UI，不走 getComputedStyle | GC3 |
 | [data-system-ui="1"]（sub-fgnotif .specimen） | 全部 | 持久通知样式=系统 UI，不走 getComputedStyle | GC3 |
 | #sub-standby .tbl td | height | 设计窄口形态：槽位表行高换行点敏感 | 判例 2026-09-25 |
+| `.af-bottom-nav`(impl) vs `.bottom-nav`(design) | `position` | fixed vs sticky——短内容屏 sticky 留文档流中腰不贴视口底，实现改 fixed 并由 .af-main padding-bottom 让位（AN-08 T2 登记） | AN-08 plan T2 步骤 3 / 2026-10-13 |
 | index.html 全稿 | 全部 | 线框灰阶=结构参照非视觉契约 | 线框语义 |
 | （sub-share-landing/sub-fgnotif 验收锚） | — | 分享 sheet 与通知样式在 SRS §8.3 无专属验收行 | 验收豁口 |
 
