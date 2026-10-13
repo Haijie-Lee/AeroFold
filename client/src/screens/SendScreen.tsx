@@ -152,6 +152,9 @@ export function SendScreen() {
   // AN-08 T6（C13）：分享落地标记位——shareBridge 进件成功置 true；一次性消费语义
   // 经 navGo 清除臂实现（切走再回来即不显示）
   const viaShare = useSenderStore((s) => s.viaShare);
+  // AN-08 T6 审查 M1/M2：分享进件反馈（闸拒/解析失败）——store 挂接面，与本组件
+  // rejectMsg 同块渲染（rejectMsg 优先）；store 侧清单变更即清
+  const shareNotice = useSenderStore((s) => s.shareNotice);
 
   const receiverOnline = useSessionStore((s) => s.receiverOnline);
   const sessionState = useSessionStore((s) => s.state);
@@ -480,7 +483,7 @@ export function SendScreen() {
                 style={{ display: "none" }}
                 onChange={onPick}
               />
-              {rejectMsg && (
+              {(rejectMsg ?? shareNotice) && (
                 <div
                   data-demo="reject-reason"
                   role="alert"
@@ -493,7 +496,7 @@ export function SendScreen() {
                     fontSize: "var(--fs-13)",
                   }}
                 >
-                  {rejectMsg}
+                  {rejectMsg ?? shareNotice}
                 </div>
               )}
               {files.length > 0 && (

@@ -233,6 +233,11 @@ interface SenderStore {
   // 唯一消费；一次性语义经 navGo 清除臂实现。本任务只产字段+action 供 navGo 调用
   viaShare: boolean;
   setViaShare: (v: boolean) => void;
+  // AN-08 T6 审查 M1/M2：分享进件反馈位——shareBridge（React 外）闸拒/解析失败经此
+  // 送达 SendScreen 既有 rejectMsg 面（rejectMsg 系组件内 state 桥不可写，store =
+  // 最小挂接面）；用户亲自变更清单（add/remove/clear）即清 = 提示使命完成
+  shareNotice: string | null;
+  setShareNotice: (msg: string | null) => void;
 }
 
 export const useSenderStore = create<SenderStore>((set) => ({
@@ -242,6 +247,7 @@ export const useSenderStore = create<SenderStore>((set) => ({
   addFiles: (fs) =>
     set((s) => ({
       files: [...s.files, ...fs.map((f) => ({ ...f, id: crypto.randomUUID() }))],
+      shareNotice: null, // 审查 M1/M2：用户亲自进件 = 反馈位使命完成
     })),
   applyFileSizes: (entries) =>
     set((s) => ({
@@ -251,10 +257,13 @@ export const useSenderStore = create<SenderStore>((set) => ({
         return hit ? { ...f, size: hit.size } : f;
       }),
     })),
-  removeFile: (id) => set((s) => ({ files: s.files.filter((f) => f.id !== id) })),
-  clearFiles: () => set({ files: [] }),
+  removeFile: (id) =>
+    set((s) => ({ files: s.files.filter((f) => f.id !== id), shareNotice: null })),
+  clearFiles: () => set({ files: [], shareNotice: null }),
   setKeyInput: (keyInput) => set({ keyInput }),
   setNeedConfirm: (needConfirm) => set({ needConfirm }),
   viaShare: false,
   setViaShare: (viaShare) => set({ viaShare }),
+  shareNotice: null,
+  setShareNotice: (shareNotice) => set({ shareNotice }),
 }));
