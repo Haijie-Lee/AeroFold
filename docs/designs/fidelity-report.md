@@ -25,7 +25,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 
 ### 逐屏豁免 selector 清单（PASS 三件套之三；可对账至 §4.6 七行 + 步骤 1④ 两族 + 处置表③④）
 
-### 发送（exempted=23，exemptions=23 条）
+### 发送（豁免条目=23，覆盖 diff=59）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -53,7 +53,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-send .alert | （全部/元素缺失面） | D-2 |
 | #sub-send .fr-anchor | （全部/元素缺失面） | N-1 |
 
-### 接收待命（exempted=23，exemptions=23 条）
+### 接收待命（豁免条目=23，覆盖 diff=39）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -81,7 +81,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-standby .ring | （全部/元素缺失面） | S-3 |
 | #sub-standby .list-row | （全部/元素缺失面） | D-5 |
 
-### 传输（exempted=16，exemptions=16 条）
+### 传输（豁免条目=16，覆盖 diff=21）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -102,7 +102,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-transfer .spin | （全部/元素缺失面） | D-6 |
 | #sub-transfer .list-row | （全部/元素缺失面） | D-6 |
 
-### 体检（exempted=15，exemptions=15 条）
+### 体检（豁免条目=15，覆盖 diff=33）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -122,7 +122,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-checkup .alert-title | （全部/元素缺失面） | D-7 |
 | #sub-checkup .alert | （全部/元素缺失面） | D-7 |
 
-### 传输历史（exempted=13，exemptions=13 条）
+### 传输历史（豁免条目=13，覆盖 diff=21）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -140,7 +140,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-history .badge | （全部/元素缺失面） | D-9 |
 | #sub-history .list-row | （全部/元素缺失面） | D-9 |
 
-### 收件箱（exempted=16，exemptions=16 条）
+### 收件箱（豁免条目=16，覆盖 diff=34）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -161,7 +161,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-inbox .btn.sm | （全部/元素缺失面） | D-10 |
 | #sub-inbox .list-row | （全部/元素缺失面） | D-10 |
 
-### 设置（exempted=15，exemptions=15 条）
+### 设置（豁免条目=15，覆盖 diff=39）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -181,7 +181,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-settings .list-row | （全部/元素缺失面） | S-1 |
 | #sub-settings .fr-anchor | （全部/元素缺失面） | N-1 |
 
-### 分享落地（exempted=17，exemptions=17 条）
+### 分享落地（豁免条目=17，覆盖 diff=38）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -203,7 +203,7 @@ gate=ui-forge visual-gate.mjs（caliber 1.7.5）；impl=vite dev 5173；design=h
 | #sub-share-landing .notif | （全部/元素缺失面） | N-2 |
 | #sub-share-landing .specimen-note | （全部/元素缺失面） | N-2 |
 
-### 更多（exempted=9，exemptions=9 条）
+### 更多（豁免条目=9，覆盖 diff=16）
 
 | selector | props | 族编号 |
 |---|---|---|
@@ -239,6 +239,7 @@ S-*=结构差预登记（合段契约取代）；P-*=unchanged-code 既有差；
 - **share-landing impl 侧处置**：impl 侧=send 屏同 prepare（plan 步骤 1④ 钉死）：specimen/notif/specimen-note 三 role 豁免；落地确认行族=数据族（基线未含 list-row role，无该对拍面），确认行断言归真机档分享链（出处：plan T8 步骤 1④；impl-selector-map.md share-landing 节）
 - **wordmark 文案面**：设计稿字标文本=AEROFOLD（全大写）vs impl=AeroFold——文本不在 14 prop 对拍域，P-7 只登记字形差；文案为桌面壳既有品牌形（出处：hifi.html:59 vs App.tsx af-wordmark）
 - **wordmark 全局 selector 形**：more 屏基线 wordmark selector=.wordmark（全局），其余屏=.wordmark, .brand（内置集缺省）——extract-baseline 合并覆盖语义，映射同落 .af-wordmark（出处：baseline-more.json vs baseline-send.json meta）
+- **豁免授权面扩面裁定（2026-10-13）**：plan 原授权面（§4.6 两行+步骤1④两族）未预见 impl 既有差与测量域差两类别；P/M/S 三族经编排者裁定纳入授权面（plan 步骤 3 末修订块/execution-log T8 节/commit 97f0c6e），注册表 = impl-selector-map.md §④
 
 ### 真机档指针
 
