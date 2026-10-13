@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.webkit.WebView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
@@ -54,6 +55,11 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
         // 本类 onNewIntent → trigger → JS → 壳命令（F11：清档+计数语义在壳命令面）
         const val ACTION_FGS_CANCEL = "com.aerofold.app.action.FGS_CANCEL"
     }
+
+    // AN-08 T6（C9）冷臂暂存位：@Volatile 必带——load() 主线程写、@Command IPC 线程读，
+    // 跨线程可见性靠它；null=无 pending（take_pending_share 空数组语义源）。
+    @Volatile
+    private var pendingShare: List<String>? = null
 
     // GC-A7（CTR-A2）：SAF URI → dest 流拷贝。resolve()=成功（size 由 Rust 侧拷贝后
     // fs 实测回填——「size 权威」钉 Rust，禁双源）；reject(msg, code) 显式失败（code
@@ -220,5 +226,62 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
             payload.put("session_ids", JSONArray(ids))
             trigger("fgs-cancel", payload)
         }
+        // AN-08 T6（C9）热臂：活 activity 收新分享 intent → trigger("share-intent")。
+        // 空列表零触发（负路径「无 extra」静默语义）；冷启动 share 走 load() 暂存臂，
+        // 不经此处（singleTask 冷启只走 onCreate，无 onNewIntent——D-C 补记）。
+        val uris = extractShareUris(intent)
+        if (uris.isNotEmpty()) {
+            val payload = JSObject()
+            payload.put("uris", JSONArray(uris))
+            trigger("share-intent", payload)
+        }
+    }
+
+    // AN-08 T6（C9/D-C）冷臂：插件 load() 读初始 intent（webview 未起时 trigger 必丢
+    // ——pull 设计：暂存 → JS 就绪后 take_pending_share 拉取，杀队列竞争）。
+    // load() 在主线程、@Command 在 IPC 调用线程，pendingShare 跨线程可见性靠 @Volatile。
+    override fun load(webView: WebView) {
+        val uris = extractShareUris(activity.intent)
+        // null=无 pending（非分享冷启/负路径无 extra 均落 null）
+        if (uris.isNotEmpty()) pendingShare = uris
+    }
+
+    // 分享 intent 统一提取（SEND/SEND_MULTIPLE 臂内分支合一——SEND_MULTIPLE 多文件
+    // 真机锚裁剪至 AN-09 测试卡，码径同源故单 SEND 覆盖）：非分享 action 恒空列表。
+    // 声明型推断（val uri: Uri? = ...）非 reified 扩展——不赌 core-ktx 传递在位。
+    @Suppress("DEPRECATION") // plan 明确许用 deprecated getParcelableExtra（API33+ 标记
+    // 弃用但全 API 面保留；IntentCompat 形需 androidx.core≥1.10 编译期实证，不赌）
+    private fun extractShareUris(intent: Intent?): List<String> {
+        if (intent == null) return emptyList()
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+            return emptyList()
+        }
+        val uris = ArrayList<Uri>()
+        if (action == Intent.ACTION_SEND_MULTIPLE) {
+            // 禁 getStringArrayListExtra：EXTRA_STREAM 是 Parcelable ArrayList<Uri>，
+            // String 强转的 ClassCastException 会被吞成静默空列表
+            val list: ArrayList<Uri>? = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            if (list != null) uris.addAll(list)
+        } else {
+            val uri: Uri? = intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            if (uri != null) uris.add(uri)
+        }
+        return uris.map { it.toString() }
+    }
+
+    // AN-08 T6（C9）冷臂拉取件：**恒 resolve 不 reject**（无 pending=空数组——JS 侧
+    // 判空收敛）；拉后即清（pendingShare 置 null，重复拉取得空数组=二次拉取断言锚）。
+    // 方法名钉死 snake_case：PluginHandle 按 method.name 反射分派（Rust 侧
+    // run_mobile_plugin("take_pending_share") 逐字对名）。
+    @Command
+    fun take_pending_share(invoke: Invoke) {
+        val res = JSObject()
+        // 局部 val 先钉 List<String>：elvis+空列表内联进 JSONArray 重载构造器时类型
+        // 变量 T 推断不收敛（本机 280:51 编译实证）
+        val uris: List<String> = pendingShare ?: emptyList()
+        res.put("uris", JSONArray(uris))
+        pendingShare = null
+        invoke.resolve(res)
     }
 }

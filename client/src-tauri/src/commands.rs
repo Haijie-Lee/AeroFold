@@ -993,6 +993,63 @@ pub fn fgs_cancel_listen(
     Ok(()) // 桌面无 FGS 回流面（TS 侧 isMobile 闸本就不调；空操作幂等）
 }
 
+// ---- AN-08 T6（C9）：分享入口双臂——热通道注册 + 冷臂 pending 拉取代理 ----
+
+/// take_pending_share Kotlin 回包形（JSObject{uris} serde 对收）：无 pending =
+/// 空数组（Kotlin 恒 resolve 不 reject——pull 设计杀队列竞争）。定义在 commands.rs
+/// （非 mobile_bridge.rs——后者仅 cfg(android) 编译，本类型双 cfg 命令臂共用）。
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct SharePendingResp {
+    pub uris: Vec<String>,
+}
+
+/// share-intent 回流监听注册（C9 热臂）：复刻 fgs_cancel_listen 同形，event 硬编码
+/// "share-intent"（Kotlin trigger 同名对收）。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn share_intent_listen(
+    app: tauri::AppHandle,
+    channel: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<(), CmdError> {
+    #[derive(serde::Serialize)]
+    struct RegisterReq {
+        event: &'static str,
+        handler: tauri::ipc::Channel<serde_json::Value>,
+    }
+    crate::mobile_bridge::register_listener(
+        &app,
+        RegisterReq {
+            event: "share-intent",
+            handler: channel,
+        },
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub fn share_intent_listen(
+    _app: tauri::AppHandle,
+    _channel: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<(), CmdError> {
+    Ok(()) // 桌面无分享 intent 面（TS 侧 isMobile 闸本就不调；空操作幂等）
+}
+
+/// 冷臂 pending 拉取代理（C9）：复刻 notif_permission_request 双 cfg app 命令形——
+/// plugin: 直调实证死路（上行注释：「plugin:aerofold-bridge|* 走插件 ACL 无权限
+/// 清单=Plugin not found」，T7② CDP 判例）。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn share_pending_take(app: tauri::AppHandle) -> Result<SharePendingResp, CmdError> {
+    crate::mobile_bridge::take_pending_share(&app)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub fn share_pending_take(_app: tauri::AppHandle) -> Result<SharePendingResp, CmdError> {
+    // 桌面恒空数组（无冷臂面；TS 侧 isMobile 闸本就不调）
+    Ok(SharePendingResp { uris: Vec::new() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

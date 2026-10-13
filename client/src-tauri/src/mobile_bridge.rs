@@ -160,3 +160,15 @@ pub fn register_listener(
         .run_mobile_plugin::<()>("registerListener", req)
         .map_err(invoke_err)
 }
+
+/// take_pending_share 调用面（AN-08 T6 冷臂）：Kotlin 恒 resolve JSObject{uris}
+/// （无 pending=空数组不 reject），拉后即清（pull 设计——JS 就绪前 trigger 必丢，
+/// 冷存由 JS 主动拉取，杀队列竞争）。方法名 snake_case 逐字对 Kotlin @Command。
+pub fn take_pending_share(
+    app: &tauri::AppHandle,
+) -> Result<crate::commands::SharePendingResp, CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<crate::commands::SharePendingResp>("take_pending_share", ())
+        .map_err(invoke_err)
+}

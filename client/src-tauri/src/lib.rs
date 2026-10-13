@@ -212,6 +212,10 @@ pub fn run() {
             // authority.rs "Plugin not found" 拦——漏注册=command not found）
             commands::notif_permission_request,
             commands::fgs_cancel_listen,
+            // AN-08 T6（C9）：分享双臂（share-intent 热通道注册 + 冷臂 pending 拉取
+            // 代理——plugin: 直调实证死路，上行 T7② 注释同判例；漏注册=command not found）
+            commands::share_intent_listen,
+            commands::share_pending_take,
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）

@@ -149,6 +149,9 @@ export function SendScreen() {
   const clearFiles = useSenderStore((s) => s.clearFiles);
   const setKeyInput = useSenderStore((s) => s.setKeyInput);
   const setNeedConfirm = useSenderStore((s) => s.setNeedConfirm);
+  // AN-08 T6（C13）：分享落地标记位——shareBridge 进件成功置 true；一次性消费语义
+  // 经 navGo 清除臂实现（切走再回来即不显示）
+  const viaShare = useSenderStore((s) => s.viaShare);
 
   const receiverOnline = useSessionStore((s) => s.receiverOnline);
   const sessionState = useSessionStore((s) => s.state);
@@ -416,6 +419,15 @@ export function SendScreen() {
       <div className="af-page-desc">
         拖入文件 → 输入接收端密钥 → 对端在线才能发送。单次最多 9 个文件。
       </div>
+
+      {/* AN-08 T6（C9+C13）：share_landing 确认行——「N 个文件 · 合计 X → 已入发送
+          清单」；件 = af-list-row-sub（card-desc role 的 impl 映射，T3 批 GC2 同值
+          token 引用先例）；files 空（用户已清空）不渲染空数字面 */}
+      {viaShare && files.length > 0 && (
+        <div className="af-list-row-sub" role="status">
+          {files.length} 个文件 · 合计 {formatBytes(totalSize)} → 已入发送清单
+        </div>
+      )}
 
       <div className="af-g13">
         <div>

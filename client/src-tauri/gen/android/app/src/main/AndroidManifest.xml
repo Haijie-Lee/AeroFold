@@ -29,6 +29,15 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- AN-08 T6（C9/D-C）：分享入口（SRS FR-11.5）——SEND/SEND_MULTIPLE 双
+                 action + 任意 MIME；与 launcher filter 并列新块（系统分享 sheet 可选
+                 AeroFold）。mimeType="*/*" 必带：无 data 限制的 filter 不匹配带类型 intent -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <provider

@@ -32,6 +32,7 @@ import {
 } from "./lib/api/invoke";
 import * as autoResume from "./lib/autoResume";
 import { initFgsBridge } from "./lib/fgsBridge";
+import { initShareBridge } from "./lib/shareBridge";
 import { connectWS } from "./lib/api/ws";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
@@ -467,6 +468,16 @@ function FgsBridge(): null {
   return null;
 }
 
+/* AN-08 T6（C9）：分享落地桥（SEND/SEND_MULTIPLE 双臂→发送清单，shareBridge.ts
+   链注释为准）。挂载一次幂等（initShareBridge 自带 started 闸）；闸形同 FgsBridge。 */
+function ShareBridge(): null {
+  useEffect(() => {
+    if (!isTauri()) return;
+    initShareBridge();
+  }, []);
+  return null;
+}
+
 /* ---- U-R-03 T1（C-2/F2）：密钥轮换暂停桥 ----
    KeyringPauseBridge：Rust 后台循环读不到 TS store（跨语言态），此桥把「会话忙」
    投影到壳内 AtomicBool——incomingRequest≠null（待确认弹窗在案）或 state=="transferring"
@@ -641,6 +652,7 @@ export default function App() {
       <RecvBridge />
       <PresenceResumeBridge />
       <FgsBridge />
+      <ShareBridge />
       <KeyringPauseBridge />
       <PendingFlashBridge />
       <NotificationBridge />
