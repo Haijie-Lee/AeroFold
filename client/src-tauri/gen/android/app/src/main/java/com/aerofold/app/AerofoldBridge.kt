@@ -245,7 +245,9 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
     // 回调在框架线程、@Command 在 IPC 线程），变化才 trigger("network-metered-changed")
     // ——JS 侧只消费 unmetered→metered 臂，Kotlin 恒报双向往返不筛方向（筛在 JS）。
     // registerDefaultNetworkCallback 挂 onCapabilitiesChanged（覆盖 VPN/WiFi↔蜂窝全
-    // 切换形态；onAvailable 首个网络就绪也会带能力帧，同一回读路径）。
+    // 切换形态；onAvailable 首个网络就绪也会带能力帧，同一回读路径）。审查 R3 修：
+    // 回读单源=isActiveNetworkMetered（与 T1/T2 探测同源——NOT_METERED 能力反读在
+    // 省电模式/策略覆盖场景可与 isActiveNetworkMetered 分叉；回调闭包捕获 cm 直读）。
     // 未监听时 trigger 无消费者 = 吞失败纪律（fgs-cancel 判例同款）；watch 幂等
     // （已注册直接 resolve，重复注册 NetworkCallback 会 crash——每 callback 实例
     // 一次 unregister/register 是合法的，但重复注册同实例抛异常，故闸住）。
@@ -269,10 +271,8 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
                     network: android.net.Network,
                     networkCapabilities: android.net.NetworkCapabilities
                 ) {
-                    val metered = !networkCapabilities.hasCapability(
-                        android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
-                    )
-                    reportMeteredChange(metered)
+                    // 只借能力帧当变更信号，值仍取 isActiveNetworkMetered 单源（R3）
+                    reportMeteredChange(cm.isActiveNetworkMetered)
                 }
             })
             netWatchRegistered = true

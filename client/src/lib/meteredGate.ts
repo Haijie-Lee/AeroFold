@@ -74,8 +74,11 @@ export function shouldGateMetered(hint: CostHint): boolean {
   return hint.metered || !hint.known;
 }
 
-/** 发送闸：返回 true=放行（直通或用户确认「仅本次」），false=用户取消（中止不发）。 */
-export async function gateMeteredSend(estimatedBytes: number): Promise<boolean> {
+/** 发送闸：返回 true=放行（直通或用户确认「仅本次」），false=用户取消（中止不发）。
+    estimatedBytes=null=无字节先验源（自动续传腿只有 paths 档）——文案改「未知」诚实
+    面，禁伪造 0（G 纪律禁伪造同源）。审查 R1 修：四调用点同此一闸（App.tsx
+    SendBridge/SessionCard 续传/SenderHistoryScreen 历史/autoResume 自动腿）。 */
+export async function gateMeteredSend(estimatedBytes: number | null): Promise<boolean> {
   let hint: CostHint;
   try {
     hint = await networkCostHint();
@@ -85,9 +88,13 @@ export async function gateMeteredSend(estimatedBytes: number): Promise<boolean> 
     hint = { metered: true, known: false };
   }
   if (!shouldGateMetered(hint)) return true;
+  const est =
+    estimatedBytes !== null
+      ? `本次发送预估流量 ≈ ${formatBytes(estimatedBytes)}`
+      : "本次发送预估流量未知（按会话剩余清单计）";
   return confirmMetered({
     title: "计量网络传输确认",
-    description: `当前网络按流量计费。本次发送预估流量 ≈ ${formatBytes(estimatedBytes)}；确认仅对本次生效。`,
+    description: `当前网络按流量计费。${est}；确认仅对本次生效。`,
     confirmLabel: "继续发送（仅本次）",
     cancelLabel: "暂不发送",
   });
@@ -154,10 +161,15 @@ function onMeteredObservation(metered: boolean): void {
     if (!cancel) return; // 继续传输：零动作（不暂停——在飞 pause 语义双侧不存在，KI）
     const cur = useSessionStore.getState();
     if (cur.sessionId === null) return;
-    // 方向判据沿 SessionCard：recvProgress 非空=接收线（answer 取消流），否则发送线
-    //（FGS cancel 同款吞失败——既有 cancel 流幂等，陈旧 id 无害）
-    if (cur.recvProgress !== null) void answerCancel(cur.sessionId).catch(() => {});
-    else void sendCancel(cur.sessionId).catch(() => {});
+    // 方向判据（审查 R2 修）：recvProgress 残留 non-null 贯穿 send 会话（recv 完成后
+    // 也不清位——App.tsx session-done 保留对象），裸 `!== null` 会把发送在飞误入
+    // answerCancel（false 被 catch 吞=假取消）。done=false 才是在飞接收判据。
+    // 对照：SessionCard:248 同款裸真值判据=先在项（gate 件记对照，不随本批修）。
+    if (cur.recvProgress !== null && !cur.recvProgress.done) {
+      void answerCancel(cur.sessionId).catch(() => {});
+    } else {
+      void sendCancel(cur.sessionId).catch(() => {});
+    }
   });
 }
 

@@ -26,6 +26,7 @@ import {
   toCmdError,
   type PendingRecvFile,
 } from "./api/invoke";
+import { gateMeteredSend } from "./meteredGate";
 import { useSessionStore } from "../state/store";
 
 /** 双腿共用判重闸（键=session_id；同一会话对本机只有一个角色，键空间不相交）。 */
@@ -139,6 +140,11 @@ export function onResumeState(sessionId: string): void {
       const base = await getServerBase();
       const offer = await fetchRelayOffer(base, sessionId);
       const strict = (await getSettings()).strict_direct;
+      // AN-11 审查 R1 修（FR-9.16）：自动腿与手动腿同闸——否则「计量网手动拒绝→
+      // resume.state 到达→无闸自动起跑」= 用户刚拒绝的传输自动复活。无字节先验
+      // （paths 档无 size 面）→ null 诚实文案；取消=暂缓（下个 resume.state 再问，
+      // R25 禁会话级豁免——反复确认即 SRS 处方）。
+      if (!(await gateMeteredSend(null))) return;
       await sendStart({
         session_id: sessionId,
         ticket: offer.ticket,
@@ -158,14 +164,12 @@ export function onResumeState(sessionId: string): void {
       sendAttempts.set(sessionId, Date.now()); // 失败记窗（60s 防自旋）
       const e = toCmdError(err);
       // G4：只取 code 不取 message（message 可内嵌绝对路径）
-      useSessionStore
-        .getState()
-        .set({
-          resumeHint:
-            e.code === "SourceLost"
-              ? "自动续传失败：源文件缺失，请到发送页重新选择"
-              : `自动续传失败：${e.code}`,
-        });
+      useSessionStore.getState().set({
+        resumeHint:
+          e.code === "SourceLost"
+            ? "自动续传失败：源文件缺失，请到发送页重新选择"
+            : `自动续传失败：${e.code}`,
+      });
     } finally {
       resuming.delete(sessionId);
     }

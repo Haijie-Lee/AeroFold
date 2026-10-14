@@ -38,9 +38,9 @@ struct Prog {
     /// (leg, file_id) → (acked_chunks, total_chunks)：载荷 acked_in_file/total_in_file
     /// 是**分片数**不是字节（SafePayload C-3/F8 表逐字）——旧版拿分片数除字节 total
     /// 恒 0%（F-AN09-6 根因：40MB/8MiB 分片=5 片，5×100/41943040=0）。字节面 =
-    /// Σacked/Σtotal × total_bytes 折算（App.tsx ackedChunks 同款近似；终值由
-    /// send-report bytes_confirmed 校正，通知面允许近似）。leg 0=send 1=recv（事件无
-    /// session_id——SafePayload 纪律；并发多会话同 file_id 时取 max 为近似）。
+    /// Σacked/Σtotal × total_bytes 折算（App.tsx ackedChunks 同款近似；本累计面无
+    /// send-report 校正臂，尾片 acked==total 时恰收敛全量=自正）。leg 0=send 1=recv
+    /// （事件无 session_id——SafePayload 纪律；并发多会话同 file_id 时取 max 为近似）。
     files: BTreeMap<(u8, u8), (u64, u64)>,
 }
 

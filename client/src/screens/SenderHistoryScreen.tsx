@@ -14,6 +14,7 @@ import {
   type HistoryItem,
 } from "../lib/api/invoke";
 import { formatBytes, formatTime, pathTypeLabel, shortId } from "../lib/format";
+import { gateMeteredSend } from "../lib/meteredGate";
 import { codeText, phaseText } from "../lib/copy";
 
 /* 传输历史屏：真数据（UR-02）——GET /api/v1/history 经 invoke，401 重签内建；
@@ -122,6 +123,9 @@ export function SenderHistoryScreen() {
         const base = await getServerBase();
         const offer = await fetchRelayOffer(base, s.session_id);
         const strict = (await getSettings()).strict_direct;
+        // AN-11 审查 R1 修（FR-9.16）：历史「继续发送」与 SessionCard 续传同闸同语义
+        //（四调用点收口第三处）；预估=剩余字节（HistoryItem 档案 total-transferred 差值）
+        if (!(await gateMeteredSend(Math.max(0, s.total_bytes - s.transferred_bytes)))) return;
         await sendStart({
           session_id: s.session_id,
           ticket: offer.ticket,
