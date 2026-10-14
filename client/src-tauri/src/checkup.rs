@@ -8,12 +8,28 @@ pub use aerofold_core::checkup::*;
 use crate::commands::{self, CmdError};
 use tauri::Emitter;
 
-/// network_cost_hint 壳（契约签名逐字：无入参无 Result——降级在值域内表达）。
-#[tauri::command]
-pub fn network_cost_hint() -> CostHint {
+/// network_cost_hint 壳（契约签名逐字：无 Result——降级在值域内表达；AN-11 T1 注入
+/// `app: tauri::AppHandle` 框架参——Kotlin 桥取 ConnectivityManager 必经 AppHandle，
+/// 前端 invoke("network_cost_hint") 零参契约零变）。`(async)` 标记 = 同步 fn 跑专用
+/// 线程（tauri v2 语义）：android 臂含阻塞式 Kotlin 桥调用，禁占主线程。
+/// cfg 臂形钉死（裁定 R1-F3）：android 臂 `target_os="android"` 与 None 臂
+/// `all(not(windows), not(target_os="android"))` 互斥——裸 not(windows) 与 android
+/// 臂并列会在 android 上双真，let 遮蔽/重定义必炸。
+#[tauri::command(async)]
+// app 仅 android 臂消费（桌面 Windows 走 FFI/其余 None 臂）——桌面目标 unused 静默
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+pub fn network_cost_hint(app: tauri::AppHandle) -> CostHint {
     #[cfg(windows)]
     let raw = windows_cost_hint_raw();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    // AN-11 T1：isActiveNetworkMetered → 映射核复用（Some(2)=metered→(true,true)/
+    // Some(1)→(false,true)——Android 检测面二值确定，禁产 (true,false) 未知态）；
+    // 桥失败 None = 降级恒确认（checkup 哲学同源）
+    let raw: Option<u8> =
+        crate::mobile_bridge::network_metered(&app)
+            .ok()
+            .map(|m| if m { 2 } else { 1 });
+    #[cfg(all(not(windows), not(target_os = "android")))]
     let raw: Option<u8> = None;
     cost_hint_from_raw(raw)
 }

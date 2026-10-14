@@ -21,6 +21,7 @@ import {
   toCmdError,
 } from "../../lib/api/invoke";
 import { formatBytes, maskSids } from "../../lib/format";
+import { gateMeteredSend } from "../../lib/meteredGate";
 // 仅导 codeText：phaseText 禁连带——:219 局部 const phaseText 同名遮罩（UI-03 T2 import 限定）
 import { codeText } from "../../lib/copy";
 
@@ -154,6 +155,11 @@ export default function SessionCard() {
         const base = await getServerBase();
         const offer = await fetchRelayOffer(base, sessionId);
         const strict = (await getSettings()).strict_direct;
+        // AN-11 T2：续传路径同闸（FR-9.16「一切产生流量的操作」堵漏——F2 修正锚，
+        // 与 App.tsx SendBridge 同一闸函数）：预估=剩余字节（paused 卡 progress 帧保有
+        // total/sent 差值）；取消=停留 paused 不发（零 store 副作用）
+        if (!(await gateMeteredSend(Math.max(0, progress.total_bytes - progress.bytes_sent))))
+          return;
         await sendStart({
           session_id: sessionId,
           ticket: offer.ticket,
@@ -386,7 +392,14 @@ export default function SessionCard() {
             {/* 引擎变体码判别行（PC-02 GUI 验收实证：失败卡无详情抹掉唯一判别信息
                 ——lastReason 为变体名级错误码（G4），STRICT 三分类外的码原样小字直显） */}
             {state === "failed" && lastReason !== null && !lastReason.startsWith("重试中") && (
-              <div className="af-mono" style={{ fontSize: "var(--fs-11)", color: "var(--color-state-danger)", marginTop: "4px" }}>
+              <div
+                className="af-mono"
+                style={{
+                  fontSize: "var(--fs-11)",
+                  color: "var(--color-state-danger)",
+                  marginTop: "4px",
+                }}
+              >
                 {lastReason}
               </div>
             )}

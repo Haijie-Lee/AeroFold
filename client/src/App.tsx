@@ -33,6 +33,7 @@ import {
 import * as autoResume from "./lib/autoResume";
 import { initFgsBridge } from "./lib/fgsBridge";
 import { initShareBridge } from "./lib/shareBridge";
+import { gateMeteredSend, initMeteredWatch } from "./lib/meteredGate";
 import { connectWS } from "./lib/api/ws";
 import { SendScreen } from "./screens/SendScreen";
 import { ReceiveScreen } from "./screens/ReceiveScreen";
@@ -50,6 +51,7 @@ import { MobileBottomNav } from "./components/ui/MobileBottomNav";
 import ConnectionBanner from "./components/ui/ConnectionBanner";
 import Onboarding from "./components/ui/Onboarding";
 import AwaitingConsentDialog from "./components/session/AwaitingConsentDialog";
+import MeteredPromptDialog from "./components/ui/MeteredPromptDialog";
 import PresenceIndicator from "./components/ui/PresenceIndicator";
 import SideInfo from "./components/ui/SideInfo";
 
@@ -239,6 +241,12 @@ function SendBridge(): null {
         const strict = (await getSettings()).strict_direct;
         const status = await sendStatus(sessionId);
         if (status !== "idle") return;
+        // AN-11 T2：发送前计量闸（FR-11.12 前半，全断点）——同一闸函数 SessionCard
+        // 续传路径同款；(metered=true 含未知态)→弹（取消=中止不发 return 零副作用），
+        // (false,true)→直通。预估=Σ file.size（Tauri drop 载荷 size 0 占位面以
+        // session-started total_bytes 权威值为准，此处清单现值为最佳先验）
+        const estBytes = files.reduce((n, f) => n + f.size, 0);
+        if (!(await gateMeteredSend(estBytes))) return;
         await sendStart({
           session_id: sessionId,
           ticket: relayOffer.ticket,
@@ -309,10 +317,11 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files_verified: 0,
           done: false,
           bytes_total: 0, // 引擎无源期占 0：UI 侧 0=隐藏字节面（store.ts Fix-4 注记）
+          total_bytes_hint: p.total_bytes, // AN-11 T3：清单总字节先验（计量弹窗剩余面）
           files: {}, // 单文件粒度面（T4/C-6）随会话起清——防跨会话串扰（SendBridge ackedChunks 同纪律）
         },
         lastReason: null,
-        lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同步
+        lastRetryAfter: null, // 批 0 T2（C-12）：清除点与 lastReason 同点
         lastLocalNetHint: false, // LAN-02 P1：清除点与 lastReason 同点
       });
       break;
@@ -333,6 +342,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files_verified: st.recvProgress?.files_verified ?? 0,
           done: false,
           bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
+          total_bytes_hint: st.recvProgress?.total_bytes_hint ?? 0, // AN-11 T3 先验：沿用已落档值
           files,
         },
       });
@@ -354,6 +364,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           files_verified: (st.recvProgress?.files_verified ?? 0) + 1,
           done: false,
           bytes_total: st.recvProgress?.bytes_total ?? 0, // 载荷无字节面：沿用已落档值
+          total_bytes_hint: st.recvProgress?.total_bytes_hint ?? 0, // AN-11 T3 先验：沿用已落档值
           files,
         },
       });
@@ -371,6 +382,7 @@ function onRecvEventPayload(p: RecvEventPayload): void {
           done: true,
           // 接收总字节落档（终审 Fix-4）：SessionCard completed 字节面唯一 recv 源
           bytes_total: p.bytes_total,
+          total_bytes_hint: st.recvProgress?.total_bytes_hint ?? 0, // AN-11 T3 先验：沿用已落档值
           files: st.recvProgress?.files ?? {},
         },
       });
@@ -474,6 +486,17 @@ function ShareBridge(): null {
   useEffect(() => {
     if (!isTauri()) return;
     initShareBridge();
+  }, []);
+  return null;
+}
+
+/* AN-11 T3：计量切换侦测桥（回调桥优先 mobile/轮询兜底 desktop——meteredGate.ts
+   选型注释为准）。全断点常驻（T2 同裁定），挂载一次幂等（initMeteredWatch 自带
+   started 闸）；浏览器/demo 零进（isTauri 闸，FgsBridge 同形）。 */
+function MeteredSwitchBridge(): null {
+  useEffect(() => {
+    if (!isTauri()) return;
+    initMeteredWatch();
   }, []);
   return null;
 }
@@ -647,17 +670,21 @@ export default function App() {
   return (
     <div>
       {/* T3 触发闸 + send-event 桥 + recv-event 桥 + 自动续传桥 + 密钥轮换暂停桥 +
-          系统通知桥 + 托盘闪烁桥 + WS 常驻桥（顶层常驻，无渲染输出） */}
+          系统通知桥 + 托盘闪烁桥 + WS 常驻桥 + 计量切换侦测桥（顶层常驻，无渲染输出；
+          AN-11 T2/T3 计量确认窗本体 = MeteredPromptDialog，AwaitingConsentDialog 同位承接口） */}
       <SendBridge />
       <RecvBridge />
       <PresenceResumeBridge />
       <FgsBridge />
       <ShareBridge />
+      <MeteredSwitchBridge />
       <KeyringPauseBridge />
       <PendingFlashBridge />
       <NotificationBridge />
       {/* U-R-03 漏挂（2026-09-29 真人验收实证）：弹窗本体承接口头注在（:446「此桥只发通知」）但组件从未入树——incomingRequest 就位而窗不现。diag 日志 [dialog] 无反应行即此因 */}
       <AwaitingConsentDialog />
+      {/* AN-11 T2/T3：计量确认窗（FR-11.12 前后半弹窗承接口——ConfirmDialog 既有件） */}
+      <MeteredPromptDialog />
       <WsBridge />
       <PresenceAutoStart />
       <header className="af-header">

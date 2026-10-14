@@ -1050,6 +1050,39 @@ pub fn share_pending_take(_app: tauri::AppHandle) -> Result<SharePendingResp, Cm
     Ok(SharePendingResp { uris: Vec::new() })
 }
 
+/// AN-11 T3：计量切换回流监听注册——复刻 share_intent_listen 同形，event 硬编码
+/// "network-metered-changed"（Kotlin watchNetworkMetered 回调 trigger 同名对收）。
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn network_metered_listen(
+    app: tauri::AppHandle,
+    channel: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<(), CmdError> {
+    #[derive(serde::Serialize)]
+    struct RegisterReq {
+        event: &'static str,
+        handler: tauri::ipc::Channel<serde_json::Value>,
+    }
+    crate::mobile_bridge::register_listener(
+        &app,
+        RegisterReq {
+            event: "network-metered-changed",
+            handler: channel,
+        },
+    )?;
+    // 监听注册后即挂系统回调（重复调幂等——Kotlin 侧 netWatchRegistered 闸）
+    crate::mobile_bridge::watch_network_metered(&app)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub fn network_metered_listen(
+    _app: tauri::AppHandle,
+    _channel: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<(), CmdError> {
+    Ok(()) // 桌面无回调桥（切换侦测走 TS 轮询兜底；isMobile 闸本就不调）
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

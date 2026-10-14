@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- AN-11 T1（裁定 F1）：计量探测地基——isActiveNetworkMetered/
+         registerDefaultNetworkCallback 均 Requires Permission ACCESS_NETWORK_STATE
+         （缺则 SecurityException 整层不可达）；安装期权限零交互 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

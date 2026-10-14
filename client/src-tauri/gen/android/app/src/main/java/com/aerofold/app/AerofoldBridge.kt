@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.webkit.WebView
@@ -46,6 +47,10 @@ class FgsNotifyArgs {
     lateinit var title: String
     lateinit var body: String
     var session_ids: ArrayList<String>? = null
+    // AN-11 T4：进度百分比（0..100 有效；-1=无进度面——进度值恒由 Rust 侧发全量键，
+    // 免缺键时 Kotlin 默认值歧义）。有效即 NotificationCompat.setProgress(100, v, false)
+    // ——通知卡进度条与 contentText 同帧推进（F-AN09-6 根因修复的 Kotlin 半边）
+    var progress: Int = -1
 }
 
 @TauriPlugin
@@ -168,6 +173,11 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle(args.title)
                 .setContentText(args.body)
+                // AN-11 T4（F-AN09-6）：progress∈0..100 才挂进度条——setProgress 在
+                // 通知覆盖更新时可随 contentText 同帧推进（原版从不调 setProgress）
+                .let { b ->
+                    if (args.progress in 0..100) b.setProgress(100, args.progress, false) else b
+                }
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .addAction(0, "取消", cancelPending)
@@ -212,6 +222,75 @@ class AerofoldBridge(private val activity: Activity) : Plugin(activity) {
             )
             invoke.resolve(res)
         }
+    }
+
+    // AN-11 T1：计量探测代理（checkup.rs network_cost_hint android 臂消费）——
+    // ConnectivityManager.isActiveNetworkMetered 二值确定（映射 true→(true,true)/
+    // false→(false,true) 在 Rust 侧 cost_hint_from_raw 收口，本位只回布尔）；
+    // ACCESS_NETWORK_STATE 缺失即 SecurityException → reject（Rust 侧降级恒确认）。
+    @Command
+    fun networkMetered(invoke: Invoke) {
+        try {
+            val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val res = JSObject()
+            res.put("metered", cm.isActiveNetworkMetered)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "network metered query failed", "NETWORK_METERED_FAILED")
+        }
+    }
+
+    // AN-11 T3：计量切换回调桥（registerDefaultNetworkCallback——minSdk 24 达标）。
+    // 能力面变化即回读 isActiveNetworkMetered 比对上次观测（@Volatile 跨线程：
+    // 回调在框架线程、@Command 在 IPC 线程），变化才 trigger("network-metered-changed")
+    // ——JS 侧只消费 unmetered→metered 臂，Kotlin 恒报双向往返不筛方向（筛在 JS）。
+    // registerDefaultNetworkCallback 挂 onCapabilitiesChanged（覆盖 VPN/WiFi↔蜂窝全
+    // 切换形态；onAvailable 首个网络就绪也会带能力帧，同一回读路径）。
+    // 未监听时 trigger 无消费者 = 吞失败纪律（fgs-cancel 判例同款）；watch 幂等
+    // （已注册直接 resolve，重复注册 NetworkCallback 会 crash——每 callback 实例
+    // 一次 unregister/register 是合法的，但重复注册同实例抛异常，故闸住）。
+    @Volatile
+    private var lastMetered: Boolean? = null
+
+    @Volatile
+    private var netWatchRegistered = false
+
+    @Command
+    fun watchNetworkMetered(invoke: Invoke) {
+        try {
+            if (netWatchRegistered) {
+                invoke.resolve()
+                return
+            }
+            val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            lastMetered = cm.isActiveNetworkMetered
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    networkCapabilities: android.net.NetworkCapabilities
+                ) {
+                    val metered = !networkCapabilities.hasCapability(
+                        android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED
+                    )
+                    reportMeteredChange(metered)
+                }
+            })
+            netWatchRegistered = true
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "network watch failed", "NETWORK_WATCH_FAILED")
+        }
+    }
+
+    // 回调线程 → 事件桥：值变化才 trigger（高频 onCapabilitiesChanged 降噪）；
+    // lastMetered 读改写竞态最坏多 trigger 一次同值帧，JS 侧幂等无害。
+    private fun reportMeteredChange(metered: Boolean) {
+        val prev = lastMetered
+        lastMetered = metered
+        if (prev == metered) return
+        val payload = JSObject()
+        payload.put("metered", metered)
+        trigger("network-metered-changed", payload)
     }
 
     // 通知取消按钮回流（事件桥双向 Kotlin→JS）：trigger 到 registerListener 注册的

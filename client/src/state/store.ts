@@ -135,6 +135,9 @@ export interface RecvProgress {
   // completed 字节面唯一 recv 源——send 线 progress 对接收线恒 0（0B 卡根因）；
   // 0=引擎无源，UI 隐藏字节数（禁伪造 0B）
   bytes_total: number;
+  // 会话清单总字节先验（AN-11 T3）：session-started 载荷 total_bytes 落档（bytes_total
+  // 语义不动——终值校正面独占），计量切换弹窗「预估剩余流量」唯一 recv 源；渲染零消费
+  total_bytes_hint: number;
   // 单文件粒度位（U-R-03 T4，C-6/F14）：file_id → 该文件分片计数+校验态；分片字段名
   // 逐字对齐 recv_answer.rs file-progress 载荷（acked_in_file/total_in_file）。
   // SessionCard 每文件行与总进度（Σ 分片占比）唯一数据源；载荷无文件名/字节面（G4），

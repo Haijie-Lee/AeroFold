@@ -10,7 +10,8 @@
 //! - `copyContentUri`：SAF URI → dest 流拷贝（GC-A7 picked 副本落地的唯一写手）；
 //! - `openDir`：文件管理器 intent（CTR-A6 open_recv_dir 移动臂；best-effort，
 //!   失败显式 reject 禁假装成功——GC-A5）。
-//! （T3 起另有 FGS 起停/通知/WakeLock 命令入本类，CTR-A3 命令面清单为准。）
+//! （T3 起另有 FGS 起停/通知/WakeLock 命令入本类，CTR-A3 命令面清单为准；
+//! AN-11 增 networkMetered/watchNetworkMetered——计量探测与切换回调代理。）
 
 use std::path::Path;
 
@@ -111,14 +112,19 @@ struct NotifyReq<'a> {
     title: &'a str,
     body: &'a str,
     session_ids: &'a [String],
+    /// AN-11 T4：进度百分比（0..100 有效；-1=无进度面）。键恒发全量（免缺键时
+    /// Kotlin @InvokeArg 默认值歧义——AN-08 T6 D2 类型面教训同族）。
+    progress: i32,
 }
 
-/// notifyUpdate：同 ID 覆写持久通知（取消按钮载荷=session_ids 控制面）。
+/// notifyUpdate：同 ID 覆写持久通知（取消按钮载荷=session_ids 控制面；progress 有效
+/// 时 Kotlin NotificationCompat.setProgress 同帧推进——F-AN09-6 修复链）。
 pub fn notify_update(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
     session_ids: &[String],
+    progress: i32,
 ) -> Result<(), CmdError> {
     app.state::<BridgeState>()
         .0
@@ -128,6 +134,7 @@ pub fn notify_update(
                 title,
                 body,
                 session_ids,
+                progress,
             },
         )
         .map_err(invoke_err)
@@ -145,6 +152,32 @@ pub fn request_notif_permission(app: &tauri::AppHandle) -> Result<bool, CmdError
         .0
         .run_mobile_plugin::<NotifPermResp>("requestNotifPermission", ())
         .map(|r| r.granted)
+        .map_err(invoke_err)
+}
+
+#[derive(serde::Deserialize)]
+struct NetworkMeteredResp {
+    metered: bool,
+}
+
+/// networkMetered 调用面（AN-11 T1）：ConnectivityManager.isActiveNetworkMetered 代理
+/// （checkup.rs network_cost_hint android 臂消费——二值确定，方向筛在 Rust 映射核）。
+/// 阻塞式：仅 checkup 壳 `#[tauri::command(async)]` 线程调（禁占主线程/async worker）。
+pub fn network_metered(app: &tauri::AppHandle) -> Result<bool, CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<NetworkMeteredResp>("networkMetered", ())
+        .map(|r| r.metered)
+        .map_err(invoke_err)
+}
+
+/// watchNetworkMetered 调用面（AN-11 T3）：registerDefaultNetworkCallback 注册面。
+/// Kotlin 侧值变化 trigger("network-metered-changed")→JS Channel（网络切换侦测为
+/// 回调桥优先形，裁定钉死；幂等注册）。阻塞式：调用方走线程（fgs_start 同判）。
+pub fn watch_network_metered(app: &tauri::AppHandle) -> Result<(), CmdError> {
+    app.state::<BridgeState>()
+        .0
+        .run_mobile_plugin::<()>("watchNetworkMetered", ())
         .map_err(invoke_err)
 }
 

@@ -216,6 +216,9 @@ pub fn run() {
             // 代理——plugin: 直调实证死路，上行 T7② 注释同判例；漏注册=command not found）
             commands::share_intent_listen,
             commands::share_pending_take,
+            // AN-11 T3：计量切换回流注册（回调桥注册+watchNetworkMetered 幂等挂起；
+            // 漏注册=command not found）
+            commands::network_metered_listen,
             // UR-04：托盘闪烁桥（pending 投影→lib.rs TRAY_PENDING，纯置位幂等）
             commands::pending_flash_set,
             // UR-05：会话完成上报（收端 session-done 钩子消费——漏注册=command not found）
