@@ -10,6 +10,8 @@ import {
   useSenderStore,
   useSessionStore,
   type EndId,
+  type RelayOffer,
+  type SenderFile,
   type ViewId,
 } from "./state/store";
 import {
@@ -197,6 +199,13 @@ function onSendEventPayload(p: SendEventPayload): void {
 // sendStatus 窗口内的并发 start 去重；Rust start_send 再入防护为最后防线。
 const startingSends = new Set<string>();
 
+// KI-059① 灭弧标记（审查 Important#1 / Ruling 2026-10-17 方案 a）：预检回收条目时
+// removeFiles 改写 store files 必致触发闸 effect 因 deps [relayOffer, files] 重入——
+// 不拦则存活项在用户零再动作下被自动续发（计量态还会在提示后弹计量窗），与
+// 「请重新选件」文案直接矛盾。记下回收时的 offer+回收后 files 引用，下轮 effect
+// 引用相等即一击早退；语义=只灭 removeFiles 自己引起的那一次重入。
+let arcSuppressed: { offer: RelayOffer; files: SenderFile[] } | null = null;
+
 function SendBridge(): null {
   const relayOffer = useSessionStore((s) => s.relayOffer);
   const files = useSenderStore((s) => s.files);
@@ -224,6 +233,13 @@ function SendBridge(): null {
   // 发送端不动，接收端确认链属接收端程序
   useEffect(() => {
     if (!isTauri() || relayOffer === null || relayOffer.role !== "host") return;
+    // 灭弧臂（审查 Important#1）：removeFiles 引起的那一次重入（同 offer + 回收后
+    // files 引用相等）一击不发；标记失配（用户变更清单产生新引用 / 新 pair 换新
+    // offer）即自清放行——手动再发路径零锁死。
+    if (arcSuppressed !== null) {
+      if (arcSuppressed.offer === relayOffer && arcSuppressed.files === files) return;
+      arcSuppressed = null;
+    }
     const paths: string[] = [];
     for (const f of files) {
       if (f.abs_path === undefined) return; // 混入无路径项（如壳内 file input 拾取）→ 整批不触发
@@ -255,6 +271,10 @@ function SendBridge(): null {
         if (missing.length > 0) {
           useSenderStore.getState().removeFiles(missing);
           useSenderStore.getState().setShareNotice("源已失效，请重新选件（清单已移除失效文件）");
+          // 灭弧（Ruling 2026-10-17 方案 a，审查 Important#1）：removeFiles 必致本
+          // effect deps 重入，取回收后的 files 新引用记一次性标记——下轮同 offer+同
+          // 引用一击早退，存活项不自动续发；用户再动清单 / 新 pair 到来即失配自清。
+          arcSuppressed = { offer: relayOffer, files: useSenderStore.getState().files };
           return;
         }
         // AN-11 T2：发送前计量闸（FR-11.12 前半，全断点）——同一闸函数 SessionCard
