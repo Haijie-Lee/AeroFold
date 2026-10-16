@@ -69,3 +69,24 @@ dependencies {
 }
 
 apply(from = "tauri.build.gradle.kts")
+
+// KI-061 冷启白屏自愈补丁挂载点。时序实证（2026-10-17 T7 探针+构建复盘）：codegen 不发生在
+// preBuild 之前，而在 gradle 图中段——rust 插件的 BuildTask 调 `tauri android android-studio-script`
+// 全量重写生成 Kotlin（见 buildSrc RustPlugin.kt/BuildTask.kt），preBuild 时点的补丁会在编译前
+// 被抹掉（实测生成物 mtime 05:37 晚于 preBuild、内容无补丁）。故取双时序约束：rustBuild* 完成
+// 后（finalizedBy）且 compile*Kotlin 前（dependsOn）运行幂等补丁脚本
+// client/scripts/patch-webview-client.mjs（已补丁则哨兵跳过），保证当次 APK 即含补丁。
+val patchGeneratedKotlin by tasks.registering {
+    doLast {
+        exec {
+            // node 必在 PATH（构建本身经 tauri CLI/npm 发起，gradle 继承同环境）
+            commandLine("node", file("../../../../scripts/patch-webview-client.mjs").absolutePath)
+        }
+    }
+}
+tasks.matching { it.name.startsWith("rustBuild") }.configureEach {
+    finalizedBy(patchGeneratedKotlin)
+}
+tasks.matching { it.name.matches(Regex("compile.*Kotlin")) }.configureEach {
+    dependsOn(patchGeneratedKotlin)
+}
