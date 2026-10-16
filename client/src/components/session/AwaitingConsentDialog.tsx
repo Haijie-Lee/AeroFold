@@ -148,12 +148,16 @@ export default function AwaitingConsentDialog() {
   // rejectErr = reject REST 失败提示（UI-8：失败留窗可重试，同 offerError 不清弹窗语义）
   const [pending, setPending] = useState(false);
   const [offerError, setOfferError] = useState<string | null>(null);
+  // KI-059③：accept 链自动重试进行时提示（独立于 offerError——offerError 契约恒为
+  // 错误码过 codeText 映射，等待文案混入会被终败行包壳错显；同锚区域互斥展示）
+  const [retryNote, setRetryNote] = useState<string | null>(null);
   const [rejectErr, setRejectErr] = useState<string | null>(null);
   const decideReal = (accept: boolean) => {
     const req = incomingRequest;
     if (!req || pending) return;
     setPending(true);
     setOfferError(null);
+    setRetryNote(null);
     // 新一次决定开始即清上次 reject 错：成功路径关窗是程序化清位不经 onOpenChange，
     // 只靠关窗清则「失败→重试成功→下一请求」仍带旧错上屏（T2 Minor 同族残留）
     setRejectErr(null);
@@ -220,35 +224,42 @@ export default function AwaitingConsentDialog() {
             err !== null &&
             "message" in err &&
             String((err as { message: unknown }).message).includes("SESSION_EXPIRED");
+          // KI-059③：code 一律从 catch 形参 err 取——offerError 状态在本判定点是陈旧值
+          //（首轮恒 null），用它判码则重试条件恒 false、自动重试静默失效；取码语义照抄
+          // 原 diag 裸块 const c 三行，提出到重试判定点与终败 setOfferError 共用
+          const code =
+            typeof err === "object" && err !== null && "code" in err
+              ? String((err as { code: unknown }).code)
+              : "INTERNAL_ERROR";
           // FI-6 追诊（GUI 验收 2026-10-03）：code 不足以定位失败段（本次实证卡
           // answerStart 中继连接）——diag 补 message 短面（过 maskSids+140 截断；
           // 仅入本机 diag 不上屏，G4 面不变）
           {
-            const c =
-              typeof err === "object" && err !== null && "code" in err
-                ? String((err as { code: unknown }).code)
-                : "INTERNAL_ERROR";
             const m =
               typeof err === "object" && err !== null && "message" in err
                 ? String((err as { message: unknown }).message)
                 : "";
             diagTrace(
-              `[accept] chain err (attempt ${attempt}) code=${c} msg=${maskSids(m).slice(0, 140)}`,
+              `[accept] chain err (attempt ${attempt}) code=${code} msg=${maskSids(m).slice(0, 140)}`,
             );
           }
-          if (attempt === 1 && relayExpired) {
-            await new Promise((r) => setTimeout(r, 2000));
+          // KI-059③ 重写重试条件（原 `attempt === 1 && relayExpired` 仅 SESSION_EXPIRED
+          // 一发重试）：放宽为共 4 发、按码判不按文案串判，建连失败也自动重试；节奏
+          // t=0/2/5/10s——1→2 睡 2s、2→3 睡 3s、3→4 睡 5s；第 4 发失败落终败行
+          if (attempt < 4 && (relayExpired || code === "RELAY_CONNECT_FAILED")) {
+            // 进行时文案落 offerError 同锚展示行；重试期间 pending 仍 true，按钮保持禁用
+            setRetryNote(`等待发送端起跑…（已重试 ${attempt} 次）`);
+            await new Promise((r) =>
+              setTimeout(r, attempt === 1 ? 2000 : attempt === 2 ? 3000 : 5000),
+            );
             continue;
           }
           // G4 对齐（send 线 App.tsx SendBridge catch 同纪律，终审 Fix-3）：禁直显
           // err.message（REST/invoke 报错可含完整 session_id 的 URL 路径/本机路径）——
           // 只取 err.code 短码入 UI（无 code 的 REST fetch Error 落 INTERNAL_ERROR
           // 兜底码，原文只进 console 不上屏；三分类码中文映射在 SessionCard failed 臂）
-          setOfferError(
-            typeof err === "object" && err !== null && "code" in err
-              ? String((err as { code: unknown }).code)
-              : "INTERNAL_ERROR",
-          );
+          setRetryNote(null);
+          setOfferError(code);
           // 不清 incomingRequest：弹窗保持，用户可重试 accept
           break;
         }
@@ -345,6 +356,11 @@ export default function AwaitingConsentDialog() {
                     </div>
                   ))}
                 </div>
+              )}
+              {/* KI-059③：accept 链自动重试进行时提示——渲染点=offerError 同锚展示行；
+                  终败落错误行前已清 retryNote，同一时刻两行互斥不并显 */}
+              {retryNote && (
+                <div style={{ color: "var(--color-state-danger)" }}>{retryNote}</div>
               )}
               {offerError && (
                 <div style={{ color: "var(--color-state-danger)" }}>
