@@ -267,6 +267,8 @@ function SendBridge(): null {
           typeof err === "object" && err !== null && "code" in err
             ? String((err as { code: unknown }).code)
             : "INTERNAL_ERROR";
+        // KI-063③：建连失败落 diag 短串（G4——只码；路径/message 不入 diagTrace）
+        diagTrace(`[send] start err code=${code}`);
         // 批 0 T2（T2-5/C-13）：429 时 Rust CmdError 携带 retry_after_seconds → 透传
         // 入 store 供 SessionCard 展示；不存在（非 number）显式置 null——与终态清除
         // 同义，防上一次会话残留
