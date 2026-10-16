@@ -44,11 +44,13 @@ impl CmdError {
         }
     }
 
-    /// 契约 C-A（KI-063②）：本地可判别面专用码构造——relay 建连失败/源缺失不再并入
-    /// INTERNAL_ERROR，码面由前端 CODE_TEXT 换中文；message 仍承载原样细节（排障面）。
-    pub fn coded(code: impl Into<String>, message: impl Into<String>) -> Self {
+    /// 契约 C-A（KI-063②，plan:69 签名/构造体逐字）：本地可判别面专用码构造——relay
+    /// 建连失败/源缺失不再并入 INTERNAL_ERROR，码面由前端 CODE_TEXT 换中文；message
+    /// 仍承载原样细节（排障面）。code 钉 `&'static str`：错误码必须是编译期常量，
+    /// 运行期拼串从构造面即不可表达（错误码=API 契约的守门线）。
+    pub fn coded(code: &'static str, message: impl Into<String>) -> Self {
         CmdError {
-            code: code.into(),
+            code: code.to_string(),
             message: message.into(),
             retry_after_seconds: None,
         }
