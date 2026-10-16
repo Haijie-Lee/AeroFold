@@ -390,7 +390,8 @@ export default function SessionCard() {
               </div>
             )}
             {/* 引擎变体码判别行（PC-02 GUI 验收实证：失败卡无详情抹掉唯一判别信息
-                ——lastReason 为变体名级错误码（G4），STRICT 三分类外的码原样小字直显） */}
+                ——lastReason 过 codeText 映射（KI-063②：CODE_TEXT 命中换中文，未
+                命中回退原串），STRICT 三分类口径同面统一） */}
             {state === "failed" && lastReason !== null && !lastReason.startsWith("重试中") && (
               <div
                 className="af-mono"
@@ -400,7 +401,7 @@ export default function SessionCard() {
                   marginTop: "4px",
                 }}
               >
-                {lastReason}
+                {codeText(lastReason)}
               </div>
             )}
             {state === "failed" && lastReason === "strict_mode_blocked" && (

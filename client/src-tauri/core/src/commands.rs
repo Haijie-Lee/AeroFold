@@ -43,6 +43,16 @@ impl CmdError {
             retry_after_seconds: None,
         }
     }
+
+    /// 契约 C-A（KI-063②）：本地可判别面专用码构造——relay 建连失败/源缺失不再并入
+    /// INTERNAL_ERROR，码面由前端 CODE_TEXT 换中文；message 仍承载原样细节（排障面）。
+    pub fn coded(code: impl Into<String>, message: impl Into<String>) -> Self {
+        CmdError {
+            code: code.into(),
+            message: message.into(),
+            retry_after_seconds: None,
+        }
+    }
 }
 
 /// 目录解析注入缝（CTR-N2 修订：惰性闭包形）——strict 臂 `?` 原错透传 / upsert 面

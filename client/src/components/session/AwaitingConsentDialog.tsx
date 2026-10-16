@@ -12,6 +12,8 @@ import {
   diagTrace,
 } from "../../lib/api/invoke";
 import { formatBytes, maskSids } from "../../lib/format";
+// KI-063②：offerError 码面过 CODE_TEXT 中文映射（copy.ts 集中单源）
+import { codeText } from "../../lib/copy";
 
 /* 同意弹窗 — Radix 受控，双开窗路径：
    mock 路径 = state==awaiting_consent（fallback.verdict below_floor 推入）+ MOCK 闸，
@@ -346,7 +348,10 @@ export default function AwaitingConsentDialog() {
               )}
               {offerError && (
                 <div style={{ color: "var(--color-state-danger)" }}>
-                  接收链未就绪（{offerError}）——可重试接受
+                  {/* KI-063②：码面过 CODE_TEXT 映射；RELAY_CONNECT_FAILED 按码判
+                      （不按文案串判——映射表改词不破判据）行尾追加受限提示 */}
+                  接收链未就绪（{codeText(offerError)}）——可重试接受
+                  {offerError === "RELAY_CONNECT_FAILED" && "（发送端可能网络受限）"}
                 </div>
               )}
               {rejectErr && (

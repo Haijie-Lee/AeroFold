@@ -489,7 +489,9 @@ pub async fn start_send(
         SendConn::Relay(
             connect_first_available(&relay_urls, &ticket, rate_hint)
                 .await
-                .map_err(CmdError::internal)?,
+                // KI-063②（契约 C-E）：非 strict 臂专用码——全端点重试仍建连失败前端
+                // 才能换「网络受限」文案；strict 臂控制信道仍 CmdError::internal 不动
+                .map_err(|e| CmdError::coded("RELAY_CONNECT_FAILED", e))?,
         )
     };
 
@@ -573,8 +575,7 @@ fn assemble_transfer(
     paths: &[PathBuf],
     cache_root: &Path,
 ) -> Result<(Vec<FileEntry>, MirrorCache, Option<SessionState>), CmdError> {
-    let manifest = build_manifest(paths, CHUNK_SIZE)
-        .map_err(|e| CmdError::internal(format!("build manifest: {e}")))?;
+    let manifest = build_manifest(paths, CHUNK_SIZE).map_err(manifest_err_mapper)?;
     // T3 件②：发送前空间预清（契约矩阵壳接线行）。need = Σ FileEntry.size + 64MiB 余量；
     // 治理 = 尽力而为面：evict 自身执行错误 eprintln! 一行吞掉不阻断（壳内无 tracing
     // 门面先例）；空间不足路径不经此——空间最终判定归引擎 ensure_space 既有守门，C12
@@ -597,6 +598,19 @@ fn assemble_transfer(
     let prior = SessionState::load(&cache.state_path())
         .map_err(|e| CmdError::internal(format!("load state: {e}")))?;
     Ok((manifest, cache, prior))
+}
+
+/// KI-063②（契约 C-D）build manifest 错误分流（命名函数供直测）：NotFound 判据唯一 =
+/// io kind（零平台分叉——不信目录读错误的平台差异）→ SOURCE_LOST 专用码；其余保持
+/// internal 原文——权限等本地 I/O 错禁误标「源缺失」（消息前缀 build manifest 不变，
+/// 既有 starts_with 断言面不破）。
+fn manifest_err_mapper(e: SendError) -> CmdError {
+    match e {
+        SendError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            CmdError::coded("SOURCE_LOST", "build manifest: source missing")
+        }
+        e => CmdError::internal(format!("build manifest: {e}")),
+    }
 }
 
 /// KI-063① 轮间退避表（纯函数提取供测试）：索引=轮次，首轮 None（首发即时），
@@ -1353,5 +1367,50 @@ mod tests {
             "relay connect failed on all 0 endpoints: ",
             "尾错格式逐字不变（契约 C-C）"
         );
+    }
+
+    // ---- KI-063②（契约 C-A/C-D）：专用错误码面——coded 构造器 + build manifest 分流 ----
+
+    /// 契约 C-A：coded 构造器把码面原样落 CmdError.code——专用码（SOURCE_LOST 等）
+    /// 与 INTERNAL_ERROR 兜底码的构造分叉在此锁死。
+    #[test]
+    fn coded_constructor_sets_code() {
+        assert_eq!(CmdError::coded("SOURCE_LOST", "x").code, "SOURCE_LOST");
+    }
+
+    /// 契约 C-D：NotFound 判据唯一 = io kind（合成错误直打 mapper，零平台分叉——
+    /// 不信目录读错误的平台差异）→ SOURCE_LOST 专用码。
+    #[test]
+    fn manifest_err_mapper_maps_not_found() {
+        let e = manifest_err_mapper(SendError::Io(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        )));
+        assert_eq!(e.code, "SOURCE_LOST");
+    }
+
+    /// C-D 反例（Review Focus 3）：非 NotFound 的 Io 错保持 INTERNAL_ERROR——
+    /// 权限等本地 I/O 错不许误标 SOURCE_LOST（专用码只收编「源缺失」）。
+    #[test]
+    fn manifest_err_mapper_keeps_internal_for_other_io() {
+        let e = manifest_err_mapper(SendError::Io(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied,
+        )));
+        assert_eq!(e.code, "INTERNAL_ERROR");
+    }
+
+    /// 集成面：assemble_transfer 对不存在源文件返回 SOURCE_LOST——mapper 真实接线
+    ///（assemble_transfer 的 build manifest map_err 落点）证据，非仅合成面单测。
+    #[test]
+    fn assemble_maps_missing_to_source_lost() {
+        let root = temp_root("assemble-src-lost");
+        let missing = root.join("no-such-source.bin");
+        let err = assemble_transfer(
+            "sess-assemble-src-lost",
+            std::slice::from_ref(&missing),
+            &root,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "SOURCE_LOST");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

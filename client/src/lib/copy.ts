@@ -58,6 +58,9 @@ export const CODE_TEXT: Record<string, string> = {
   CHECKUP_COOLDOWN: "体检冷却中，请稍后再试", // checkup.rs CooldownActive 臂（冷却门禁）
   // AN-10 T2：服务器地址校验（commands.rs normalize_server_base 本地态码）
   INVALID_SERVER_URL: "地址无效：须为 http(s)://主机[:端口]，不带路径",
+  // KI-063②：发送面专用码（send_engine.rs CmdError::coded 构造——非变体名形态）
+  RELAY_CONNECT_FAILED: "中继建连失败（网络受限），请稍后重试",
+  SOURCE_LOST: "源已失效，请重新选件",
 };
 
 /** phaseText：相位中文，未命中回退原串。 */
