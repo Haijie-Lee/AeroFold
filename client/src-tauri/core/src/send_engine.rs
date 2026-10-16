@@ -599,28 +599,69 @@ fn assemble_transfer(
     Ok((manifest, cache, prior))
 }
 
+/// KI-063① 轮间退避表（纯函数提取供测试）：索引=轮次，首轮 None（首发即时），
+/// 轮 1 前 1s、轮 2 前 2s——第 3 轮后不再睡。灰度窗随机掐断新 TLS 握手靠退避
+/// 重试吸收；表独立成函数使节奏可单测、改动只落一处。
+fn retry_delays() -> [Option<std::time::Duration>; 3] {
+    [
+        None,
+        Some(std::time::Duration::from_secs(1)),
+        Some(std::time::Duration::from_secs(2)),
+    ]
+}
+
 /// relay 建连（C-2/裁定 D-C2）：具体类型 API connect_with_params——RelayConn 具体
 /// 类型有 Unpin 可传 run_send，`Transport::connect` 的 Box<dyn TransportConn> 没有；
 /// relay_urls 逐个尝试，全败返错（尾错为准，供排障）。独立成函数的缘由同
 /// assemble_transfer：参数构造层 T7 可测，真连接面由 T6 live_smoke（AEROFOLD_LIVE）
 /// 与 U-C-02 九集成场景背书。Err 用 String 而非 TransportError：终错已并入计数控文案，
-/// 调用方（start_send）只透传无分支消费点。
+/// 调用方（start_send）只透传无分支消费点。KI-063① 起 3 轮重试（轮间退避节奏见
+/// retry_delays），任一成功即返。
 async fn connect_first_available(
     relay_urls: &[String],
     ticket: &str,
     rate_hint: Option<u16>,
 ) -> Result<RelayConn, String> {
+    let delays = retry_delays();
     let mut last_err = String::new();
-    for url in relay_urls {
-        let opts = ConnectOpts {
-            url: url.clone(),
-            ticket: ticket.to_string(),
-            hint_mbps: rate_hint,
-            resolve: None,
-        };
-        match connect_with_params(opts, Params::default()).await {
-            Ok(c) => return Ok(c),
-            Err(e) => last_err = e.to_string(),
+    // attempt=全局递增计数（跨轮连续 1..=3×端点数），日志定位到具体第几次拨号
+    let mut attempt = 0u32;
+    // 3 轮重试（KI-063①）：灰度窗下单次握手被掐即全败 → 轮间退避再扫全表
+    for round in 0..3u32 {
+        // 轮间退避消费点：delays[0]=None 首轮不睡，1/2 号位即 0→1、1→2 间隔
+        if let Some(d) = delays[round as usize] {
+            tokio::time::sleep(d).await;
+        }
+        for url in relay_urls {
+            attempt += 1;
+            let opts = ConnectOpts {
+                url: url.clone(),
+                ticket: ticket.to_string(),
+                hint_mbps: rate_hint,
+                resolve: None,
+            };
+            match connect_with_params(opts, Params::default()).await {
+                Ok(c) => return Ok(c),
+                Err(e) => {
+                    // 日志只落错误类型短串（首段冒号前；无冒号取前 40 字符，
+                    // char 边界截断防 panic）——url/token 不落日志面
+                    let full = e.to_string();
+                    let kind = match full.split_once(':') {
+                        Some((k, _)) => k,
+                        None => {
+                            let cut = full
+                                .char_indices()
+                                .nth(40)
+                                .map(|(i, _)| i)
+                                .unwrap_or(full.len());
+                            &full[..cut]
+                        }
+                    };
+                    eprintln!("relay dial attempt {attempt} failed: {kind}");
+                    // 尾错为准语义不变：最后一次失败独占终错
+                    last_err = full;
+                }
+            }
         }
     }
     Err(format!(
@@ -1276,6 +1317,41 @@ mod tests {
         assert!(
             err.contains("unsupported scheme"),
             "尾错 = 末位端点错误（逐试序证据）: {err}"
+        );
+    }
+
+    /// KI-063① 退避表形状（逐元组断言）：首轮不睡，轮间 1s/2s——表与主循环
+    /// 消费解耦，改退避节奏只动 retry_delays 一处。
+    #[test]
+    fn retry_delays_shape() {
+        let delays = retry_delays();
+        assert_eq!(delays[0], None, "首轮即时，无前置退避");
+        assert_eq!(
+            delays[1],
+            Some(std::time::Duration::from_secs(1)),
+            "轮 0→1 间睡 1s"
+        );
+        assert_eq!(
+            delays[2],
+            Some(std::time::Duration::from_secs(2)),
+            "轮 1→2 间睡 2s"
+        );
+    }
+
+    /// KI-063① 尾错格式契约（C-C 逐字）：空端点表不触网，但外层 3 轮照跑，
+    /// 轮间退避仍睡 1+2s——该用例预期耗时 ≈3s 属正常（裁定留痕：brief 优先于
+    /// rust-testing「测试禁真实 sleep」）。逐字断言 = 0 端点 + 空 last_err +
+    /// 尾冒号空格，任何格式漂移在此现形。
+    #[tokio::test]
+    async fn tail_error_format_unchanged() {
+        let err = connect_first_available(&[], "h.x.s", None)
+            .await
+            .map(|_| ()) // RelayConn 无 Debug 派生——unwrap_err 前折叠 Ok 侧（同上判例）
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "relay connect failed on all 0 endpoints: ",
+            "尾错格式逐字不变（契约 C-C）"
         );
     }
 }
