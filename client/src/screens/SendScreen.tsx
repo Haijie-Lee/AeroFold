@@ -29,6 +29,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 const MAX_FILES = 9;
 const MSG_TOO_MANY = "单次最多 9 个文件";
 const MSG_DIR = "暂不支持文件夹，请按文件选择";
+// KI-060②：选件回执自检共用文案（少入臂与复核剔除臂同文，单点定义保验证锚计数=1）
+const MSG_PICK_INEFFECTIVE = "选件未生效，请重新选一次";
 
 /* webkitGetAsEntry 非标准 API：plan Global 3 双转型，不引裸 any */
 type FsEntry = { isDirectory: boolean; file: (cb: (f: File) => void) => void };
@@ -146,6 +148,8 @@ export function SendScreen() {
   const addFiles = useSenderStore((s) => s.addFiles);
   const applyFileSizes = useSenderStore((s) => s.applyFileSizes);
   const removeFile = useSenderStore((s) => s.removeFile);
+  // KI-060② 复核臂：size=null 条目按 abs_path 程序性回收（T4 KI-059① removeFiles 同面）
+  const removeFiles = useSenderStore((s) => s.removeFiles);
   const clearFiles = useSenderStore((s) => s.clearFiles);
   const setKeyInput = useSenderStore((s) => s.setKeyInput);
   const setNeedConfirm = useSenderStore((s) => s.setNeedConfirm);
@@ -347,6 +351,10 @@ export function SendScreen() {
           setRejectMsg(MSG_TOO_MANY); // 整批拒绝：一项都不入清单（与拖拽/HTML5 闸同语义）
           return;
         }
+        // KI-060② 回执自检：MIUI 侧 NPE 可能吞选件结果（用户以为选了、清单没变的
+        // 静默失败面）——resolveSendFiles 调用前后 store 快照对比，新增条数少于
+        // 所选 URI 数即提示重选；== 所选数走成功臂清旧提示（R2-F17 裁定禁删此行）
+        const beforeCount = useSenderStore.getState().files.length;
         return resolveSendFiles(picked).then((resolved) => {
           addFiles(
             resolved.map((r) => ({
@@ -355,7 +363,22 @@ export function SendScreen() {
               abs_path: r.cached_path,
             })),
           );
-          setRejectMsg(null);
+          if (useSenderStore.getState().files.length - beforeCount < picked.length) {
+            setRejectMsg(MSG_PICK_INEFFECTIVE);
+          } else {
+            setRejectMsg(null); // 清旧提示；其余静默成功（不新增提示面）
+          }
+          // 复核臂（T4 同 fileStats API）：副本 stat 失败（size=null）= 条目不可用，
+          // 程序性回收并提示同文案；契约恒成功面，防御 catch 同 drop 站点静默口径
+          void fileStats(resolved.map((r) => r.cached_path))
+            .then((stats) => {
+              const dead = stats.filter((s) => s.size === null).map((s) => s.path);
+              if (dead.length > 0) {
+                removeFiles(dead);
+                setRejectMsg(MSG_PICK_INEFFECTIVE);
+              }
+            })
+            .catch(() => {});
         });
       })
       .catch((err) => {
