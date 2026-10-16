@@ -25,6 +25,7 @@ import {
   presenceStart,
   deviceIdGet,
   diagTrace,
+  fileStats,
   pendingFlashSet,
   sessionComplete,
   type SendEventPayload,
@@ -241,6 +242,21 @@ function SendBridge(): null {
         const strict = (await getSettings()).strict_direct;
         const status = await sendStatus(sessionId);
         if (status !== "idle") return;
+        // KI-059①（T4）：发送前源预检——逐路径 stat 清单源，size=null（stat 失败=
+        // 源已失效/被删）者按 s.path 并入缺失集；缺失集非空（含=全部条目）即回收
+        // 清单条目 + setShareNotice 送达 SendScreen（rejectMsg 系组件内 state，App 侧
+        // 禁直接写），并 return 不发 pair——防 build_manifest 后端 INTERNAL_ERROR。
+        // 置位序硬约束：预检先于计量闸——预检失败不弹计量窗（gateMeteredSend 不达）。
+        const stats = await fileStats(paths);
+        const missing: string[] = [];
+        for (const s of stats) {
+          if (s.size === null) missing.push(s.path);
+        }
+        if (missing.length > 0) {
+          useSenderStore.getState().removeFiles(missing);
+          useSenderStore.getState().setShareNotice("源已失效，请重新选件（清单已移除失效文件）");
+          return;
+        }
         // AN-11 T2：发送前计量闸（FR-11.12 前半，全断点）——同一闸函数 SessionCard
         // 续传路径同款；(metered=true 含未知态)→弹（取消=中止不发 return 零副作用），
         // (false,true)→直通。预估=Σ file.size（Tauri drop 载荷 size 0 占位面以

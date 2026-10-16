@@ -229,6 +229,9 @@ interface SenderStore {
   // abs_path 命中才覆写 size，无 abs_path 项天然跳过，已删项匹配不上原样保留
   applyFileSizes: (entries: Array<{ abs_path: string; size: number }>) => void;
   removeFile: (id: string) => void;
+  // KI-059①（T4）：失效条目回收——SendBridge 发送前预检缺失集按 abs_path 批量移除；
+  // 程序性回收非「用户亲自变更」，故不清 shareNotice（调用点紧随 setShareNotice 落提示）
+  removeFiles: (absPaths: string[]) => void;
   clearFiles: () => void;
   setKeyInput: (k: string) => void;
   setNeedConfirm: (b: boolean) => void;
@@ -262,6 +265,15 @@ export const useSenderStore = create<SenderStore>((set) => ({
     })),
   removeFile: (id) =>
     set((s) => ({ files: s.files.filter((f) => f.id !== id), shareNotice: null })),
+  // 按 abs_path 集合过滤删除（Set 查找 O(1)；filter 语义天然幂等——已删路径再删为空集
+  // 零变化）；无 abs_path 项（浏览器 demo 线）不在回收面，原样保留
+  removeFiles: (absPaths) =>
+    set((s) => {
+      const dead = new Set(absPaths);
+      return {
+        files: s.files.filter((f) => f.abs_path === undefined || !dead.has(f.abs_path)),
+      };
+    }),
   clearFiles: () => set({ files: [], shareNotice: null }),
   setKeyInput: (keyInput) => set({ keyInput }),
   setNeedConfirm: (needConfirm) => set({ needConfirm }),
