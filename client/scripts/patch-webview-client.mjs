@@ -22,7 +22,8 @@ try {
   src = readFileSync(TARGET, "utf8");
 } catch (e) {
   // preBuild 阶段生成物缺席=codegen 未跑，后续编译也必挂——此处硬失败给出更近的病灶
-  console.error(`[patch-webview-client] 生成物缺失（codegen 未跑？）: ${e.message}`);
+  // G4 禁路径入日志：只打错误码（如 ENOENT），不打含绝对路径的 e.message
+  console.error(`[patch-webview-client] 生成物缺失（codegen 未跑？）: ${e.code}`);
   process.exit(1);
 }
 
@@ -46,11 +47,12 @@ const EDITS = [
       "    private var lastInterceptedUrl: Uri? = null\n    private val retriedUrls = mutableSetOf<String>()\n",
   },
   {
-    // Set.add 返回是否新增：同 URL 首次进重试臂、二次不进（&& 优先级高于 ||，
-    // 非 CONNECT 错误因短路不会触达 add，无误记副作用）
-    name: "onReceivedError 条件加同 URL 首次重试臂",
+    // Set.add 返回是否新增：同 URL 首次进重试臂、二次不进。括号归属：守卫 X/Y 必须罩住
+    // (A||B) 整臂——缺括号会解析成 (X&&Y&&A)||B，add 单独为真即劫持主 WebView 导航
+    // （审查 Important#1，2026-10-17 fix round 1）
+    name: "onReceivedError 条件加同 URL 首次重试臂（括号保守卫）",
     find: "request.url != lastInterceptedUrl) {",
-    replace: "request.url != lastInterceptedUrl || retriedUrls.add(request.url.toString())) {",
+    replace: "(request.url != lastInterceptedUrl || retriedUrls.add(request.url.toString()))) {",
   },
   {
     name: "函数头注释补 KI-061 两行",
