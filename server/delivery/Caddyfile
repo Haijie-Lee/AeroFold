@@ -1,0 +1,32 @@
+# Caddy 反代（SRS §7.1：控制面主机 Caddy 443/TCP 自动证书）
+# U-M1-06 起 443 只暴露中继路径；2026-09-26 部署收口批开通控制面 /api/* 公网入口
+# （REST + /api/v1/ws 升级，Caddy 终结 TLS 后明文反代；server 宿主 8080 仍仅 loopback
+# ——compose.override 口径不动。KI-008 限流计数盲区知情接受，随 M3 程序选材修复）。
+# 证书由 Caddy ACME 自动管理（HTTP-01, 80/TCP）；缺省 localhost → Caddy internal TLS（CI/本地冒烟态）。
+{$ACME_DOMAIN:localhost} {
+	handle /relay* {
+		reverse_proxy iroh-relay:8080
+	}
+	handle /ping {
+		reverse_proxy iroh-relay:8080
+	}
+	handle /healthz {
+		reverse_proxy iroh-relay:8080
+	}
+	handle /robots.txt {
+		reverse_proxy iroh-relay:8080
+	}
+	# U-M2-01：E4 gate 最小 WS 中继（升级由 Caddy 终结 TLS 后明文转发）
+	handle /m2relay* {
+		reverse_proxy m2relay:8084
+	}
+	# 2026-09-26 部署收口批：控制面 REST/WS 公网入口（/api/v1/* 含 /api/v1/ws
+	# 升级；Caddy reverse_proxy 透传 WebSocket Upgrade）。/metrics 不公网——
+	# 维持宿主 loopback 口径（m2relay :9094 同例）。
+	handle /api/* {
+		reverse_proxy server:8080
+	}
+	handle {
+		respond 404
+	}
+}

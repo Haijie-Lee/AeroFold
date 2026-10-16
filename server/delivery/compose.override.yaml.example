@@ -1,0 +1,10 @@
+# SEC-03 override 入库模板——生产 compose.override.yaml 的仓库侧形态快照。
+# 真实秘密永不入库：值全部经 .env 供（ECS /opt/aerofold/server/.env——2026-10-02
+# 只读核实：privkey/pepper 已覆盖非默认、M2RELAY_TICKET_KEY 已设、8080 已绑
+# 127.0.0.1）。本文件是文档不是部署件：runbook 红线——ECS 实件永不同步。
+# 形态基准：base 已将 8080 收 loopback，实件若需差异在此覆写 ports。
+services:
+  server:
+    environment:
+      AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:?set in .env}
+      AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:?set in .env}

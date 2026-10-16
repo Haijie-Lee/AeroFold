@@ -1,0 +1,149 @@
+# AeroFold 服务端单机部署拓扑（交付版 v0.3.0）
+# 本文件由仓库 server/compose.yaml 交付化生成，相对 base 的差异共三处（MANIFEST.md 有声明）：
+#   1) 顶部 name: aerofold —— 项目名固定，容器/卷命名确定；
+#   2) server / m2relay 由本地构建改为 image: aerofold/<服务名>:v0.3.0 —— 镜像已随包提供，无需构建；
+#   3) server / m2relay 各新增一行 REPORT_TOKEN 环境映射 —— .env 中两值同填时 m2relay→server
+#      计量上报带鉴权；留空则上报端点无鉴权（功能不受影响）。
+# 环境变量一律经 .env 供值（复制 .env.example 后填写）：AEROFOLD_AUTH_PRIVKEY / AEROFOLD_KEY_PEPPER
+# 留空 = server 拒绝启动（安全设计，非故障）。
+# 安全口径：8080/5432/6379/9090/9094 仅绑宿主 loopback；对公网只暴露 Caddy 的 80/443 TCP、
+# STUN 3478+3479/UDP、QUIC 7842/UDP（防火墙/安全组放行清单见 README §1）。
+name: aerofold
+services:
+  server:
+    image: aerofold/server:v0.3.0
+    # 实例/宿主重启后容器自动拉起
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SERVER_ADDR: ":8080"
+      # 密码段必须与 POSTGRES_PASSWORD 完全一致（见 .env.example 注记）
+      DATABASE_URL: ${DATABASE_URL:-postgres://aerofold:aerofold_dev@postgres:5432/aerofold?sslmode=disable}
+      # base64std(32B ed25519 seed)；空 = 拒启（安全设计）
+      AEROFOLD_AUTH_PRIVKEY: ${AEROFOLD_AUTH_PRIVKEY:-}
+      # ≥32 字节随机串；空/过短 = 拒启（安全设计）
+      AEROFOLD_KEY_PEPPER: ${AEROFOLD_KEY_PEPPER:-}
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
+      # 会合面票据 key：与 m2relay 同名同值（.env 同源）。空 = relay-offer 503 + accept 推送跳过
+      M2RELAY_TICKET_KEY: ${M2RELAY_TICKET_KEY:-}
+      AEROFOLD_ALLOW_INSECURE_DEFAULTS: ${AEROFOLD_ALLOW_INSECURE_DEFAULTS:-}
+      # G9 六项（默认值 = 组件出厂口径；一般无需改动）
+      AEROFOLD_WS_INBOUND_RATE: ${AEROFOLD_WS_INBOUND_RATE:-20}
+      AEROFOLD_STUN_RATE: ${AEROFOLD_STUN_RATE:-10}
+      AEROFOLD_STUN_BURST: ${AEROFOLD_STUN_BURST:-30}
+      AEROFOLD_STUN_PORTS: ${AEROFOLD_STUN_PORTS:-3478,3479}
+      AEROFOLD_RELAY_TICKET_TTL_S: ${AEROFOLD_RELAY_TICKET_TTL_S:-3600}
+      # 公网地址唯一来源（无 Host 头兜底）：https://你的域名
+      AEROFOLD_PUBLIC_ORIGIN: ${AEROFOLD_PUBLIC_ORIGIN:-}
+      # 交付新增：与 m2relay 的 M2RELAY_REPORT_TOKEN 填同一值 = 计量上报鉴权开启
+      AEROFOLD_RELAY_REPORT_TOKEN: ${AEROFOLD_RELAY_REPORT_TOKEN:-}
+    ports:
+      - "127.0.0.1:8080:8080" # 开发/冒烟直连端口（仅 loopback；生产入口走 Caddy）
+      - "3478:3478/udp" # STUN 观测双口（防火墙放行）
+      - "3479:3479/udp"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aerofold}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aerofold_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-aerofold}
+    ports:
+      - "127.0.0.1:5432:5432" # 仅 loopback
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aerofold} -d ${POSTGRES_DB:-aerofold}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379" # 仅 loopback
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ACME_DOMAIN: ${ACME_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+
+  iroh-relay:
+    image: n0computer/iroh-relay:v1.2.0
+    restart: unless-stopped
+    profiles: ["relay"]
+    command: ["--config-path", "/etc/iroh-relay/iroh-relay.toml"]
+    volumes:
+      - ./iroh-relay.toml:/etc/iroh-relay/iroh-relay.toml:ro
+      - caddy_data:/certs:ro # 复用 caddy 证书卷（Manual 证书来源）
+    ports:
+      - "7842:7842/udp" # QUIC 地址发现直连（防火墙放行）
+      - "127.0.0.1:9090:9090" # metrics 仅 loopback
+    depends_on:
+      caddy:
+        condition: service_started
+
+  # WS 中继数据面：内部 8084 不发布宿主，仅经 Caddy /m2relay* 反代可达
+  m2relay:
+    image: aerofold/m2relay:v0.3.0
+    restart: unless-stopped
+    profiles: ["m2relay"]
+    environment:
+      M2RELAY_TOKEN: ${M2RELAY_TOKEN:-}
+      M2RELAY_TICKET_KEY: ${M2RELAY_TICKET_KEY:-}
+      M2RELAY_E4_PATHS: ${M2RELAY_E4_PATHS:-false}
+      M2RELAY_SHAPER_ENABLED: ${M2RELAY_SHAPER_ENABLED:-true}
+      M2RELAY_SHAPER_R0_MBPS: ${M2RELAY_SHAPER_R0_MBPS:-6}
+      M2RELAY_SHAPER_RAMP_KBPS_PER_S: ${M2RELAY_SHAPER_RAMP_KBPS_PER_S:-1000}
+      M2RELAY_SHAPER_BURST_KB: ${M2RELAY_SHAPER_BURST_KB:-4096}
+      M2RELAY_SHAPER_MAX_MBPS: ${M2RELAY_SHAPER_MAX_MBPS:-100}
+      M2RELAY_POOL_CAP_KB: ${M2RELAY_POOL_CAP_KB:-2048}
+      M2RELAY_STALL_S: ${M2RELAY_STALL_S:-15}
+      M2RELAY_WAIT_PEER_S: ${M2RELAY_WAIT_PEER_S:-120}
+      M2RELAY_RESUME_GRACE_S: ${M2RELAY_RESUME_GRACE_S:-60}
+      M2RELAY_GUEST_PAIR_WAIT: ${M2RELAY_GUEST_PAIR_WAIT:-2}
+      M2RELAY_METRICS_ADDR: ${M2RELAY_METRICS_ADDR:-0.0.0.0:9094}
+      M2RELAY_BREAKER_BYTES_PER_S: ${M2RELAY_BREAKER_BYTES_PER_S:-250000000}
+      M2RELAY_BREAKER_WINDOW_S: ${M2RELAY_BREAKER_WINDOW_S:-10}
+      M2RELAY_BREAKER_MIN_OPEN_S: ${M2RELAY_BREAKER_MIN_OPEN_S:-30}
+      M2RELAY_PER_IP_CONNS: ${M2RELAY_PER_IP_CONNS:-32}
+      # 交付新增：与 server 的 AEROFOLD_RELAY_REPORT_TOKEN 填同一值 = 计量上报鉴权开启
+      M2RELAY_REPORT_TOKEN: ${M2RELAY_REPORT_TOKEN:-}
+    ports:
+      - "127.0.0.1:9094:9094" # metrics 仅 loopback
+    depends_on:
+      caddy:
+        condition: service_started
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:
