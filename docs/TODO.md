@@ -60,3 +60,6 @@
 | 2026-10-13 | `.af-wfnote` 冗余行（AN-08 T1，来源标签=计划强制：app.css:978 重复 :951 声明，plan 钉死文本所致、删即违 spec；零运行时危害） | plan 解冻或下次修订 app.css 移动壳块时 | open |
 | 2026-10-13 | 移动历史屏次行第三段 pathTypeLabel（AN-08 T3 轻微扩权登记不修：impl 次行=时间+大小+路径类型三段 vs 设计/hifi card-desc 两段；path_type 为网络路径枚举非敏感路径；文本面不在对拍 14-prop 闸内） | 移动历史屏下次修订（对齐设计两段或登记为有意扩展） | open |
 | 2026-10-13 | runbook `android-build-deploy.md` NDK 版本锚修订（AN-08 T6 实证：tauri CLI 实选 NDK 28.1 vs 既有锚 27.1；AN-02 F5 判例同形）【2026-10-13 关闭】AN-09 runbook 增补窗口：NDK 锚按 28.1.13356709 修订，`ANDROID_NDK_HOME` 与 cargo linker 同步更新；期望锚同步改为 28.1 | — | closed |
+| 2026-10-17 | 发版 runbook 加钩子在位绊线：docs/runbooks/android-build-deploy.md 加一步「出包前 grep gen/android/app/build.gradle.kts 确认 patchGeneratedKotlin/patch-webview-client 钩子在位，缺=白屏自愈补丁丢失，按 T7 勘误注记重挂」（终审评估 E9；codegen 不重写 gradle 仅间接实证，tauri 升级静默失效风险） | 下次发版/出包 runbook 编辑时 | open |
+| 2026-10-17 | coder 报告骨架/指令档加「应用纪律」必填节（终审评估 E10；T3 报告留痕薄=九份唯一）——流程级，回写 caliber-suite 模板 backlog | caliber-suite 下个模板批 | open |
+| 2026-10-17 | plan 模板 Global Constraints「每任务一个 commit」补例外句「fix-round 修复 commit 不计（引擎 fix-loop 语义）」（终审评估 E11；T2/T4/T7 各 +1 fix commit 字面冲突实证） | plan-forge 下个模板批 | open |

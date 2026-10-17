@@ -296,6 +296,10 @@ commit：`feat(send): 选件回执自检（KI-060②）`。
    则整文件跳过；PATCH-MARK 由步骤 1 探针独占、脚本不写 MARK——B 分支构建后 grep MARK 期望保持 =0），
    挂 **gradle 侧构建钩子**：`client/src-tauri/gen/android/app/build.gradle.kts` 的 `preBuild` 任务
    `doFirst { … }` 内调用该脚本（时序=codegen 生成→preBuild 补丁→编译打包，**当次 APK 即含补丁**）。
+   **【勘误 2026-10-17，执行实证】**「preBuild doFirst」时点错误：tauri `BuildTask`/`android-studio-script`
+   在 gradle 中段全量重写生成 Kotlin，会抹掉 preBuild 补丁。实际修法=挂 `rustBuild*` finalizedBy +
+   `compile*Kotlin` dependsOn 双时序（补丁在生成之后、编译之前），三构建复证——详见 progress.md 对应
+   Ruling；语义「当次 APK 即含补丁」不变。
    （npm script 前置 / 构建后重放两条路已否：前者插不进单次 `tauri android build` 调用内、后者对
    当次 APK 无效——R2-F8。）
 2. **修复（两分支同内容）**：RustWebViewClient.kt 类字段区加 `private val retriedUrls = mutableSetOf<String>()`；
@@ -303,6 +307,12 @@ commit：`feat(send): 选件回执自检（KI-060②）`。
    `request.url != lastInterceptedUrl || retriedUrls.add(request.url.toString())`（同 URL 首次进重试臂、
    二次不进——`Set.add` 返回是否新增）；函数头注释补两行说明（同 URL 重试一次=tauri.localhost
    冷启竞态自愈，KI-061）。
+   **【勘误 2026-10-17，审查实证】**上句 replace 串照抄会绕过模板自带的 `errorCode==ERROR_CONNECT &&
+   isForMainFrame` 守卫（解析成 `(X&&Y&&A)||B`——子框架错误可劫持主 WebView 导航）。正确形态=
+   整条件带括号：`if (error.errorCode == ERROR_CONNECT && request.isForMainFrame &&
+   (request.url != lastInterceptedUrl || retriedUrls.add(request.url.toString()))) {`——语义
+   「同 URL 首次进重试臂」不变、守卫罩住 B 臂。详见 progress.md 对应 Ruling（2026-09-22「plan 逐字
+   文本即审查对象」同族教训）。
 3. **入库收编（分支 A 必做；分支 B 跳过——补丁源=脚本+gradle 钩子已入库，生成物继续不追踪）**：
    app/.gitignore（client/src-tauri/gen/android/app/.gitignore，现规则 `/src/main/**/generated`）
    该行后追加三行（目录解禁→内容全禁→单文件放行）：
@@ -343,7 +353,9 @@ com.aerofold.app`+`am start` 循环 5 次，每次 uiautomator dump 出现 `发�
    `MSYS_NO_PATHCONV=1 adb logcat -v time > F:/workspaces/AeroFold/.gotmp/t8-logcat.txt` 后台持续，
    矩阵结束再停；任一子步异常即截取对应时段片段入 progress.md）：
    a. T7 白屏循环（T7 验证期望同款，5 次）；
-   b. T4 源预检手测（删副本→发送→见文案）；
+   b. T4 源预检手测（删副本→发送→见文案）+ **多文件部分缺失臂**（选 a+b、删 a 副本后发送——
+      见文案且 **b 不自动发出**，需用户再动作才发；2026-10-17 T4 审查裁定「预检失败灭弧一次」
+      语义的手测面，单文件全缺失与部分缺失两臂都跑）；
    c. T6 选件 3 次正常臂；
    d. 传输冒烟：配对后发 1 个小文件一次——**成败都留证**：成功=完成卡+diag 无 `[send] start err
       code=`；失败=diag 若有 `[send] start err code=RELAY_CONNECT_FAILED` 即 T1/T2/T3 链路按预期

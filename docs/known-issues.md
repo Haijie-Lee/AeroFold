@@ -82,3 +82,6 @@
 - **KI-057 证据补强**：拦截呈「新握手灰度掐断」形态——同窗内 PC curl TLS 被 reset、手机 WS（存量连接）不断、
   00:53 手机 WS 重建 auth ok、01:27 presence REST 成功；443 新握手成功率随时间/来源波动，非全时硬断。
 - **AN-11 计量弹窗无罪**：00:16 组装在 offer 后一分钟内完成（用户及时确认），弹窗不是本次死因；保留为 UX 观察项。
+| KI-064 | 2026-10-17 | 2026-10-17 修复批终审评估 E2（任务 T3） | App.tsx sendStart catch 块 KI-063③ 票号注释行为 brief 字面外 +1 行（风格与文件既有票号注释一致；任务门裁定保留）——字面偏离为真，删除损可追溯性，登记备案即处置 | 计划强制 | KI-063③ 结案或该 catch 块下次编辑时，重访此注释行去留 | open |
+| KI-065 | 2026-10-17 | 2026-10-17 修复批 ONE fix scoped 重审残量包 | 注释精度残量三件：①copy.ts send_error 行锚标注整体漂移 5 行（:152-160 实为 :157-165，既有非本批引入）②copy.ts「发送面专用码」口径过时（F-I1 后 RELAY_CONNECT_FAILED 接收面也产出）③recv_answer.rs:410-411 同注释连续两遍（fix 轮复刻）④E6 注释「按码判」对 SESSION_EXPIRED 不精确（实为 msg 判） | 执行引入 | 下次注释卫生批/文案批一并清（copy.ts 表头校准同批） | open |
+| KI-066 | 2026-10-17 | 2026-10-17 修复批终审 F-I1 范围外观察 | 发送端 strict 臂控制信道建连失败仍 `CmdError::internal`（F-I1 只覆盖接收端 recv_answer 两臂）——strict 模式下发送侧建连失败用户见 INTERNAL_ERROR 而非 RELAY_CONNECT_FAILED；既有设计不对称，登记待统一 | 计划强制 | 用户报告 strict 模式建连失败误报 INTERNAL_ERROR，或下批错误面统一时对齐双端 | open |
