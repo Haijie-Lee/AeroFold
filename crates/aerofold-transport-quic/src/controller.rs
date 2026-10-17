@@ -50,8 +50,11 @@ pub const PUNCH_WINDOW: Duration = Duration::from_secs(3);
 /// QUIC 握手+pin 验截止窗（超时→FellBack("handshake")）。
 pub const HANDSHAKE_WINDOW: Duration = Duration::from_secs(5);
 
-/// FPX 交换截止窗（未齐→RelayOnly("fpx")，punch 不启动）。
-pub const FPX_DEADLINE: Duration = Duration::from_secs(5);
+/// FPX 交换截止窗（未齐→RelayOnly("fpx")，punch 不启动）。时序依据（C6）：
+/// host 最坏到达 = 3s race + N×1s STUN + 3s 候选窗 + RTT ≈ 8s+RTT（N=offer 下发
+/// stun_servers 数），12s = 8s+RTT×1.5 裕度；host fail-hard 反馈同步拖长至 12s
+/// 为显式接受（RF4）。常量被 host/guest 双端读窗共用，改值即双端同步生效。
+pub const FPX_DEADLINE: Duration = Duration::from_secs(12);
 
 /// 冻结晋升 ACK 截止窗（超时/不符→弃晋升留中继；R4：死锁上界）。
 pub const FREEZE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1342,7 +1345,7 @@ mod tests {
         // 契约常量值钉扎（controller.rs 段矩阵逐字；from_secs 形态）
         assert_eq!(PUNCH_WINDOW, Duration::from_secs(3));
         assert_eq!(HANDSHAKE_WINDOW, Duration::from_secs(5));
-        assert_eq!(FPX_DEADLINE, Duration::from_secs(5));
+        assert_eq!(FPX_DEADLINE, Duration::from_secs(12));
         assert_eq!(FREEZE_ACK_TIMEOUT, Duration::from_secs(2));
         assert_eq!(QUIC_KEEP_ALIVE, Duration::from_secs(12));
         assert_eq!(QUIC_IDLE_TIMEOUT, Duration::from_secs(30));
@@ -2175,5 +2178,24 @@ mod tests {
         assert_no_event(&mut host_rx, Duration::from_millis(300), "host").await;
         assert_no_event(&mut guest_rx, Duration::from_millis(300), "guest").await;
         let _ = (guest_r, _host_w);
+    }
+
+    // ---------- T6 FPX 时序窗（C6）具名测试 ----------
+
+    /// T6 具名测试：FPX 读窗必须覆盖 host 最坏到达时序（C6 时序分解=3s race +
+    /// N×1s STUN + 3s 候选窗 + RTT ≈ 8s+RTT，N=offer 下发 stun_servers 数）。
+    /// RTT 取 250ms 保守值（LAN 场景上界），12s ≈ 8s+RTT 的 ~1.5× 裕度。用常量
+    /// 算术断言形态（无 IO 面，免虚拟时钟）；落点 controller.rs tests——本 crate
+    /// 即 `-p aerofold-transport-quic` 验证面（strict_direct 消费点属 aerofold-core，
+    /// 不在 -p 覆盖内）。
+    #[test]
+    fn fpx_deadline_covers_host_worst_case() {
+        // guest 读窗 > host 最坏到达 8s+RTT（RTT=250ms 保守值，见上方分解）
+        assert!(
+            FPX_DEADLINE > Duration::from_secs(8) + Duration::from_millis(250),
+            "FPX_DEADLINE={FPX_DEADLINE:?} 必须覆盖 host 最坏到达 8s+250ms（C6）"
+        );
+        // 分辨力锚：8s 整下界——旧值 5s 未达必红（TDD 先红实证），现值 12s 过
+        assert!(FPX_DEADLINE > Duration::from_secs(8));
     }
 }
