@@ -371,20 +371,17 @@ pub async fn race(
     }
 }
 
-/// 窗耗尽三态出口（T5 B，裁定 1/2）：首错 Io 口径不变（LAN-02 判例语义零迁移）→
-/// GC2 三项全过（tag 入表前置 + role 相反 + 跨 ≥2 轮稳定）的源收进 Partial.observed →
-/// 全不过 Ok(Timeout)。socket 原样交出（R3：NAT 映射不换——对端钉的就是本端端口）。
+/// 窗耗尽三态出口（T5 B，裁定 1/2）：GC2 三项全过（tag 入表前置 + role 相反 +
+/// 跨 ≥2 轮稳定）的源收进 Partial.observed（Ruling-13：观察源在场时 Partial 优先，
+/// 无论首错在不在）→ 全不过按 LAN-02 首错口径上抛 Err(Io)、再不然 Ok(Timeout)。
+/// socket 原样交出（R3：NAT 映射不换——对端钉的就是本端端口）。
 fn window_exhaustion(
     sock: UdpSocket,
     first_send_err: Option<std::io::Error>,
     observed: &[(SocketAddr, bool, Vec<usize>)],
 ) -> Result<RaceOutcome, PunchError> {
-    // LAN-02 P1 首错口径：目击过 send 错误仍以 Io 上抛（混场景测试语义零迁移）
-    if let Some(e) = first_send_err {
-        return Err(PunchError::Io(e.to_string()));
-    }
     // GC2 三重校验收口：role 相反 ∧ 跨 ≥2 轮（tag 匹配是入表前置）；Partial.observed
-    // 只含三项全过者——全不过即无建链供料，裸超时
+    // 只含三项全过者
     let stable: Vec<ObservedSrc> = observed
         .iter()
         .filter(|(_, opposite, rounds)| *opposite && rounds.len() >= 2)
@@ -396,15 +393,21 @@ fn window_exhaustion(
             stable_rounds: rounds.len() as u8,
         })
         .collect();
-    if stable.is_empty() {
-        return Ok(RaceOutcome::Timeout);
+    if !stable.is_empty() {
+        // Ruling-13：观察源在场时 Partial 优先，LAN-02 首错上抛限无观察源档
+        //（plan T5 步 1「race 超时且有合法观察源 → Partial」逐字优先）
+        // into_std 仅在 socket 已失效时失败——确认路径同判例归并 Candidates（实务不可达）
+        let std_sock = sock.into_std().map_err(|_| PunchError::Candidates)?;
+        return Ok(RaceOutcome::Partial {
+            socket: std_sock,
+            observed: stable,
+        });
     }
-    // into_std 仅在 socket 已失效时失败——确认路径同判例归并 Candidates（实务不可达）
-    let std_sock = sock.into_std().map_err(|_| PunchError::Candidates)?;
-    Ok(RaceOutcome::Partial {
-        socket: std_sock,
-        observed: stable,
-    })
+    // 无观察源档：LAN-02 P1 首错口径不变（目击过 send 错误仍以 Io 上抛），否则裸超时
+    if let Some(e) = first_send_err {
+        return Err(PunchError::Io(e.to_string()));
+    }
+    Ok(RaceOutcome::Timeout)
 }
 
 /// nonce 基值：UNIX 纪元纳秒（时钟回拨退化取 0——nonce 只需会话内单调，不依赖绝对值）。
@@ -890,5 +893,58 @@ mod tests {
             matches!(verdict, RaceOutcome::Timeout),
             "role-same / unstable 源都不得入 observed（GC2），got {verdict:?}"
         );
+    }
+
+    /// Ruling-13（审查前置裁定，fix round 1）：混合档——send 错误在案（v6 peer 立错
+    /// 除名判例 = race_send_error_surfaces_io 同款，first_send_err 必 Some）**但**有
+    /// 合法观察源（mock 跨 ≥2 轮 PUNCH，role 相反）→ 窗耗尽 Ok(Partial) 优先于首错
+    /// Io；LAN-02 档（全无观察源 + send 错误）仍 Err(Io) 不变
+    /// （race_window_with_send_error_maps_io 既有钉）。
+    #[tokio::test]
+    async fn race_partial_wins_over_send_first_error() {
+        let tag = demux_tag("t5-b-ruling13");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
+        let my_addr = me.local_addr().expect("my addr");
+        let mock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let mock_addr = mock.local_addr().expect("mock addr");
+        let window = Duration::from_millis(1200);
+        let striker = tokio::spawn(async move {
+            let frame = encode_packet(&PunchPacket { tag, role: Role::Guest, nonce: 3 });
+            let t0 = StdInstant::now();
+            while t0.elapsed() < Duration::from_millis(1500) {
+                let _ = mock.send_to(&frame, my_addr).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let verdict = tokio::time::timeout(
+            window * 3,
+            race(
+                me,
+                tag,
+                Role::Host,
+                &[
+                    "[::1]:9".parse::<SocketAddr>().expect("v6 peer"),
+                    mock_addr,
+                ],
+                window,
+            ),
+        )
+        .await
+        .expect("race must not hang")
+        .expect("有合法观察源必须 Ok(Partial)——Ruling-13 Partial 优先于首错 Io");
+        striker.await.expect("striker task");
+        let RaceOutcome::Partial { observed, .. } = verdict else {
+            panic!("mixed send-error + observed source must yield Partial, got {verdict:?}");
+        };
+        assert_eq!(
+            observed.len(),
+            1,
+            "恰 mock 一源（send 失败 peer 除名不可能入 observed）"
+        );
+        assert_eq!(observed[0].addr, mock_addr, "观察源 = mock 真实源（prflx）");
     }
 }
