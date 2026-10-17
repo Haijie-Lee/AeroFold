@@ -392,9 +392,16 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
     assert!(ev.contains(&SendEvent::TerminalCleaned { kept_state: true }));
     drop(ev);
     // 断言 4：candidates REST 上报恰一次且路径逐字（契约端点 + Idempotency-Key 走壳内
-    // report_candidates 面——载荷含本端 lan 项）
+    // report_candidates 面——载荷含本端 lan 项）。D-2 GET 兜底（lan-direct 批 T2）：
+    // host 入场 try_recv 先于 guest 回灌时 peers 空 → 壳内允许恰一次 GET 兜底（本 mock
+    // 回 "{}" 形状拒 → 空 Vec → 等待窗照常收 guest 回灌），故上报计数改按 POST 维——
+    // GET（若发生）恒在 POST 之后，rec[0] 仍为上报原文
     let rec = rest_log.lock().unwrap().clone();
-    assert_eq!(rec.len(), 1, "恰一次 candidates 上报");
+    assert_eq!(
+        rec.iter().filter(|r| r.head.starts_with("POST")).count(),
+        1,
+        "恰一次 candidates 上报"
+    );
     assert_eq!(
         rec[0].path,
         format!("/api/v1/sessions/{SESSION}/candidates")

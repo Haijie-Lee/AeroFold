@@ -335,6 +335,16 @@ where
         }
     }
     let mut peers = filter_peers(std::mem::take(&mut collected));
+    // D-2 GET 兜底（C4）：drain+并入后 peers 仍空 → GET 对端累计候选恰一次（等待窗
+    // 内不轮询——WS 增量路径不动）。回填条目 contains 全值去重并入 collected（与
+    // drain 合并同缓冲同口径），refilter 非空即直进 race（等待窗让位）；失败 = warn
+    // 空 Vec 机会式兜底不升级连接失败，等待窗与 punch_timeout 原语义不变（GC4）。
+    if peers.is_empty() {
+        let fetched =
+            fetch_candidates(http, &opts.base_url, &opts.device_token, &opts.session_id).await;
+        merge_unique(&mut collected, fetched);
+        peers = filter_peers(collected.clone());
+    }
     if peers.is_empty() {
         // C-2「再等增量」：offer 先到/candidates 后到竞态补面——窗口内等首个匹配增量，
         // 全程无匹配增量才按超时判据归并（race 无从发起）。while let 语义 = 窗口耗尽
@@ -677,6 +687,72 @@ fn filter_peers(cands: Vec<Cand>) -> Vec<SocketAddr> {
         }
     }
     out
+}
+
+/// contains 全值去重并入（D-2 合并口径，ruling-2）：与 drain 合并同 collected 缓冲
+/// 同口径——Cand 派生 PartialEq 全值判等，重复条目不重复入池（race 目标唯一性由
+/// filter_peers addr 维去重守，本函数守缓冲卫生）。
+fn merge_unique(pool: &mut Vec<Cand>, incoming: Vec<Cand>) {
+    for c in incoming {
+        if !pool.contains(&c) {
+            pool.push(c);
+        }
+    }
+}
+
+/// candidates GET 兜底（C4 / D-2，lan-direct 批 T2）：GET /api/v1/sessions/{id}/
+/// candidates 拉对端累计候选——run_strict 候选等待窗入场 peers 空时单击调用（等待
+/// 窗内不轮询）。机会式兜底：任何失败（网络/非 2xx/形状拒）返回空 Vec 不阻断主
+/// 流程（等待窗原语义与 punch_timeout 兜底不变）；失败记一行 warn 载错误类别 +
+/// HTTP 状态码（GC4：无 token——错误面经 without_url 剥 URL，本端点无 query）。
+async fn fetch_candidates(
+    http: &reqwest::Client,
+    base_url: &str,
+    device_token: &str,
+    session_id: &str,
+) -> Vec<Cand> {
+    // 路径形态与 report_candidates 同源（同端点两动词；trim 兜 base 尾斜杠漂移）
+    let url = format!(
+        "{}/api/v1/sessions/{}/candidates",
+        base_url.trim_end_matches('/'),
+        session_id
+    );
+    let outcome: Result<Vec<Cand>, String> = async {
+        // Bearer 复用 rest 鉴权形态（authed_get_json 同款头）；run_strict 持裸
+        // http+token，401 重签层（identity 目录上下文）不在兜底面——失败即空 Vec
+        let resp = http
+            .get(&url)
+            .bearer_auth(device_token)
+            .send()
+            .await
+            .map_err(|e| format!("transport: {}", e.without_url()))?;
+        if !resp.status().is_success() {
+            // 信封不读——错误码权威在服务端，兜底面只载类别 + 状态码（GC4 可见性）
+            return Err(format!("http {}", resp.status().as_u16()));
+        }
+        let body: CandidatesResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("shape: {}", e.without_url()))?;
+        Ok(body.candidates)
+    }
+    .await;
+    match outcome {
+        Ok(cands) => cands,
+        Err(category) => {
+            eprintln!("candidates get fallback skipped ({category})");
+            Vec::new()
+        }
+    }
+}
+
+/// GET candidates 响应信封（Q9 逐字形状单键；条目 = server candidates.Candidate
+/// 镜像 Cand 同形——store.go json 标签 type/ip/port/priority + probe_port
+/// omitempty，Cand Deserialize 已对齐）。candidates 键缺席 = 形状拒（server 恒
+/// 非 nil 序列化 []，缺席即非契约响应）。
+#[derive(Deserialize)]
+struct CandidatesResponse {
+    candidates: Vec<Cand>,
 }
 
 #[cfg(test)]
@@ -1310,5 +1386,161 @@ mod tests {
         assert_eq!(cands.len(), 2, "lan + srflx 恰两项");
         assert_eq!(cands[1].kind, "ipv4_srflx");
         assert_eq!(cands[1].priority, 110, "单映射不降值：srflx 满值（PRIORITY_SRFLX）");
+    }
+
+    // ---------- D-2：候选 GET 兜底（C4，lan-direct 批 T2） ----------
+
+    /// ㉑ GET 兜底成功路径（C4 单测具名）：drain+并入后 peers 空 → GET 恰一次，
+    /// 回填条目进候选池（race 起跑 = detail 载「punch race」面——无兜底时本场景
+    /// 必落等待窗耗尽「drain+wait」口径）。Bearer 复用 rest 鉴权形态（head 断言）。
+    #[tokio::test]
+    async fn candidates_get_fallback_fills_peers() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        // 静默对端：回填候选指向它 → race 窗耗尽收场（⑪ 判例形态），detail 区分
+        // 「已进 race」与「等待窗耗尽」两口径
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        // GET 响应 = Q9 形状（candidates.go candidatesResponse 单键 candidates，
+        // 条目四键原文——store.go Candidate json 标签镜像）
+        let q9 = serde_json::json!({
+            "candidates": [
+                {
+                    "type": "lan",
+                    "ip": silent_addr.ip().to_string(),
+                    "port": silent_addr.port(),
+                    "priority": 100
+                }
+            ]
+        });
+        // 响应序 = run_strict HTTP 序：①POST 上报 200 {} → ②GET 兜底 200 Q9
+        let (base, log) = crate::testutil::spawn_server(vec![
+            (200, "{}".to_string()),
+            (200, q9.to_string()),
+        ])
+        .await;
+        let rx = take_rx("sess-get-fb");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let http = crate::rest::http_client_test();
+        let t0 = std::time::Instant::now();
+        let e = match run_strict(
+            std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（⑪ 同手法）
+            Box::into_pin(ra),
+            strict_opts("sess-get-fb", &base),
+            rx,
+            Duration::from_millis(200), // 窗口毫秒级注入（F13）
+            &http,
+        )
+        .await
+        {
+            Err(e) => e,
+            // QuicConn 无 Debug——match 而非 expect_err（⑪ 同手法）
+            Ok(_) => panic!("silent peer must end in punch_timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            e.detail.contains("punch race"),
+            "GET 回填必须推进到 race（回填条目已进候选池）: {}",
+            e.detail
+        );
+        assert!(
+            !e.detail.contains("drain+wait"),
+            "兜底成功不得落等待窗耗尽口径: {}",
+            e.detail
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "短窗注入必须快速收敛，took {:?}",
+            t0.elapsed()
+        );
+        let rec = log.lock().unwrap();
+        assert_eq!(rec.len(), 2, "恰 POST 上报 + GET 兜底两请求");
+        assert_eq!(
+            rec[1].path, "/api/v1/sessions/sess-get-fb/candidates",
+            "GET 兜底同端点（session_id 入径）"
+        );
+        assert!(
+            rec[1].head.starts_with("GET"),
+            "兜底面 = GET 动词: {}",
+            rec[1].head
+        );
+        assert!(
+            rec[1].head.contains("Bearer tok-t3-test"),
+            "Bearer 复用 rest 鉴权形态: {}",
+            rec[1].head
+        );
+    }
+
+    /// ㉒ GET 兜底失败路径（GC4 可见性 + 主流程零升级）：GET 500 → 空 Vec、不
+    /// panic，等待窗原语义不变（窗耗尽仍报 punch_timeout detail="…drain+wait"），
+    /// 兜底单击失败不重试。
+    #[tokio::test]
+    async fn candidates_get_fallback_failure_keeps_wait_semantics() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, log) = crate::testutil::spawn_server(vec![
+            (200, "{}".to_string()),
+            (
+                500,
+                r#"{"error":"INTERNAL_ERROR","message":"internal error"}"#.to_string(),
+            ),
+        ])
+        .await;
+        let rx = take_rx("sess-get-fail");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let t0 = std::time::Instant::now();
+        let e = match run_strict(
+            std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+            Box::into_pin(ra),
+            strict_opts("sess-get-fail", &base),
+            rx,
+            Duration::from_millis(150),
+            &crate::rest::http_client_test(),
+        )
+        .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("empty peers must end in punch_timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            e.detail.contains("drain+wait"),
+            "GET 失败不升级连接失败：等待窗耗尽原口径收场: {}",
+            e.detail
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "失败兜底不拖窗，took {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            log.lock().unwrap().len(),
+            2,
+            "POST + GET 恰两请求（兜底单击，失败不重试）"
+        );
+    }
+
+    /// ㉓ contains 全值去重并入（D-2 合并口径钉）：全值同条目不重复入池；仅
+    /// priority 差异的全值异体照常并入（contains 判 Cand 全值而非 addr 维）。
+    #[test]
+    fn merge_unique_dedups_full_value() {
+        let mut pool = vec![cand("lan", "10.0.0.2", 7000)];
+        merge_unique(
+            &mut pool,
+            vec![
+                cand("lan", "10.0.0.2", 7000), // 全值同 → 去重
+                cand("lan", "10.0.0.3", 7001), // 异 addr → 并入
+                Cand {
+                    kind: "lan".to_string(),
+                    ip: "10.0.0.2".to_string(),
+                    port: 7000,
+                    priority: 110, // 仅 priority 异 = 全值异体 → 并入
+                    probe_port: None,
+                },
+            ],
+        );
+        assert_eq!(pool.len(), 3, "全值同去重 + 异体并入恰三");
+        assert_eq!(pool[0], cand("lan", "10.0.0.2", 7000), "首条原样保留");
     }
 }
