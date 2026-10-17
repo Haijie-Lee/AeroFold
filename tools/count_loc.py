@@ -31,14 +31,14 @@ SKIP_DIRS = {
 }
 
 # 扩展名/文件名 -> 计数器种类
-CLIKE = {".go", ".rs", ".css", ".js", ".ts", ".mod"}          # // 与 /* */，含字符串状态机
-HASH = {".toml", ".yaml", ".yml", ".sh", ".bash",
+CLIKE = {".go", ".rs", ".css", ".js", ".ts", ".tsx", ".kt", ".kts", ".mjs", ".mod"}  # // 与 /* */，含字符串状态机
+HASH = {".toml", ".yaml", ".yml", ".sh", ".bash", ".ps1", ".properties", ".pro", ".editorconfig",
         "dockerfile", "caddyfile", ".env", ".example", ".gitignore", ".dockerignore"}
 SQL = {".sql"}
 HTML = {".html"}
 
-# 测试/验收类文件单独汇总（acceptance/ 目录整体视作验收）
-TEST_PAT = re.compile(r"_test\.go$|(?:^|/)acceptance/|(?:^|/)tests?/|tests?\.rs$"
+# 测试/验收类文件单独汇总（acceptance/ 目录整体视作验收；client/e2e 为链路测试）
+TEST_PAT = re.compile(r"_test\.go$|(?:^|/)acceptance/|(?:^|/)tests?/|(?:^|/)e2e/|tests?\.rs$"
                       r"|(?:^|/)test_[^/]*\.py$|(?:^|/)[^/]*_test\.py$")
 
 
@@ -51,6 +51,10 @@ def classify(path: str) -> str | None:
         return "hash"
     if ext in SQL:
         return "sql"
+    if ext == ".xml":
+        return "xml"
+    if ext == ".bat":
+        return "bat"
     if ext in HTML:
         return "html"
     if ext == ".py":
@@ -226,13 +230,32 @@ def count_html(text: str) -> tuple[int, int, int]:
 
 
 COUNTERS["html"] = count_html
+COUNTERS["xml"] = count_html  # XML 注释同为 <!-- --> 形态，复用 HTML 状态机
 
-LANG_BY_KIND = {"clike": None, "python": "Python", "hash": None, "sql": "SQL", "html": "HTML"}
+
+def count_bat(text: str) -> tuple[int, int, int]:
+    blank = comment = code = 0
+    for line in text.splitlines():
+        s = line.strip().lower()
+        if not s:
+            blank += 1
+        elif s.startswith("::") or (s.startswith("rem") and (len(s) == 3 or not s[3].isalnum())):
+            comment += 1
+        else:
+            code += 1
+    return blank, comment, code
+
+
+COUNTERS["bat"] = count_bat
+
+LANG_BY_KIND = {"clike": None, "python": "Python", "hash": None, "sql": "SQL",
+                "html": "HTML", "xml": "XML", "bat": "Batch"}
 
 
 def lang_name(path: str, kind: str) -> str:
     if kind == "clike":
-        return {"go": "Go", "rs": "Rust", "css": "CSS", "js": "JS", "ts": "TS", "mod": "go.mod"}[
+        return {"go": "Go", "rs": "Rust", "css": "CSS", "js": "JS", "ts": "TS", "tsx": "TSX",
+                "kt": "Kotlin", "kts": "Kotlin", "mjs": "JS", "mod": "go.mod"}[
             os.path.splitext(path)[1].lstrip(".") or "mod"]
     if kind == "html":
         # docs/ 下的 HTML 属设计交付物（原型/报告导出），单列不与工程代码混计
@@ -241,7 +264,8 @@ def lang_name(path: str, kind: str) -> str:
         name = os.path.basename(path).lower()
         if name in ("dockerfile", "caddyfile"):
             return name.capitalize()
-        return {"toml": "TOML", "yaml": "YAML", "yml": "YAML", "sh": "Shell", "bash": "Shell"}.get(
+        return {"toml": "TOML", "yaml": "YAML", "yml": "YAML", "sh": "Shell", "bash": "Shell",
+                "ps1": "Shell"}.get(
             os.path.splitext(name)[1].lstrip("."), "Config")
     return LANG_BY_KIND[kind]
 
