@@ -157,7 +157,8 @@ export function SendScreen() {
   // 经 navGo 清除臂实现（切走再回来即不显示）
   const viaShare = useSenderStore((s) => s.viaShare);
   // AN-08 T6 审查 M1/M2：分享进件反馈（闸拒/解析失败）——store 挂接面，与本组件
-  // rejectMsg 同块渲染（rejectMsg 优先）；store 侧清单变更即清
+  // rejectMsg 同块渲染（rejectMsg 优先）；store 侧清单变更即清（例外=removeFiles
+  // 程序性回收非用户亲自变更，不清——store.ts KI-059① 注记同源）
   const shareNotice = useSenderStore((s) => s.shareNotice);
 
   const receiverOnline = useSessionStore((s) => s.receiverOnline);
@@ -354,8 +355,10 @@ export function SendScreen() {
         // KI-060② 回执自检：MIUI 侧 NPE 可能吞选件结果（用户以为选了、清单没变的
         // 静默失败面）——resolveSendFiles 调用前后 store 快照对比，新增条数少于
         // 所选 URI 数即提示重选；== 所选数走成功臂清旧提示（R2-F17 裁定禁删此行）
-        const beforeCount = useSenderStore.getState().files.length;
         return resolveSendFiles(picked).then((resolved) => {
+          // 快照紧贴消费点（终审 E7）：快照与 addFiles 间零 await = 竞态窗归零
+          //（原快照悬在 then 外，resolveSendFiles 的 await 窗内其他臂改动清单即污染计数差）
+          const beforeCount = useSenderStore.getState().files.length;
           addFiles(
             resolved.map((r) => ({
               rel_path: r.display_name,

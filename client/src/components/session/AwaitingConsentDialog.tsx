@@ -188,9 +188,10 @@ export default function AwaitingConsentDialog() {
         return;
       }
       // FI-6 终修（2026-10-03 实测 msg=relay connect failed … SESSION_EXPIRED）：
-      // host/guest 双腿竞速下 guest 首连可落进 host 已关的中继会话窗——SESSION_EXPIRED
-      // 等 2s 自动重跑一轮（sessionAccept 有 Fix-1 闸不重复 POST；answer_start 防重入
-      // 仅在成功连接后占册，失败路径零残留），二轮仍败才上屏。其余错误首轮即上屏。
+      // host/guest 双腿竞速下 guest 首连可落进 host 已关的中继会话窗（sessionAccept
+      // 有 Fix-1 闸不重复 POST；answer_start 防重入仅在成功连接后占册，失败路径零
+      // 残留）——SESSION_EXPIRED/RELAY_CONNECT_FAILED 按码判自动重试至多 4 发
+      //（2/3/5s 节奏，见下重试条件），4 发尽/其余码首轮即上屏。
       for (let attempt = 1; ; attempt++) {
         try {
           // 已 accept 过（本组件前次链尝试）不重复 POST：重试直入 offer 等待（Fix-1 闸）
@@ -216,6 +217,9 @@ export default function AwaitingConsentDialog() {
           // 全链成功才清位关弹窗（失败路径位残留 = 不可关弹窗回归的反面：位清早了
           // 链没起来 = 假成功，故清位时点后置到 answerStart resolve）
           useSessionStore.getState().set({ incomingRequest: null });
+          // 终审 E5：成功关窗清 retryNote 与终败腿 setRetryNote(null) 对称——组件
+          // 常驻挂载时残留的「已重试 N 次」不得带进下一次链路（:160 开场清位保留）
+          setRetryNote(null);
           break;
         } catch (err) {
           console.error("[aerofold-consent] accept/answer 链失败：", err);

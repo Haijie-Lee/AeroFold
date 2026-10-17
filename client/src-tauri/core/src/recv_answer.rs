@@ -348,6 +348,14 @@ async fn connect_first_available(
     ))
 }
 
+/// F-I1（终审收口 2026-10-17）：relay 建连全败 → 发送端同码专用映射（send_engine.rs:494
+/// 同码同语义，契约 C-B「relay 建连失败」面）——前端 AwaitingConsentDialog 按此码判
+/// 自动重试，恒 internal 使重试判腿死路（T5 判腿不可达根因）。命名函数供直测
+///（manifest_err_mapper 判例同款）；strict 臂内其余错误映射一律不动。
+fn relay_connect_err(e: String) -> CmdError {
+    CmdError::coded("RELAY_CONNECT_FAILED", e)
+}
+
 // ---- C-2 组装入口 + recv_root 三分支派生 ----
 
 /// 组装接收应答会话（C-2 逐字流程）：建连（strict 分支位）→ spawn select! 全环。
@@ -400,9 +408,11 @@ pub async fn answer_start(
 
     let conn: RecvConn = if strict {
         // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
+        // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
+        // 建连全败走 relay_connect_err 专用码（F-I1：恒 internal 使前端重试判腿死路）
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
             .await
-            .map_err(CmdError::internal)?;
+            .map_err(relay_connect_err)?;
         // AN-10 T2：dir 先绑——基址与 token 同源身份目录（生效基址单源，override 感知）
         let dir = dir_of()?;
         let opts = StrictOpts {
@@ -446,9 +456,10 @@ pub async fn answer_start(
         }
     } else {
         RecvConn::Relay(
+            // 非 strict 臂同 F-I1：建连全败同样专用码出壳（两臂同语义，前端按码重试）
             connect_first_available(&relay_urls, &ticket, rate_hint)
                 .await
-                .map_err(CmdError::internal)?,
+                .map_err(relay_connect_err)?,
         )
     };
 
@@ -801,5 +812,14 @@ mod tests {
             err.contains("unsupported scheme"),
             "尾错 = 末位端点错误（逐试序证据）: {err}"
         );
+    }
+
+    /// F-I1（终审收口）：relay 建连全败映射发送端同码——AwaitingConsentDialog 按码判
+    /// 自动重试的前提；恒 internal 使重试判腿死路（T5）。合成串直打 mapper
+    ///（manifest_err_mapper 测试判例同款，真连接面由 T4/T6 背书）。
+    #[test]
+    fn relay_connect_err_maps_coded_code() {
+        let e = relay_connect_err("relay connect failed on all 2 endpoints: x".to_string());
+        assert_eq!(e.code, "RELAY_CONNECT_FAILED");
     }
 }

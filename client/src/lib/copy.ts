@@ -21,8 +21,10 @@ export const PHASE_TEXT: Record<string, string> = {
   abandoned: "已废弃",
 };
 
-/** CODE_TEXT：错误码中文——commands/rest 10 + send_error 9 + recv_error 6 = 25 码闭集
- *  （收发共享五码 Record 合键，去重后 20 键）；UNKNOWN 不入表（fallback 已盖）。 */
+/** CODE_TEXT：错误码中文——commands/rest 10 + send_error 9 + recv_error 6 = 25 码
+ *  （收发共享五码 Record 合键，去重后 20 键）+ 服务端信封透传 4 + 壳内本地态 3 +
+ *  KI-063② coded 形态 2（send_engine.rs CmdError::coded 构造）= 实测 29 键
+ *  （2026-10-17 终审 E1 复盘实数）；UNKNOWN 不入表（fallback 已盖）。 */
 export const CODE_TEXT: Record<string, string> = {
   // commands/rest：commands.rs 字面量 6
   INTERNAL_ERROR: "内部错误", // commands.rs:44/241
@@ -36,7 +38,7 @@ export const CODE_TEXT: Record<string, string> = {
   DEVICE_AUTH_FAILED: "设备认证失败", // commands.rs:238（401）
   SESSION_NOT_FOUND: "会话不存在", // commands.rs:239（404）
   RATE_LIMITED: "请求过于频繁", // commands.rs:240（429）
-  // send_error 9（send_engine.rs:150-163 变体名形态）——收发共享五码行尾双锚
+  // send_error 9（send_engine.rs:150-165 变体名形态，RetriesExhausted@160/StateCorrupt@165）——收发共享五码行尾双锚
   Io: "文件读写失败", // send_engine.rs:152 + recv_answer.rs:123
   Protocol: "协议错误", // send_engine.rs:153 + recv_answer.rs:124
   Timeout: "操作超时", // send_engine.rs:154 + recv_answer.rs:125
@@ -59,8 +61,8 @@ export const CODE_TEXT: Record<string, string> = {
   // AN-10 T2：服务器地址校验（commands.rs normalize_server_base 本地态码）
   INVALID_SERVER_URL: "地址无效：须为 http(s)://主机[:端口]，不带路径",
   // KI-063②：发送面专用码（send_engine.rs CmdError::coded 构造——非变体名形态）
-  RELAY_CONNECT_FAILED: "中继建连失败（网络受限），请稍后重试",
-  SOURCE_LOST: "源已失效，请重新选件",
+  RELAY_CONNECT_FAILED: "中继建连失败（网络受限），请稍后重试", // send_engine.rs:494
+  SOURCE_LOST: "源已失效，请重新选件", // send_engine.rs:610（manifest_err_mapper）
 };
 
 /** phaseText：相位中文，未命中回退原串。 */

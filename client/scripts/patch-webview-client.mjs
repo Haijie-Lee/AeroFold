@@ -1,7 +1,9 @@
 /* patch-webview-client（KI-061 冷启白屏自愈）——给 codegen 生成物 RustWebViewClient.kt 打
    同 URL 一次重试补丁。codegen 分支判定（2026-10-17 探针实证）：每次 `tauri android build`
-   重生成该文件、文件内手改不存活（PATCH-MARK 探针构建后 grep=0），故补丁挂 app/build.gradle.kts
-   的 preBuild doFirst 调用本脚本，时序=codegen 生成→preBuild 补丁→编译打包，当次 APK 即含补丁。
+   重生成该文件、文件内手改不存活（PATCH-MARK 探针构建后 grep=0）。codegen 生成不在任何
+   前置阶段而在 gradle 图中段（rust 插件 BuildTask 全量重写生成 Kotlin——权威时序注释见
+   build.gradle.kts「KI-061 挂载点」），故补丁取双时序约束：rustBuild* 完成后（finalizedBy）
+   且 compile*Kotlin 前（dependsOn）运行本幂等脚本，当次 APK 即含补丁。
    幂等哨兵=补丁自身特征串：目标文件已含 retriedUrls 则整文件跳过；本脚本不写 PATCH-MARK
    （探针串归 T7 步骤 1 标记法独占，B 分支构建后 grep MARK 期望保持 =0）。
    锚定替换逐处断言唯一命中，命中 0/2+ 即 exit 1 硬失败——宁可构建红（可见），
@@ -21,7 +23,8 @@ let src;
 try {
   src = readFileSync(TARGET, "utf8");
 } catch (e) {
-  // preBuild 阶段生成物缺席=codegen 未跑，后续编译也必挂——此处硬失败给出更近的病灶
+  // 补丁钩子阶段（rustBuild* 后/compile*Kotlin 前）生成物缺席=codegen 未跑，后续编译
+  // 也必挂——此处硬失败给出更近的病灶
   // G4 禁路径入日志：只打错误码（如 ENOENT），不打含绝对路径的 e.message
   console.error(`[patch-webview-client] 生成物缺失（codegen 未跑？）: ${e.code}`);
   process.exit(1);

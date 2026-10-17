@@ -202,9 +202,22 @@ const startingSends = new Set<string>();
 // KI-059① 灭弧标记（审查 Important#1 / Ruling 2026-10-17 方案 a）：预检回收条目时
 // removeFiles 改写 store files 必致触发闸 effect 因 deps [relayOffer, files] 重入——
 // 不拦则存活项在用户零再动作下被自动续发（计量态还会在提示后弹计量窗），与
-// 「请重新选件」文案直接矛盾。记下回收时的 offer+回收后 files 引用，下轮 effect
-// 引用相等即一击早退；语义=只灭 removeFiles 自己引起的那一次重入。
+// 「请重新选件」文案直接矛盾。记下回收时的 offer+回收后 files 快照，下轮 effect 按
+// abs_path 列表内容相等（F-I2，sameAbsPaths）判等一击早退；语义=只灭 removeFiles
+// 自己引起的那一次重入。
 let arcSuppressed: { offer: RelayOffer; files: SenderFile[] } | null = null;
+
+// F-I2（终审收口）：灭弧匹配从引用相等改内容相等——removeFiles filter 恒产新引用，
+// SendScreen 复核臂两次 fileStats 乱序 resolve 时引用判等击穿标记 → 存活项自动续发
+//（E4 竞态族核销条件）。逐项比 abs_path：内容相等=清单未变仍不发，用户改清单/新
+// pair 即失配放行（灭弧语义，2026-10-17 手推口径）。
+function sameAbsPaths(a: SenderFile[], b: SenderFile[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].abs_path !== b[i].abs_path) return false;
+  }
+  return true;
+}
 
 function SendBridge(): null {
   const relayOffer = useSessionStore((s) => s.relayOffer);
@@ -233,11 +246,11 @@ function SendBridge(): null {
   // 发送端不动，接收端确认链属接收端程序
   useEffect(() => {
     if (!isTauri() || relayOffer === null || relayOffer.role !== "host") return;
-    // 灭弧臂（审查 Important#1）：removeFiles 引起的那一次重入（同 offer + 回收后
-    // files 引用相等）一击不发；标记失配（用户变更清单产生新引用 / 新 pair 换新
-    // offer）即自清放行——手动再发路径零锁死。
+    // 灭弧臂（审查 Important#1；F-I2 改内容匹配）：removeFiles 引起的那一次重入
+    //（同 offer + 回收后 files 的 abs_path 列表内容相等）一击不发；标记失配（用户
+    // 变更清单 / 新 pair 换新 offer）即自清放行——手动再发路径零锁死。
     if (arcSuppressed !== null) {
-      if (arcSuppressed.offer === relayOffer && arcSuppressed.files === files) return;
+      if (arcSuppressed.offer === relayOffer && sameAbsPaths(arcSuppressed.files, files)) return;
       arcSuppressed = null;
     }
     const paths: string[] = [];
@@ -271,9 +284,10 @@ function SendBridge(): null {
         if (missing.length > 0) {
           useSenderStore.getState().removeFiles(missing);
           useSenderStore.getState().setShareNotice("源已失效，请重新选件（清单已移除失效文件）");
-          // 灭弧（Ruling 2026-10-17 方案 a，审查 Important#1）：removeFiles 必致本
-          // effect deps 重入，取回收后的 files 新引用记一次性标记——下轮同 offer+同
-          // 引用一击早退，存活项不自动续发；用户再动清单 / 新 pair 到来即失配自清。
+          // 灭弧（Ruling 2026-10-17 方案 a，审查 Important#1；F-I2 内容匹配）：
+          // removeFiles 必致本 effect deps 重入，取回收后的 files 快照记一次性标记——
+          // 下轮同 offer + abs_path 列表内容相等即一击早退（乱序 resolve 恒新引用不再
+          // 击穿标记），存活项不自动续发；用户再动清单 / 新 pair 到来即失配自清。
           arcSuppressed = { offer: relayOffer, files: useSenderStore.getState().files };
           return;
         }
