@@ -589,7 +589,17 @@ export function SendScreen() {
             </div>
           </div>
 
-          <SessionCard />
+          <div className="af-card">
+            <div className="af-card-h">
+              <span className="af-card-t">断点续传提示</span>
+            </div>
+            <div
+              className="af-card-b"
+              style={{ fontSize: "var(--fs-13)", color: "var(--color-text-primary)" }}
+            >
+              对端掉线时会话自动转为<b>等待上线</b>，进度不丢失；重新上线后自动续传或手动继续。
+            </div>
+          </div>
           <AwaitingConsentDialog />
 
           <div className="af-card">
@@ -813,17 +823,7 @@ export function SendScreen() {
               </div>
             </div>
           </div>
-          <div className="af-card">
-            <div className="af-card-h">
-              <span className="af-card-t">断点续传提示</span>
-            </div>
-            <div
-              className="af-card-b"
-              style={{ fontSize: "var(--fs-13)", color: "var(--color-text-primary)" }}
-            >
-              对端掉线时会话自动转为<b>等待上线</b>，进度不丢失；重新上线后自动续传或手动继续。
-            </div>
-          </div>
+          <SessionCard />
         </aside>
       </div>
       {/* 全部清空二次确认（UI-02 T2/UI-4）：同步 store 操作，busy 不接（契约明示） */}
