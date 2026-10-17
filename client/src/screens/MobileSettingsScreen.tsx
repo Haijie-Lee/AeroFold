@@ -12,19 +12,22 @@ import {
   requestNotifPermission,
   setKeyTtl,
   setRecvDir,
+  setSettings,
 } from "../lib/api/invoke";
 import { shortId } from "../lib/format";
 import { useAppStore } from "../state/store";
 
-/* AN-08 T4（C8 设置双端合段）：五段单列——服务器地址/通知权限 ← SettingsScreen、
+/* AN-08 T4（C8 设置双端合段）：六段单列——服务器地址/连接与路径/通知权限 ← SettingsScreen、
    密钥参数/接收路径 ← ReceiverSettingsScreen、设备信息 ← SideInfo 消费链（plan 修订
    案 B：指纹行全客户端无数据源，删除挂起待 invoke 产出面，T9 汇总入 TODO）。桌面
    双旧屏零改（GC3），本件仅入移动导航（更多→设置，C5 m-settings）。invoke 消费点
-   逐字复用源件；桌面「连接与路径」开关组（strictDirect/autostart 等）不在 C8 五段
-   序，不迁移（桌面旧屏仍承载）。通知权限段门控 (!tauri || mobile)：桌面壳
-   notif_permission_request 恒 Err（commands.rs:958-962），GC-A5 无 OS 对应物不展示；
-   浏览器臂保留静态行（五段结构面齐 + ReceiverSettingsScreen 浏览器静态臂同口径
-   ——Button 无 handler 点击零效，demo 线不触 invoke）。 */
+   逐字复用源件；连接与路径段为 T3/C7 新增（直连模式三选，SettingsScreen 同款双键
+   写入）——原「桌面『连接与路径』开关组（strictDirect/autostart 等）不在 C8 五段
+   序，不迁移」表述随三选迁移失效：strictDirect 面已迁入本段，autostart 仍不迁移
+   （移动端无 OS 自启注册面，GC-A5 不展示同口径）。通知权限段门控 (!tauri || mobile)：
+   桌面壳 notif_permission_request 恒 Err（commands.rs:958-962），GC-A5 无 OS 对应物
+   不展示；浏览器臂保留静态行（六段结构面齐 + ReceiverSettingsScreen 浏览器静态臂
+   同口径——Button 无 handler 点击零效，demo 线不触 invoke）。 */
 
 // TTL 常用档（ReceiverSettingsScreen :23-25 逐字）：[1,60] 分钟域（server create
 // 校验面 60–3600s 换算）内取常用六档；setKeyTtl Rust 侧再钳 [1,60]，双面一致
@@ -41,6 +44,12 @@ export function MobileSettingsScreen() {
   const [ttlMinutes, setTtlMinutes] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirErr, setDirErr] = useState<string | null>(null);
+  // 直连模式三选态（T3/C7，SettingsScreen :26-29 同源）：strict=严格档仅直连、
+  // prefer=机会式直连——缺档 Rust 侧 serde default-fn 补 true（Ruling-5）；modeErr
+  // 短码面沿本件 dirErr 同形（code 变体名提取，本屏 invoke 错误统一裸短码口径）
+  const [strictDirect, setStrictDirect] = useState(false);
+  const [preferDirect, setPreferDirect] = useState(true);
+  const [modeErr, setModeErr] = useState<string | null>(null);
   // 平台探测单源 is_mobile（AN-06 裁定 C）：通知权限臂分流
   const [mobile, setMobile] = useState(false);
   // 设备 id 全局订阅（SideInfo :20 逐字）：Onboarding 注册后 setDeviceId 回写即刷新
@@ -51,7 +60,12 @@ export function MobileSettingsScreen() {
     // ReceiverSettingsScreen :43-48 逐字：目录/TTL/平台三读同链
     void isMobile().then(setMobile);
     void getRecvDir().then(setRecvDirState);
-    void getSettings().then((s) => setTtlMinutes(s.key_ttl_minutes ?? TTL_DEFAULT_MINUTES));
+    void getSettings().then((s) => {
+      setTtlMinutes(s.key_ttl_minutes ?? TTL_DEFAULT_MINUTES);
+      // T3/C7：直连模式双 bool 同链回读（复用同一次 getSettings，禁双 invoke）
+      setStrictDirect(s.strict_direct);
+      setPreferDirect(s.prefer_direct);
+    });
   }, [tauri]);
 
   useEffect(() => {
@@ -116,6 +130,42 @@ export function MobileSettingsScreen() {
     });
   };
 
+  // 直连模式显示映射（T3/C7/Ruling-2，SettingsScreen directMode 同款）：strict=true →
+  // 仅直连（strict 赢，prefer 不参与解析）；else prefer=true → 优先直连；else → 仅中继
+  const directMode: "relayOnly" | "preferDirect" | "directOnly" = strictDirect
+    ? "directOnly"
+    : preferDirect
+      ? "preferDirect"
+      : "relayOnly";
+
+  // 直连模式三选写入（T3/Ruling-2，SettingsScreen selectMode 同款双键）：仅中继
+  // (false,false)／优先直连 (false,true)／仅直连 (true,true)——radio 每次一次 patch
+  // 双键；仅直连写 prefer=true 保持「切回优先直连」恢复默认档（往返稳定）；失败回滚
+  // 乐观置位 + 行内短码（dirErr 同形提取）
+  const onSelectMode = (mode: "relayOnly" | "preferDirect" | "directOnly") => {
+    const next =
+      mode === "relayOnly"
+        ? { strict: false, prefer: false }
+        : mode === "preferDirect"
+          ? { strict: false, prefer: true }
+          : { strict: true, prefer: true };
+    setModeErr(null);
+    setStrictDirect(next.strict);
+    setPreferDirect(next.prefer);
+    if (tauri)
+      void setSettings({ strict_direct: next.strict, prefer_direct: next.prefer }).catch(
+        (err) => {
+          setStrictDirect(!next.strict);
+          setPreferDirect(!next.prefer);
+          setModeErr(
+            typeof err === "object" && err !== null && "code" in err
+              ? String((err as { code: unknown }).code)
+              : "INTERNAL_ERROR",
+          );
+        },
+      );
+  };
+
   return (
     <section>
       {/* 题面逐字 = hifi:179-180 sub-settings 段（fr-anchor 为设计稿标本注记不入 impl，T3 同判） */}
@@ -126,7 +176,68 @@ export function MobileSettingsScreen() {
           其内联 marginBottom:0，次卡以 marginTop 补栈距（24px = .af-card 默认 rhythm） */}
       <ServerAddressCard />
 
-      {/* 段2 通知权限（SettingsScreen :207-231 行复用）：门控见头注——桌面壳隐藏、
+      {/* 段2 连接与路径（T3/C7 新增）：直连模式三选，SettingsScreen 同款（radio 组
+          name 唯一：desktop=direct-mode / mobile=direct-mode-mobile 防双挂载撞组）；
+          浏览器臂 onChange 不挂（demo 静态口径——Button 无 handler 点击零效同判例） */}
+      <div className="af-card" style={{ marginTop: "var(--space-24)" }}>
+        <div className="af-card-h">
+          <span className="af-card-t">连接与路径</span>
+        </div>
+        <div className="af-card-b">
+          <div
+            role="radiogroup"
+            aria-label="直连模式"
+            style={{ display: "flex", gap: "var(--space-24)", flexWrap: "wrap" }}
+          >
+            <label style={{ display: "flex", alignItems: "center", gap: "var(--space-8)" }}>
+              <input
+                type="radio"
+                name="direct-mode-mobile"
+                checked={directMode === "relayOnly"}
+                onChange={tauri ? () => onSelectMode("relayOnly") : undefined}
+              />
+              仅中继
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "var(--space-8)" }}>
+              <input
+                type="radio"
+                name="direct-mode-mobile"
+                checked={directMode === "preferDirect"}
+                onChange={tauri ? () => onSelectMode("preferDirect") : undefined}
+              />
+              优先直连
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "var(--space-8)" }}>
+              <input
+                type="radio"
+                name="direct-mode-mobile"
+                checked={directMode === "directOnly"}
+                onChange={tauri ? () => onSelectMode("directOnly") : undefined}
+              />
+              仅直连
+            </label>
+          </div>
+          {tauri && modeErr !== null && (
+            <span
+              className="af-mono"
+              style={{
+                display: "block",
+                marginTop: "var(--space-8)",
+                fontSize: "var(--fs-11)",
+                color: "var(--color-state-danger)",
+              }}
+            >
+              {modeErr}
+            </span>
+          )}
+          <div className="af-annot" style={{ marginTop: "var(--space-10)" }}>
+            仅直连=严格模式：禁用中继兜底，直连失败即停止（并给出原因与「可切换模式」提示）；
+            优先直连=先试局域网直连，未达自动回中继（降级叙事可见）。
+          </div>
+        </div>
+      </div>
+
+      {/* 段3 通知权限（SettingsScreen :271-293 行复用）：门控见头注——桌面壳隐藏、
           Android 臂交互、浏览器臂静态；浏览器 Button 无 handler = demo 静态臂口径 */}
       {(!tauri || mobile) && (
         <div className="af-card" style={{ marginTop: "var(--space-24)" }}>
@@ -173,7 +284,7 @@ export function MobileSettingsScreen() {
         </div>
       )}
 
-      {/* 段3 密钥参数（ReceiverSettingsScreen :181-232 逐字；af-g2 内联 marginBottom:0
+      {/* 段4 密钥参数（ReceiverSettingsScreen :181-232 逐字；af-g2 内联 marginBottom:0
           随栈布局撤除，改吃 .af-card 默认底距） */}
       <div className="af-card">
         <div className="af-card-h">
@@ -227,7 +338,7 @@ export function MobileSettingsScreen() {
         </div>
       </div>
 
-      {/* 段4 接收路径（ReceiverSettingsScreen :107-178 逐字）：目录行三态臂
+      {/* 段5 接收路径（ReceiverSettingsScreen :107-178 逐字）：目录行三态臂
           （Android 打开目录/桌面浏览…/浏览器静态）+ received/ 人类可读注分流 */}
       <div className="af-card">
         <div className="af-card-h">
@@ -301,7 +412,7 @@ export function MobileSettingsScreen() {
         </div>
       </div>
 
-      {/* 段5 设备信息（plan 修订案 B）：SideInfo :60 消费链成段——短形短 id，
+      {/* 段6 设备信息（plan 修订案 B）：SideInfo :60 消费链成段——短形短 id，
           浏览器/未注册态「未注册」兜底；指纹行无数据源不设（头注） */}
       <div className="af-card">
         <div className="af-card-h">

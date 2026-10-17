@@ -498,14 +498,15 @@ pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
     crate::settings::load(&app)
 }
 
-/// set_settings 壳（C-1 + T4/F5；RB-02 F7 改对象形 Option 双字段）：每个 Some 字段
-/// 各走 update_with 单源覆写，**None 不覆写**（调用方只传自己管的字段——翻
+/// set_settings 壳（C-1 + T4/F5；RB-02 F7 对象形 Option 字段；T3/C2 增 prefer_direct）：
+/// 每个 Some 字段各走 update_with 单源覆写，**None 不覆写**（调用方只传自己管的字段——翻
 /// auto_resume 不碰 strict_direct，不写「传当前值防覆写」冗余逻辑）；写失败 internal 上抛。
 #[tauri::command]
 pub fn set_settings(
     app: tauri::AppHandle,
     strict_direct: Option<bool>,
     auto_resume: Option<bool>,
+    prefer_direct: Option<bool>,
 ) -> Result<crate::settings::Settings, CmdError> {
     crate::settings::update(&app, |s| {
         if let Some(v) = strict_direct {
@@ -513,6 +514,9 @@ pub fn set_settings(
         }
         if let Some(v) = auto_resume {
             s.auto_resume = v;
+        }
+        if let Some(v) = prefer_direct {
+            s.prefer_direct = v;
         }
     })
     .map_err(|e| CmdError::internal(e.to_string()))

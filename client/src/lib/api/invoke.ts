@@ -303,12 +303,15 @@ export function onSendEvent(handler: (p: SendEventPayload) => void): Promise<Unl
     Option 字段（Rust Option → TS null；#[serde(default)] 存档缺字段亦读出 null）。
     U-P-03 T1 增 autostart（同 Option 镜像；真源=OS 自启注册项，本字段=设置屏回读
     镜像）。RB-02 C 增 auto_resume（FR-6.15 默认 true，serde default fn 单源）。
+    T3 增 prefer_direct（C2：bool 非镜像 null——缺字段 serde default-fn 补 true，
+    Ruling-5 默认能走就走）。
     写面裁定（F5+RB-02 F7）：set_settings 改对象形 patch——只传要改的字段，Rust 侧
     load-modify-save 且 None 不覆写；recv_dir/key_ttl_minutes 走独立命令
     （getRecvDir/setRecvDir/setKeyTtl）；autostart 走 toggleAutostart（OS 注册项+镜像
     同一命令内同步）。 */
 export interface Settings {
   strict_direct: boolean;
+  prefer_direct: boolean;
   recv_dir: string | null;
   key_ttl_minutes: number | null;
   autostart: boolean | null;
@@ -321,14 +324,17 @@ export function getSettings(): Promise<Settings> {
 }
 
 /** 写设置 patch（RB-02 F7 对象形）：只传要覆写的键（Rust 侧 None 不覆写——翻
-    auto_resume 不碰 strict_direct）；写失败 reject（禁假成功）。 */
+    auto_resume 不碰 strict_direct）；写失败 reject（禁假成功）。T3/C2 增 prefer_direct
+    （三选控件每次双键写入 strict_direct+prefer_direct，见 SettingsScreen/MobileSettingsScreen）。 */
 export function setSettings(patch: {
   strict_direct?: boolean;
   auto_resume?: boolean;
+  prefer_direct?: boolean;
 }): Promise<Settings> {
   return invoke<Settings>("set_settings", {
     strictDirect: patch.strict_direct,
     autoResume: patch.auto_resume,
+    preferDirect: patch.prefer_direct,
   });
 }
 

@@ -19,10 +19,14 @@ import { codeText } from "../lib/copy";
 
 /* 设置屏 · 发送端（UR-03 T2 真化）：服务器卡=ServerAddressCard 单件（AN-10 T2 起
    地址可编辑+来源标注）；镜像缓存卡/传输参数卡无源整卡移除（D6：值不可证=不展示）；
-   连接与路径卡保留 strictDirect/autostart 两真开关，4 个无持久化源开关移除（规划中
-   annot 承接）。 */
+   连接与路径卡 strictDirect 真开关改直连模式三选（T3/C7：仅中继/优先直连/仅直连，
+   radio 每次双键写入 strict_direct+prefer_direct），autostart 真开关保留，4 个无
+   持久化源开关移除（规划中 annot 承接）。 */
 export function SettingsScreen() {
   const [strictDirect, setStrictDirect] = useState(false);
+  // 机会式直连（T3/C2）：true=非严格档先试局域网直连、失败回中继（F 回退 T4 接线）；
+  // 存档缺字段 Rust 侧 serde default-fn 补 true（Ruling-5 默认能走就走）
+  const [preferDirect, setPreferDirect] = useState(true);
   const [autostart, setAutostart] = useState(false);
   const [autoResume, setAutoResume] = useState(true);
   // UI-01：开关乐观置位失败时的行内错误短码（null=无错；回滚语义见 plan UI-01）
@@ -88,30 +92,19 @@ export function SettingsScreen() {
       .catch(() => {});
     void getSettings().then((s) => {
       setStrictDirect(s.strict_direct);
+      setPreferDirect(s.prefer_direct);
       setAutostart(s.autostart ?? false);
       setAutoResume(s.auto_resume);
     });
   }, []);
 
-  // F4（RB-02）：键联合扩三键——row→key 改显式传参（禁 label 字符串比对：
-  // 新行漏配映射会落 else 臂误触 toggleAutostart=OS 自启注册，编译门抓不住）
-  const toggleSwitch = (key: "strictDirect" | "autostart" | "autoResume") => {
+  // F4（RB-02）：row→key 改显式传参（禁 label 字符串比对：新行漏配映射会落 else 臂
+  // 误触 toggleAutostart=OS 自启注册，编译门抓不住）；T3 strictDirect 键移除（该行
+  // 改直连模式三选走 selectMode 双键写入），键联合收两键
+  const toggleSwitch = (key: "autostart" | "autoResume") => {
     // 新操作先清陈旧错误：错误短码只描述最近一次开关操作的结果
     setErrCode(null);
-    if (key === "strictDirect") {
-      const next = !strictDirect;
-      setStrictDirect(next);
-      // 对象形（RB-02 F7）：只传本键，Rust 侧 None 不覆写其余字段
-      if (isTauri())
-        void setSettings({ strict_direct: next })
-          .then(() => setErrCode(null))
-          .catch((e) => {
-            // 失败回滚乐观置位 + 行内短码（转换沿 U3：toCmdError+maskSids，SessionCard 先例；回滚语义见 plan UI-01）
-            setStrictDirect(!next);
-            const err = toCmdError(e);
-            setErrCode(`${codeText(err.code)}：${maskSids(err.message)}`);
-          });
-    } else if (key === "autoResume") {
+    if (key === "autoResume") {
       const next = !autoResume;
       setAutoResume(next);
       if (isTauri())
@@ -136,7 +129,43 @@ export function SettingsScreen() {
     }
   };
 
-  type SwitchKey = "strictDirect" | "autostart" | "autoResume";
+  type SwitchKey = "autostart" | "autoResume";
+
+  // 直连模式显示映射（T3/C7/Ruling-2）：strict=true → 仅直连（strict 赢，prefer 不参
+  // 与解析）；else prefer=true → 优先直连；else → 仅中继
+  const directMode: "relayOnly" | "preferDirect" | "directOnly" = strictDirect
+    ? "directOnly"
+    : preferDirect
+      ? "preferDirect"
+      : "relayOnly";
+
+  // 直连模式三选写入（T3/Ruling-2）：radio 每次写双键（setSettings 一次 patch 两键）
+  // ——仅中继 (false,false)／优先直连 (false,true)／仅直连 (true,true)；仅直连写
+  // prefer=true 保持「切回优先直连」恢复默认档，显示映射 (true,*) 恒显示仅直连故往返稳定
+  const selectMode = (mode: "relayOnly" | "preferDirect" | "directOnly") => {
+    const next =
+      mode === "relayOnly"
+        ? { strict: false, prefer: false }
+        : mode === "preferDirect"
+          ? { strict: false, prefer: true }
+          : { strict: true, prefer: true };
+    // 新操作先清陈旧错误（toggleSwitch 同语义）：错误短码只描述最近一次操作
+    setErrCode(null);
+    setStrictDirect(next.strict);
+    setPreferDirect(next.prefer);
+    // 对象形（RB-02 F7）：双键同 patch，Rust 侧 None 不覆写其余字段
+    if (isTauri())
+      void setSettings({ strict_direct: next.strict, prefer_direct: next.prefer })
+        .then(() => setErrCode(null))
+        .catch((e) => {
+          // 失败回滚乐观置位 + 行内短码（原 strictDirect 开关臂承接至此；转换沿 U3：
+          // toCmdError+maskSids，SessionCard 先例）
+          setStrictDirect(!next.strict);
+          setPreferDirect(!next.prefer);
+          const err = toCmdError(e);
+          setErrCode(`${codeText(err.code)}：${maskSids(err.message)}`);
+        });
+  };
 
   const row = (label: string, on: boolean, desc: string, key: SwitchKey) => (
     <tr>
@@ -177,6 +206,46 @@ export function SettingsScreen() {
             <span className="af-card-t">连接与路径</span>
           </div>
           <div className="af-card-b" style={{ padding: "0 var(--space-20) var(--space-10)" }}>
+            {/* 直连模式三选（T3/C7）：原「严格直连模式」开关行替换——原生 radio 组
+                name 唯一（CheckupScreen checkup-tier 同形），双键写入映射 Ruling-2 */}
+            <div
+              role="radiogroup"
+              aria-label="直连模式"
+              style={{ paddingTop: "var(--space-12)", paddingBottom: "var(--space-10)" }}
+            >
+              <div style={{ fontSize: "var(--fs-13)", fontWeight: 600, marginBottom: "var(--space-6)" }}>
+                直连模式
+              </div>
+              <div style={{ display: "flex", gap: "var(--space-24)", flexWrap: "wrap" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "var(--space-8)" }}>
+                  <input
+                    type="radio"
+                    name="direct-mode"
+                    checked={directMode === "relayOnly"}
+                    onChange={() => selectMode("relayOnly")}
+                  />
+                  仅中继
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: "var(--space-8)" }}>
+                  <input
+                    type="radio"
+                    name="direct-mode"
+                    checked={directMode === "preferDirect"}
+                    onChange={() => selectMode("preferDirect")}
+                  />
+                  优先直连
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: "var(--space-8)" }}>
+                  <input
+                    type="radio"
+                    name="direct-mode"
+                    checked={directMode === "directOnly"}
+                    onChange={() => selectMode("directOnly")}
+                  />
+                  仅直连
+                </label>
+              </div>
+            </div>
             <div className="af-tbl-wrap">
               <table className="af-tbl">
                 <thead>
@@ -187,12 +256,6 @@ export function SettingsScreen() {
                   </tr>
                 </thead>
                 <tbody>
-                  {row(
-                    "严格直连模式",
-                    strictDirect,
-                    "禁止中继兜底，直连失败明确报错",
-                    "strictDirect",
-                  )}
                   {row(
                     "自动续传",
                     autoResume,
@@ -246,7 +309,8 @@ export function SettingsScreen() {
               </span>
             )}
             <div className="af-annot">
-              严格模式：禁用中继兜底，直连失败即停止（并给出原因与「可关闭严格模式」提示）。
+              仅直连=严格模式：禁用中继兜底，直连失败即停止（并给出原因与「可切换模式」提示）；
+              优先直连=先试局域网直连，未达自动回中继（降级叙事可见）。
             </div>
             <div className="af-annot">
               保活双阈值：探测 15 s / 判死 30 s（RFC 7675）；建链总预算 10 s。

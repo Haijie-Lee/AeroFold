@@ -4,7 +4,7 @@
 //! =false=中继兜底可用）零身份/数据损失，且禁因读配置失败阻断发送链（SendBridge
 //! 每次触发都读）；identity 静默重建会换 device_id（对端视角换机、白名单失联），
 //! 那边必须显式报错——两侧语义不可互串。
-//! 落盘：`{strict_direct, recv_dir, key_ttl_minutes, autostart, auto_resume}`；tmp+rename 原子写（防半写态）。
+//! 落盘：`{strict_direct, prefer_direct, recv_dir, key_ttl_minutes, autostart, auto_resume}`；tmp+rename 原子写（防半写态）。
 //! 写路径（U-R-03 T4/F5）恒走 load-modify-save（[`update_with`] 单源）：先读现文件再
 //! 覆写传入字段——全量覆写会抹掉未传入字段（实害形态：翻 strict_direct 开关把 recv_dir
 //! 写回 None）。
@@ -34,6 +34,13 @@ pub struct Settings {
     /// 文件缺该字段时按 Default 补 false（部分损坏也算「读不出」）。
     #[serde(default)]
     pub strict_direct: bool,
+    /// 机会式直连（局域网直传优化批 T3/C2）：true=非严格档先试局域网直连、失败回中继
+    ///（F 回退，T4 接线）；false=纯中继。**缺字段→true**（Ruling-5 默认能走就走）——
+    /// serde 必须用 default-fn 形态：`#[serde(default)]` 对 bool 缺字段补 false，字面
+    /// 执行陷阱（上方 strict_direct 的形态**不可效仿**）。消费侧优先级（C2 表）：
+    /// strict_direct=true 时本字段不参与解析（FR-8.8 仅直连语义胜出，GC1）。
+    #[serde(default = "default_prefer_direct")]
+    pub prefer_direct: bool,
     /// 接收目录（U-R-03 T4/C-5，FR-5.3）：None=默认 `%USERPROFILE%\Downloads\AeroFold`；
     /// 生效值经优先级链解析 **env AEROFOLD_RECV_DIR > 本字段 > 默认**（钉序在
     /// recv_answer.rs recv_root_from，env 仍最高=单测/live 注入通道）。
@@ -63,12 +70,19 @@ fn default_auto_resume() -> bool {
     true
 }
 
+/// prefer_direct 的 serde 缺字段默认（局域网直传优化批 Ruling-5「默认能走就走」；
+/// Default impl 同消费此值——两处禁各写一份字面量，default_auto_resume 同判例）。
+fn default_prefer_direct() -> bool {
+    true
+}
+
 impl Default for Settings {
-    /// 手写 Default（RB-02 F7）：唯一非 derive 语义差异 = auto_resume: true
-    /// （FR-6.15），其余字段 = 原 derive 值。
+    /// 手写 Default（RB-02 F7）：非 derive 语义差异两处 = auto_resume: true
+    ///（FR-6.15）+ prefer_direct: true（C2/Ruling-5），其余字段 = 原 derive 值。
     fn default() -> Self {
         Self {
             strict_direct: false,
+            prefer_direct: default_prefer_direct(),
             recv_dir: None,
             key_ttl_minutes: None,
             autostart: None,
@@ -140,6 +154,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: true,
+                prefer_direct: true,
                 recv_dir: Some("C:\\recv".to_string()),
                 key_ttl_minutes: Some(15),
                 autostart: None,
@@ -164,6 +179,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: false,
+                prefer_direct: true,
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: None,
@@ -203,6 +219,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: false,
+                prefer_direct: true,
                 recv_dir: Some("D:\\aerofold-in".to_string()),
                 key_ttl_minutes: Some(30),
                 autostart: None,
@@ -234,6 +251,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: false,
+                prefer_direct: true,
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: Some(true),
@@ -251,6 +269,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: false,
+                prefer_direct: true,
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: Some(false),
@@ -272,6 +291,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: true,
+                prefer_direct: true,
                 recv_dir: Some("E:\\aerofold-in".to_string()),
                 key_ttl_minutes: Some(45),
                 autostart: None,
@@ -306,6 +326,7 @@ mod tests {
             &dir,
             &Settings {
                 strict_direct: true,
+                prefer_direct: true,
                 recv_dir: None,
                 key_ttl_minutes: None,
                 autostart: None,
@@ -378,6 +399,76 @@ mod tests {
         let s = load_from(&dir);
         assert!(s.strict_direct);
         assert!(s.auto_resume, "缺 auto_resume 字段必须补 true（零迁移）");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- 直连模式优先级单测（局域网直传优化批 T3/C2，Ruling-3 三名）----
+    // 断言全用精确 bool 值；消费侧优先级表达式与 T4 引擎接线同款（GC1：回退条件 =
+    // !strict_direct && prefer_direct，strict 档恒 false → 仅直连语义胜出）。
+
+    /// ⑥a strict∧prefer 同真：仅直连语义解析——strict_direct 保持 true（FR-8.8 档），
+    /// prefer 独立存档不清除（UI 仅直连档写 (true,true)，Ruling-2：显示映射 (true,*)
+    /// 恒显示仅直连故往返稳定）。
+    #[test]
+    fn mode_precedence_strict_wins() {
+        let dir = temp_dir("mode-strict-wins");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"strict_direct":true,"prefer_direct":true}"#,
+        )
+        .unwrap();
+        let s = load_from(&dir);
+        assert_eq!(s.strict_direct, true, "strict 档精确值 true");
+        assert_eq!(s.prefer_direct, true, "prefer 独立存档精确值 true");
+        assert_eq!(
+            !s.strict_direct && s.prefer_direct,
+            false,
+            "strict∧prefer 同真 → 机会回退条件为假 = strict 赢（GC1）"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑥b 全 false：纯中继档——双侧直连解析均为假（不尝试直连，中继兜底唯一路径）。
+    #[test]
+    fn mode_all_false_is_relay() {
+        let dir = temp_dir("mode-all-false");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"strict_direct":false,"prefer_direct":false}"#,
+        )
+        .unwrap();
+        let s = load_from(&dir);
+        assert_eq!(s.strict_direct, false, "strict 精确值 false");
+        assert_eq!(s.prefer_direct, false, "prefer 精确值 false");
+        assert_eq!(
+            s.strict_direct || s.prefer_direct,
+            false,
+            "全 false → 无直连解析面 = 纯中继"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ⑥c 缺字段 → prefer=true（C2 陷阱注记：必须 default-fn 形态——`#[serde(default)]`
+    /// 对 bool 补 false 即字面执行陷阱；default_auto_resume 同判例）+ 落盘键名钉
+    ///（C2 逐字 prefer_direct，serde 默认 snake_case）。
+    #[test]
+    fn prefer_defaults_true_when_missing() {
+        let dir = temp_dir("prefer-missing");
+        fs::write(dir.join(SETTINGS_FILE), r#"{"strict_direct":true}"#).unwrap();
+        let s = load_from(&dir);
+        assert_eq!(
+            s.prefer_direct, true,
+            "缺 prefer_direct 字段必须补 true（Ruling-5 默认能走就走）"
+        );
+        // 键名回写核：改值落盘后 JSON 键必须逐字 prefer_direct（防改名/别名漂移）
+        let mut s2 = s;
+        s2.prefer_direct = false;
+        save_to(&dir, &s2).unwrap();
+        let raw = fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(
+            raw.contains("\"prefer_direct\": false"),
+            "落盘键名必须逐字 prefer_direct：{raw}"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }
