@@ -15,7 +15,7 @@ WiFi 路由器（WAN=公网 IP，LAN=192.168.1.1/24）
         └─ 手机 192.168.2.z
 ```
 
-- 两个设备在同一物理局域网/同一 L2 路径上，但 IPv4 子网不同；广播域不跨二级路由器，mDNS/广播发现不会到达对端。**本产品没有 mDNS/广播发现**（全仓检索只在注释/服务端过滤中出现 multicast 字样，未见发现逻辑）[代码]。
+- 两个设备在同一物理局域网/同一 L2 路径上，但 IPv4 子网不同；广播域不跨二级路由器，mDNS/广播发现不会到达对端。**本产品没有 mDNS/广播发现**（未见发现逻辑；multicast 仅见于网卡枚举过滤/服务端校验，如 `crates/aerofold-checkup/src/ifaces.rs:42,77,114,234`）[代码]。
 - 「理论上算局域网」只在“单播可达”意义下部分成立：
   - 手机 → 电脑 `192.168.1.x`：手机把包交给默认网关 `192.168.2.1`，二级路由器做源 NAT 后发到上游 LAN，电脑能看到源地址 `192.168.1.y:port`。**通常是通的** [拓扑]。
   - 电脑 → 手机 `192.168.2.z`：电脑按默认路由把包交给 WiFi 路由器；WiFi 路由器没有 `192.168.2.0/24` 的路由（二级 NAT 隐藏了该子网），包被丢弃或发往 WAN。**通常不通** [拓扑]。
@@ -31,7 +31,7 @@ WiFi 路由器（WAN=公网 IP，LAN=192.168.1.1/24）
 - `connect_first_available` 只拨 `relay_urls`，不生成候选、不探测 STUN、不启动 punch（`client/src-tauri/core/src/send_engine.rs:634-685`；接收端同形复制在 `client/src-tauri/core/src/recv_answer.rs:327-349`）[代码]。
 - `strict_direct::decide_connect` 在 `strict=false` 时直接返回 `Decision::Relay(relay)`，零探测/零上报（`client/src-tauri/core/src/strict_direct.rs:286-288`）[代码]。
 
-**结论：同一局域网仍走中继，首先不是 NAT 打洞失败，而是默认路径没有直连尝试。** 这与 plan 的“默认（非严格）路径 = U-C-03 relay 链逐字零变更”一致（`docs/plans/2026-09-26-u-c-04-strict-direct-plan.md:8`）[代码/文档]。README 的“直连不可达自动降级、传输中周期重探直连并无损切回”（`README.md:8`）在当前产品数据面代码中未见；动态切换/回切是 U-C-04 的 C-7 非目标（`docs/plans/2026-09-26-u-c-04-strict-direct-plan.md:42`）[代码/文档]。
+**结论：同一局域网仍走中继，首先不是 NAT 打洞失败，而是默认路径没有直连尝试。** 这与 plan 的“默认（非严格）路径 = U-C-03 relay 链逐字零变更”一致（`docs/plans/2026-09-26-u-c-04-strict-direct-plan.md:8`）[代码/文档]。README 的“直连不可达自动降级、传输中周期重探直连并无损切回”（`README.md:8`）在当前产品数据面代码中未见；动态切换/回切是 U-C-04 的 C-7 非目标（`docs/plans/2026-09-26-u-c-04-strict-direct-plan.md:36`）[代码/文档]。
 
 ### 2.2 严格直连七步
 
@@ -118,7 +118,7 @@ WiFi 路由器（WAN=公网 IP，LAN=192.168.1.1/24）
 ### 环 6：候选交换只有 WS 推送，没有 GET 兜底
 
 - `run_strict` 入场 drain pending + 等通道增量，窗口 3 s；peers 空即 `punch_timeout`（`client/src-tauri/core/src/strict_direct.rs:328-355`）[代码]。
-- 服务端只在 `added > 0` 时向对端 WS 推送；若对端 WS 恰好断线/重连，`Hub.Send` 返回 0，只记 warn，不重投（`server/internal/httpapi/candidates.go:288-295`）。生产 strict 链没有调用 GET `/candidates`；GET 只在 checkup 与 live_smoke 测试里用（`client/src-tauri/core/src/checkup.rs:416-427`、`client/src-tauri/tests/live_smoke.rs:497-520`）[代码]。
+- 服务端只在 `added > 0` 时向对端 WS 推送；若对端 WS 恰好断线/重连，`Hub.Send` 返回 0，只记 warn，不重投（`server/internal/httpapi/candidates.go:288-295`）。生产 strict 链没有调用 GET `/candidates`；仓库内 GET 调用点另有 checkup、live_smoke、examples/e2e、aerofold-report（tools 消费）（`client/src-tauri/core/src/checkup.rs:416-427`、`client/src-tauri/tests/live_smoke.rs:497-520`、`client/src-tauri/examples/e2e.rs:750`、`crates/aerofold-report/src/lib.rs:107`）[代码]。
 
 ### 环境侧待排查（非代码结论）
 
@@ -155,7 +155,7 @@ WiFi 路由器（WAN=公网 IP，LAN=192.168.1.1/24）
 
 - **做什么**：枚举本机 IPv6 GUA（复用/扩展 `crates/aerofold-checkup/src/ifaces.rs:1-100` 的网卡枚举），生成 `type=ipv6` 候选，改造 punch socket/QUIC endpoint 支持 v6 或双栈，放开 `filter_peers` 的 v6 剔除（`client/src-tauri/core/src/strict_direct.rs:646-664`）。服务端已支持 `type=ipv6` 和 GUA 过滤（`server/internal/candidates/net.go:37-45`），客户端是缺口。
 - **改动量估计**：约 200–400 LOC，3–5 人日（跨平台网卡枚举/双栈 socket/测试）。
-- **风险**：中高。CPE IPv6 入站防火墙默认 Deny（SRS 的 IPv6 机会性条款，`docs/AeroFold-需求规格与技术架构报告.html:1173` 附近）；二级路由未必路由 v6，可能拿不到 GUA 或没有前缀委派。
+- **风险**：中高。CPE IPv6 入站防火墙默认 Deny（SRS FR-8.13 IPv6 机会性条款，`docs/AeroFold-需求规格与技术架构报告.html:1168`）；二级路由未必路由 v6，可能拿不到 GUA 或没有前缀委派。
 - **预期收益**：在“双端都有 GUA 且二级路由放行 v6”的环境里彻底绕开 v4 二级 NAT；但成功率取决于路由器，不是必然。
 - **注意**：当前客户端不仅不生成 v6，`filter_peers` 还主动剔除 v6，所以即使服务端支持也永远用不上。
 
@@ -182,7 +182,7 @@ WiFi 路由器（WAN=公网 IP，LAN=192.168.1.1/24）
 
 ## ⑤ 证伪步骤（PC punch 端口抓包五发定音）
 
-> 前提：双端都能开启 strict（手机端需 D-1 补丁或手改设置文件）；PC 需临时打印 punch socket 的 `local_addr` 端口（当前 `strict_direct` 未暴露该端口，需加一行 diag 日志，且不写 token/身份明文）。抓包只看 UDP、只看 `AFP1`/`AFFP1` 魔数。
+> 前提：双端都能开启 strict（手机端需 D-1 补丁或手改设置文件）；PC 需临时打印 punch socket 的 `local_addr` 端口（当前 `strict_direct` 未暴露该端口，需加一行 diag 日志，且不写 token/身份明文）。UDP 抓包看 `AFP1`；`AFFP1` 是 FPX 指纹帧 magic，走 relay 控制信道（`crates/aerofold-transport-quic/src/controller.rs:66-69`、`client/src-tauri/core/src/strict_direct.rs:371-382`），UDP 抓包面不会出现，需在 relay 控制信道侧（日志/解密面）核对。
 
 1. **发 0（前置锚）**：确认双端 `strict=true`、同一 session/sid，PC 记录 punch socket 端口与开始时间。若 PC 侧是 `strict=false`，直接停在环 0，不必抓包。
 2. **发 1（单向通道是否存在）**：在 PC 上对 punch 端口抓 UDP。看是否出现来自 `192.168.1.y:port`（二级路由 WAN 地址）的 `AFP1` PUNCH。
