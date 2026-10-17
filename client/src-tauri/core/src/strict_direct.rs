@@ -26,7 +26,7 @@ use std::time::Duration;
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket, QuicConn};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE, HANDSHAKE_WINDOW};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
-use aerofold_transport_quic::punch::{demux_tag, race, Role};
+use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -235,9 +235,10 @@ pub struct StrictDirectError {
     pub code: &'static str,
     pub detail: String,
     pub hint: &'static str,
-    /// true = FPX write 前失败（GC1 闭集内：relay 流零字节消费——prefer 模式句柄可
-    /// 回交续作数据面）；false = FPX write 起失败（闭集外：relay 流已消费 FPX 帧——
-    /// prefer 亦报错不回退，句柄随栈 drop 关闭）。
+    /// true = GC1 回退闭集内：FPX write 前失败（relay 流零字节消费——prefer 模式句柄
+    /// 可回交续作数据面）或 T5 B Partial 建链失败（GC1 v2 第二支：FPX 已对称完成、
+    /// 双端 relay 流复位同步——回退安全）；false = FPX write 起失败（闭集外：relay
+    /// 流已消费 FPX 帧——prefer 亦报错不回退，句柄随栈 drop 关闭）。
     pub fallback_eligible: bool,
 }
 
@@ -247,7 +248,8 @@ fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
         detail: detail.into(),
         hint: STRICT_HINT,
         // 缺省可回退 = FPX write 之前的全部构造点（GC1 闭集：bind/STUN/NAT 判据/
-        // candidates 上报/候选等待/race/identity）；FPX 起的构造点走 err_after_fpx
+        // candidates 上报/候选等待/race/identity）+ T5 B Partial 建链失败（GC1 v2
+        // 第二支，裁定 3）；FPX 起的其余构造点走 err_after_fpx
         fallback_eligible: true,
     }
 }
@@ -348,8 +350,8 @@ where
         // T4 F（C3/GC1）：Prefer 模式闭集内失败（fallback_eligible=true = FPX write
         // 前零字节消费）→ relay 句柄回交调用方续作数据面（裁定 3：禁静默 drop）；
         // Strict 模式 / 闭集外失败 → 三码 Err 不变（relay 随栈 drop 关闭，现状语义）。
-        // T5 扩展位（GC1 闭集第二支）：race 超时且有合法观察源 → RaceOutcome::Partial
-        // 单向建链臂在本 match 增臂接管（本任务不实现，闭集只落 FPX 前失败点）
+        // T5 B 单向已落 run_strict 内（GC1 v2 第二支：Partial 建链失败构造携带
+        // fallback_eligible=true）——本臂原样接管该失败类，禁重复造回退逻辑
         Err(e) if prefer && e.fallback_eligible => Ok(Decision::Relay(relay)),
         Err(e) => Err(e),
     }
@@ -418,12 +420,26 @@ where
         }
     }
 
-    // 步④：punch race（window 可注入；C-3 映射表：PunchError 四变体 →
-    // punch_timeout，detail 载 Display 源错）
+    // 步④：punch race（window 可注入；C-3 映射表：PunchError 变体 → punch_timeout，
+    // detail 载 Display 源错）。T5 B 三态（C1/裁定 1）：Confirmed 既有路径；Partial =
+    // 单向观察源在场 → FPX 后进 B 单向建链（裁定 3）；Timeout → punch_timeout 原口径
     let tag = demux_tag(&opts.sid);
-    let raced = race(tokio_sock, tag, opts.role, &peers, punch_window)
-        .await
-        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("punch race: {e}")))?;
+    let (raced_sock, confirmed_addr, partial_observed) =
+        match race(tokio_sock, tag, opts.role, &peers, punch_window).await {
+            Ok(RaceOutcome::Confirmed { socket, confirmed_addr }) => {
+                (socket, Some(confirmed_addr), Vec::new())
+            }
+            Ok(RaceOutcome::Partial { socket, observed }) => (socket, None, observed),
+            // 窗耗尽无合法观察源：punch_timeout 口径不变（fallback_eligible=true——
+            // FPX write 前失败点）
+            Ok(RaceOutcome::Timeout) => {
+                return Err(err(
+                    CODE_PUNCH_TIMEOUT,
+                    "punch race: window elapsed without observed source",
+                ))
+            }
+            Err(e) => return Err(err(CODE_PUNCH_TIMEOUT, format!("punch race: {e}"))),
+        };
 
     // 步⑤：FPX 指纹交换经 relay 控制信道（codec 复用 transport-quic pub 面，壳内
     // 禁重写；先写本端 39B 再读对端 39B——R3-F1 禁先读后写，controller.rs 同序；
@@ -446,47 +462,127 @@ where
             _ => return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "fpx exchange timeout")),
         };
 
-    // 步⑥：race 赢下的 socket 上建 QUIC（is_server = role==Host），全流程裹
+    // 步⑥：race 产物 socket 上建 QUIC（is_server = role==Host），全流程裹
     // HANDSHAKE_WINDOW；endpoint 随栈 drop 不影响已确立连接（Connection 持驱动存活，
-    // controller.rs 晋升后 drop ep 同判例）
+    // controller.rs 晋升后 drop ep 同判例）。T5 B 分流（裁定 3）：Confirmed 走
+    // confirmed_addr 既有握手（err_after_fpx——GC1 闭集外不变）；Partial 走单向建链
+    // ——host serve-without-confirm 等对端 dial-in / guest 对 observed 源并行 dial，
+    // 失败 = GC1 v2 回退闭集第二支（err 构造携带 fallback_eligible=true）经既有 T4
+    // 分流臂 prefer 回退 / strict 三码
     let is_server = opts.role == Role::Host;
-    let ep = endpoint_from_socket(raced.socket, is_server, peer_fp, &identity)
-        .map_err(|e| err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic endpoint: {e}")))?;
-    let conn = if is_server {
-        tokio::time::timeout(HANDSHAKE_WINDOW, async {
-            let incoming = ep
-                .accept()
+    let qconn = match confirmed_addr {
+        // —— Confirmed 既有路径（步⑥原样）——
+        Some(addr) => {
+            let ep = endpoint_from_socket(raced_sock, is_server, peer_fp, &identity)
+                .map_err(|e| err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic endpoint: {e}")))?;
+            let conn = if is_server {
+                tokio::time::timeout(HANDSHAKE_WINDOW, async {
+                    let incoming = ep
+                        .accept()
+                        .await
+                        .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
+                    incoming.await.map_err(std::io::Error::other)
+                })
                 .await
-                .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
-            incoming.await.map_err(std::io::Error::other)
-        })
-        .await
-    } else {
-        tokio::time::timeout(HANDSHAKE_WINDOW, async {
-            let connecting = ep
-                .connect(raced.confirmed_addr, SERVER_NAME)
-                .map_err(std::io::Error::other)?;
-            connecting.await.map_err(std::io::Error::other)
-        })
-        .await
-    };
-    let conn = match conn {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
-            return Err(err_after_fpx(
-                CODE_PUNCH_TIMEOUT,
-                format!("quic handshake: {e}"),
-            ))
+            } else {
+                tokio::time::timeout(HANDSHAKE_WINDOW, async {
+                    let connecting = ep
+                        .connect(addr, SERVER_NAME)
+                        .map_err(std::io::Error::other)?;
+                    connecting.await.map_err(std::io::Error::other)
+                })
+                .await
+            };
+            let conn = match conn {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    return Err(err_after_fpx(
+                        CODE_PUNCH_TIMEOUT,
+                        format!("quic handshake: {e}"),
+                    ))
+                }
+                Err(_) => {
+                    return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic handshake window elapsed"))
+                }
+            };
+            match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await {
+                Ok(Ok(q)) => q,
+                Ok(Err(e)) => {
+                    return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic stream: {e}")))
+                }
+                Err(_) => {
+                    return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic stream window elapsed"))
+                }
+            }
         }
-        Err(_) => return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic handshake window elapsed")),
-    };
-    let qconn = match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await
-    {
-        Ok(Ok(q)) => q,
-        Ok(Err(e)) => {
-            return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic stream: {e}")))
+        // —— T5 B 单向建链（裁定 3）：FPX 已完成（peer_fp/identity 步⑤在手，FPX
+        // 顺序不动）；失败构造走 err（fallback_eligible=true，GC1 v2 第二支）——
+        // prefer 模式经 T4 臂回交 relay 句柄，strict 模式三码 Err 不变
+        None => {
+            let ep = endpoint_from_socket(raced_sock, is_server, peer_fp, &identity).map_err(
+                |e| err(CODE_PUNCH_TIMEOUT, format!("partial punch link: quic endpoint: {e}")),
+            )?;
+            // 两臂统一产 io::Error 口径（host 超时=窗耗尽、guest 全灭/窗耗尽同域——
+            // detail 单源 "partial punch link" 前缀在下方 match 收口）
+            let conn = if is_server {
+                // host serve-without-confirm：observed 对端主动 dial-in，本端只 accept
+                // （窗 = HANDSHAKE_WINDOW 既有常量不改；GC2 服务端绑定实施在 T7，
+                // 本任务只建链不绑）
+                match tokio::time::timeout(HANDSHAKE_WINDOW, async {
+                    let incoming = ep
+                        .accept()
+                        .await
+                        .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
+                    incoming.await.map_err(std::io::Error::other)
+                })
+                .await
+                {
+                    Ok(Ok(c)) => Ok(c),
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Err(std::io::Error::other("serve window elapsed")),
+                }
+            } else {
+                // guest observed-dial：对 observed 源并行 dial（join_all，裁定 3 允许
+                // 形态），总窗 HANDSHAKE_WINDOW，任一成功即用（其余随弃）
+                let dials: Vec<_> = partial_observed
+                    .iter()
+                    .filter_map(|o| ep.connect(o.addr, SERVER_NAME).ok())
+                    .collect();
+                match tokio::time::timeout(HANDSHAKE_WINDOW, futures::future::join_all(dials))
+                    .await
+                {
+                    Ok(results) => results
+                        .into_iter()
+                        .find(|r| r.is_ok())
+                        .map(|r| r.map_err(std::io::Error::other))
+                        .unwrap_or_else(|| {
+                            Err(std::io::Error::other("all observed dials failed"))
+                        }),
+                    Err(_) => Err(std::io::Error::other("observed dial window elapsed")),
+                }
+            };
+            let conn = match conn {
+                Ok(c) => c,
+                Err(e) => {
+                    return Err(err(CODE_PUNCH_TIMEOUT, format!("partial punch link: {e}")))
+                }
+            };
+            match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await {
+                Ok(Ok(q)) => q,
+                Ok(Err(e)) => {
+                    return Err(err(
+                        CODE_PUNCH_TIMEOUT,
+                        format!("partial punch link: quic stream: {e}"),
+                    ))
+                }
+                Err(_) => {
+                    return Err(err(
+                        CODE_PUNCH_TIMEOUT,
+                        "partial punch link: quic stream window elapsed",
+                    ))
+                }
+            }
         }
-        Err(_) => return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic stream window elapsed")),
     };
     // 步⑥收束：数据面已直连。relay 所有权在调用方 [`decide_connect_with_sock`]（借用
     // 化后本函数零 drop）——控制信道关闭随 Ok 返回后调用方收口（C-2 ⑥ 语义不变）
@@ -1855,6 +1951,304 @@ mod tests {
             got[0].1.as_object().expect("payload object").len(),
             2,
             "G4 键集闭：恰 type+reason 两键（无 sid/无路径）"
+        );
+    }
+
+    // ---------- T5 B 单向建链（lan-direct 批 T5；C1/GC2 + 裁定 3·5·6） ----------
+
+    use std::pin::Pin;
+
+    use aerofold_transport::TransportConn;
+    use aerofold_transport_quic::punch::{encode_packet, PunchPacket};
+
+    /// 单向 mock 对端的 QUIC 收场动作（裁定 3 互镜面）。
+    enum MockAction {
+        /// 对端为 guest：dial 本端 punch 地址并 open_bi（host serve 臂的互镜）
+        Dial(SocketAddr),
+        /// 对端为 host：自身 socket 上 accept + accept_bi（guest observed-dial 臂的互镜）
+        Serve,
+        /// 只做 FPX、建链面不动（Partial 建链失败路径——本端 serve/dial 必超时）
+        Idle,
+    }
+
+    /// 单向 mock 对端（裁定 6 fixture 口径）：从自身 punch socket 以相反 role 轰击
+    /// PUNCH（只发不收、恒不回 ACK——「本端 ACK 不达」的单向形态模拟），轰击时长
+    /// 结束后读对端 FPX 帧、回本端帧，再按 action 完成 QUIC 对端动作。返回 mock 源
+    /// 地址（= 本端 race 应观察到的唯一合法源；PUNCH 与 QUIC dial 同 socket——
+    /// remote ∈ observed 集的断言前提）。
+    fn spawn_one_way_mock(
+        tag: [u8; 16],
+        mock_role: Role,
+        target: SocketAddr,
+        bombard: Duration,
+        mut relay_half: Pin<Box<dyn TransportConn + Send>>,
+        action: MockAction,
+    ) -> SocketAddr {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("mock bind");
+        let addr = sock.local_addr().expect("mock addr");
+        let bomb = sock.try_clone().expect("mock clone");
+        bomb.set_nonblocking(true).expect("mock nonblocking");
+        let bomb = tokio::net::UdpSocket::from_std(bomb).expect("mock tokio bomb");
+        tokio::spawn(async move {
+            // ① 单向形态：只发 PUNCH（role 相反）不收不回 ACK
+            let frame = encode_packet(&PunchPacket { tag, role: mock_role, nonce: 1 });
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < bombard {
+                let _ = bomb.send_to(&frame, target).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            drop(bomb);
+            // ② FPX：读对端帧（本端先写序——R3-F1 双端对称）→ 回本端帧
+            let frame_len = fpx_encode(&[0u8; 32]).len();
+            let mut frame = vec![0u8; frame_len];
+            tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+                .await
+                .expect("mock fpx read");
+            let peer_fp = fpx_decode(&frame).expect("mock fpx decode");
+            let mock_id = Identity::generate().expect("mock identity");
+            tokio::io::AsyncWriteExt::write_all(
+                &mut relay_half,
+                &fpx_encode(&mock_id.fingerprint()),
+            )
+            .await
+            .expect("mock fpx write");
+            // ③ QUIC 对端动作（与本端步⑥臂互镜；连接在场保持至测试收尾——QuicConn
+            // drop 即断，测试断言前置）
+            match action {
+                MockAction::Dial(peer_addr) => {
+                    let ep = endpoint_from_socket(sock, false, peer_fp, &mock_id)
+                        .expect("mock endpoint");
+                    let conn = ep
+                        .connect(peer_addr, SERVER_NAME)
+                        .expect("mock connect call")
+                        .await
+                        .expect("mock handshake");
+                    let _q = accept_or_open(conn, true).await.expect("mock open_bi");
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                MockAction::Serve => {
+                    let ep = endpoint_from_socket(sock, true, peer_fp, &mock_id)
+                        .expect("mock endpoint");
+                    let conn = tokio::time::timeout(Duration::from_secs(5), async {
+                        ep.accept()
+                            .await
+                            .expect("mock incoming")
+                            .await
+                            .expect("mock handshake")
+                    })
+                    .await
+                    .expect("mock accept guard");
+                    let _q = accept_or_open(conn, false).await.expect("mock accept_bi");
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                MockAction::Idle => {
+                    // 建链面不动：持有 relay 半防 premature close，连接永不建立
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+            }
+        });
+        addr
+    }
+
+    /// 装配单向场景 StrictOpts（sid 与 mock tag 同源——race demux_tag(opts.sid)）。
+    fn one_way_opts(session_id: &str, base: &str, sid: &str, role: Role) -> StrictOpts {
+        let mut opts = strict_opts(session_id, base);
+        opts.sid = sid.to_string();
+        opts.role = role;
+        opts
+    }
+
+    /// T5 具名测试（plan 逐字）one_way_punch_host_serves_observed：host 侧单向形态——
+    /// mock 只发 PUNCH（role 相反、跨 ≥2 轮）不回 ACK → race 窗耗尽出 Partial → FPX
+    /// （顺序不动，步⑤先于步⑥）→ host serve-without-confirm 等 mock dial-in →
+    /// Decision::Direct。
+    /// RF1 假直连防呆（裁定 5）：①产物必 Direct（非 Relay）②QUIC remote ∈ observed
+    /// 集（本场景 observed 恰 = [mock 源]，remote == mock 源即等价证据）③路径标签
+    /// 闭集字面值 = `ipv4_punch`（客户端现无标签调用面——以②为等价证据，闭集值落
+    /// 断言注释，禁自造闭集外值）。
+    #[tokio::test]
+    async fn one_way_punch_host_serves_observed() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t5-host-serve";
+        let tag = demux_tag(sid);
+        // host punch socket 显式绑定（sock_override 注入——mock 需知其地址轰击/dial）
+        let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("host punch bind");
+        let host_addr = host_sock.local_addr().expect("host addr");
+        let opts = one_way_opts("sess-t5-host", &base, sid, Role::Host);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mock_addr = spawn_one_way_mock(
+            tag,
+            Role::Guest, // 与 host 相反（GC2 role 判据）
+            host_addr,
+            Duration::from_millis(2500), // 轰击 > race 窗 1.5s，必跨 ≥2 轮
+            Box::into_pin(rb),
+            MockAction::Dial(host_addr),
+        );
+        // peers 面：race 对 mock 有 PUNCH 可发（mock 只发不收——send 恒成功不触发 Candidates）
+        let rx = take_rx("sess-t5-host");
+        push_peer_candidates(
+            "sess-t5-host",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            decide_connect_with_sock(
+                true,
+                true, // Prefer 档（B 批主场景）
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(1500), // race 窗毫秒级注入（F13 判例）
+                &crate::rest::http_client_test(),
+                Some(host_sock),
+            ),
+        )
+        .await
+        .expect("host one-way must not hang")
+        .expect("one-way host must establish Decision::Direct");
+        // RF1 ①：产物必 Direct
+        let Decision::Direct(qconn) = out else {
+            panic!("one-way host must yield Decision::Direct（RF1：非 Relay）");
+        };
+        // RF1 ②③：QUIC remote ∈ observed 集（observed 恰 = [mock 源]）；路径标签闭集
+        // 字面值 `ipv4_punch`（无标签调用面——remote∈observed 为等价证据）
+        assert_eq!(
+            qconn.connection().remote_address(),
+            mock_addr,
+            "直连对端 = observed 源（pathType 闭集字面值 ipv4_punch——客户端无标签面，等价证据=remote∈observed）"
+        );
+    }
+
+    /// T5 具名测试（plan 逐字）one_way_punch_guest_dials_observed：guest 侧单向形态——
+    /// Partial → FPX → observed-dial（对观察源主动 QUIC dial）→ Decision::Direct，
+    /// 对端地址 ∈ observed 集（RF1 同口径）。
+    #[tokio::test]
+    async fn one_way_punch_guest_dials_observed() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t5-guest-dial";
+        let tag = demux_tag(sid);
+        let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+        let guest_addr = guest_sock.local_addr().expect("guest addr");
+        let opts = one_way_opts("sess-t5-guest", &base, sid, Role::Guest);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mock_addr = spawn_one_way_mock(
+            tag,
+            Role::Host, // 与 guest 相反（GC2 role 判据）
+            guest_addr,
+            Duration::from_millis(2500),
+            Box::into_pin(rb),
+            MockAction::Serve, // mock 为 QUIC server——guest dial 的互镜
+        );
+        let rx = take_rx("sess-t5-guest");
+        push_peer_candidates(
+            "sess-t5-guest",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            decide_connect_with_sock(
+                true,
+                true,
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(1500),
+                &crate::rest::http_client_test(),
+                Some(guest_sock),
+            ),
+        )
+        .await
+        .expect("guest one-way must not hang")
+        .expect("one-way guest must establish Decision::Direct");
+        let Decision::Direct(qconn) = out else {
+            panic!("one-way guest must yield Decision::Direct（RF1：非 Relay）");
+        };
+        // RF1 ②③：dial 的对端 ∈ observed 集（observed 恰 = [mock 源]）；闭集字面值
+        // `ipv4_punch` 落注释（同 host_serves 口径）
+        assert_eq!(
+            qconn.connection().remote_address(),
+            mock_addr,
+            "observed-dial 对端 = 观察源（pathType 闭集字面值 ipv4_punch——等价证据=remote∈observed）"
+        );
+    }
+
+    /// T5 Partial 建链失败 = GC1 v2 回退闭集第二支（裁定 3）：FPX 完成后 mock 不
+    /// dial → host serve HANDSHAKE_WINDOW（5s 既有常量）超时 → Err(punch_timeout)
+    /// 且 fallback_eligible=true——标 true 即自动走 T4 既有分流臂（prefer 回退 /
+    /// strict 三码，禁重复造回退逻辑；T4 ledger M2 覆盖面：本测试即回退路径的
+    /// 自动化执行覆盖，T8 集成背书待落）。detail 前缀 "partial punch link" 钉失败
+    /// 点在单向建链段（race/FPX 段失败 detail 均不含此前缀）。
+    #[tokio::test]
+    async fn partial_link_failure_is_fallback_eligible() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t5-partial-fail";
+        let tag = demux_tag(sid);
+        let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("host punch bind");
+        let host_addr = host_sock.local_addr().expect("host addr");
+        let opts = one_way_opts("sess-t5-fail", &base, sid, Role::Host);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mock_addr = spawn_one_way_mock(
+            tag,
+            Role::Guest,
+            host_addr,
+            Duration::from_millis(2500),
+            Box::into_pin(rb),
+            MockAction::Idle, // FPX 后建链面不动 → serve 窗必超时
+        );
+        let rx = take_rx("sess-t5-fail");
+        push_peer_candidates(
+            "sess-t5-fail",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let mut ra = Box::into_pin(ra);
+        let e = match tokio::time::timeout(
+            Duration::from_secs(20),
+            run_strict(
+                host_sock,
+                &mut ra,
+                opts,
+                rx,
+                Duration::from_millis(1500), // race 窗毫秒级注入
+                &crate::rest::http_client_test(),
+            ),
+        )
+        .await
+        .expect("partial failure must not hang")
+        {
+            // QuicConn 无 Debug——match 而非 expect_err（⑪ 同手法）
+            Err(e) => e,
+            Ok(_) => panic!("mock never dials: partial link must fail"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            e.fallback_eligible,
+            "Partial 建链失败 = GC1 v2 闭集第二支（裁定 3）：标 true 即走 T4 分流"
+        );
+        assert!(
+            e.detail.contains("partial punch link"),
+            "失败点必须落在单向建链段: {}",
+            e.detail
         );
     }
 }

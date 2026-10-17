@@ -42,7 +42,7 @@ use crate::freeze::{
     counts_match, decode_frame, encode_frame, FreezeFrame, FRAME_LEN, FREEZE, FREEZE_ACK,
 };
 use crate::identity::{Identity, SERVER_NAME};
-use crate::punch::{demux_tag, race, Role};
+use crate::punch::{demux_tag, race, Role, RaceOutcome};
 
 /// 打洞短窗预算（SRS §4.1.3 阶段2；plan 裁定常量）。
 pub const PUNCH_WINDOW: Duration = Duration::from_secs(3);
@@ -520,23 +520,27 @@ async fn run_machine(
             return;
         }
     };
-    let raced = match race(sock, tag, role, &peers, win.punch).await {
-        Ok(r) => r,
-        Err(_) => {
-            // 窗尽/候选全灭 → 打洞禁用（终态），中继继续服务
+    // T5 B 三态（C1/裁定 4）：Confirmed→既有路径；Partial（单向观察源在场）→按
+    // Timeout 同路收中继——留位注释：A 落地时在此消费 Partial（observed 单向建链）；
+    // Timeout→既有超时路径；Err（候选全灭/send 错误——窗耗尽不再产 Err(Timeout)）
+    // →同路。
+    let (raced_sock, confirmed_addr) = match race(sock, tag, role, &peers, win.punch).await {
+        Ok(RaceOutcome::Confirmed { socket, confirmed_addr }) => (socket, confirmed_addr),
+        Ok(RaceOutcome::Partial { .. } | RaceOutcome::Timeout) | Err(_) => {
+            // 窗尽（含单向 Partial 未消费）/候选全灭 → 打洞禁用（终态），中继继续服务
             sh.emit(PathEvent::RelayOnly("punch"));
             set_state(&sh, State::RelayActive);
             return;
         }
     };
-    sh.emit(PathEvent::PunchConfirmed(raced.confirmed_addr));
+    sh.emit(PathEvent::PunchConfirmed(confirmed_addr));
 
     set_state(&sh, State::QuicVerifying);
     let is_server = role == Role::Host;
     let hs = handshake_on_socket(
-        raced.socket,
+        raced_sock,
         is_server,
-        raced.confirmed_addr,
+        confirmed_addr,
         peer_fp,
         &identity,
         win.handshake,

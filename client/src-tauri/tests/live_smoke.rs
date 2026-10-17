@@ -33,7 +33,7 @@ use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
-use aerofold_transport_quic::punch::{demux_tag, race, Role};
+use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
 use aerofold_transport_relay::{connect_with_params, Params};
 use aerofold_ui_lib::commands::{register_device_core, session_get_core};
 use aerofold_ui_lib::presence::{EventSink, PresenceCore, PresenceInfo, HEARTBEAT_PROD};
@@ -805,12 +805,18 @@ async fn strict_direct_live() {
         // tag 派生域 = relay 会话 id（sid），与 decide_connect 内 demux_tag(&opts.sid) 同源
         let tag = demux_tag(&sid_g);
         let raced = match race(gsock, tag, Role::Guest, &peers, PUNCH_WINDOW_LIVE).await {
-            Ok(r) => r,
+            // T5 B 三态迁移（裁定 1）：live 冒烟只走确认路径——Partial（单向观察源
+            // 在场）/Timeout 未确认即 panic，分类口径同 Err 臂（公开面同步）
+            Ok(RaceOutcome::Confirmed { socket, confirmed_addr }) => (socket, confirmed_addr),
+            Ok(outcome) => {
+                panic!("⑦ guest race 未确认: {outcome:?}（C-3 映射分类码=punch_timeout）")
+            }
             Err(e) => panic!("⑦ guest race 失败: punch error={e}（C-3 映射分类码=punch_timeout）"),
         };
+        let (raced_sock, confirmed_addr) = raced;
         eprintln!(
             "[live-strict] ⑦ guest race 确认 confirmed={}",
-            raced.confirmed_addr
+            confirmed_addr
         );
         // ⑦-g3 FPX 经 guest relay 腿（先写己帧后读对帧——decide_connect 内序互镜，
         // R3-F1 禁先读后写；帧长自 fpx_encode 产物锚定）
@@ -828,9 +834,9 @@ async fn strict_direct_live() {
             .expect("guest fpx read");
         let host_fp = fpx_decode(&frame).expect("guest fpx decode");
         // ⑦-g4 QUIC client（信任模型：客户端 pin FPX 学得的 host 指纹）
-        let ep = endpoint_from_socket(raced.socket, false, host_fp, &gi).expect("guest endpoint");
+        let ep = endpoint_from_socket(raced_sock, false, host_fp, &gi).expect("guest endpoint");
         let conn = tokio::time::timeout(GUARD, async {
-            ep.connect(raced.confirmed_addr, SERVER_NAME)
+            ep.connect(confirmed_addr, SERVER_NAME)
                 .expect("guest connect call")
                 .await
                 .expect("guest handshake")

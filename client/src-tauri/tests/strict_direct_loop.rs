@@ -31,7 +31,7 @@ use aerofold_send::{
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket, QuicConn};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
-use aerofold_transport_quic::punch::{demux_tag, race, Role};
+use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
 use aerofold_ui_lib::strict_direct::{
     decide_connect, push_peer_candidates, take_rx, Decision, StrictOpts,
@@ -277,6 +277,10 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
         let raced = race(gsock, tag, Role::Guest, &[host_addr], PUNCH_WINDOW_TEST)
             .await
             .expect("guest race must confirm");
+        // T5 B 三态迁移（裁定 1）：loopback 双向确认 → 必 Confirmed 变体（公开面同步）
+        let RaceOutcome::Confirmed { socket: raced_sock, confirmed_addr } = raced else {
+            panic!("guest race must confirm");
+        };
         // ④ FPX 指纹交换经 relay guest 腿（先写本端 39B 再读对端 39B——R3-F1 同序；
         // codec 复用 transport-quic pub 面，壳内禁重写）
         let guest_identity = Identity::generate().unwrap();
@@ -289,10 +293,10 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
             .expect("fpx read");
         let host_fp = fpx_decode(&frame).expect("fpx decode");
         // ⑤ QUIC client：expected_fp = FPX 学得的 host 指纹（信任模型：客户端 pin 服务端）
-        let ep = endpoint_from_socket(raced.socket, false, host_fp, &guest_identity)
+        let ep = endpoint_from_socket(raced_sock, false, host_fp, &guest_identity)
             .expect("guest endpoint");
         let conn = tokio::time::timeout(GUARD, async {
-            ep.connect(raced.confirmed_addr, SERVER_NAME)
+            ep.connect(confirmed_addr, SERVER_NAME)
                 .expect("guest connect call")
                 .await
                 .expect("guest handshake")

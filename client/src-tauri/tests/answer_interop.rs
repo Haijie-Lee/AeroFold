@@ -38,7 +38,7 @@ use aerofold_recv::{run_recv, RecvConfig, RecvEvent, RecvEventSink, RecvReport};
 use aerofold_send::{
     build_manifest, run_send, EventSink, MirrorCache, SendConfig, SendEvent, SendReport,
 };
-use aerofold_transport_quic::punch::{demux_tag, race, Role};
+use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
 use aerofold_ui_lib::recv_answer;
 use aerofold_ui_lib::strict_direct::{
@@ -586,8 +586,12 @@ async fn unified_responder_answers_real_race_packets() {
     .await
     .expect("race guard")
     .expect("race must confirm against unified responder");
+    // T5 B 三态迁移（裁定 1）：responder 回显 ACK → 必 Confirmed 变体（公开面同步）
+    let RaceOutcome::Confirmed { confirmed_addr, .. } = raced else {
+        panic!("race must confirm against unified responder");
+    };
     assert_eq!(
-        raced.confirmed_addr, probe_addr,
+        confirmed_addr, probe_addr,
         "确认地址 = 探针 socket 真实源（prflx）"
     );
     assert!(

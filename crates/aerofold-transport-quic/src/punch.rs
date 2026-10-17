@@ -3,7 +3,9 @@
 //! 形态：双端在候选集上并行互发 PUNCH；收到对端 PUNCH 则向**源地址**回 PUNCH_ACK
 //! （prflx 学习——对端真实源=收包源，不信候选表）；收到回显本端 nonce 的 ACK 即确认
 //! （双向确认防半通挂死——plan Review Focus #1）；竞速赢下的 socket 以 std 形态原样交出
-//! （NAT 映射不换——R3 构造约束）。
+//! （NAT 映射不换——R3 构造约束）。T5 B 单向（lan-direct 批）：产物三态化——窗耗尽时
+//! 有 GC2 三重校验全过的观察源（tag+role 相反+跨 ≥2 轮稳定）→ `Partial`（上层单向
+//! 建链供料），无 → `Timeout`；双向确认不变 `Confirmed`。
 //!
 //! 纪律（litmus P12/P13 逐字）：
 //! - 线字节序：魔数 4B 最前 → tag 16B → role 1B u8 → nonce 8B u64BE；ACK 同序后接 echo 8B。
@@ -37,13 +39,15 @@ impl Role {
     }
 }
 
-/// race 失败形态：Timeout=window 尽；Candidates=仅 peers 空入参（全 Err 改判 Io——
+/// race 失败形态：Timeout=window 尽（T5 B 三态迁移起窗耗尽改走 `RaceOutcome`
+/// Ok 出口，本变体保留兼容）；Candidates=仅 peers 空入参（全 Err 改判 Io——
 /// LAN-02 P1）；Malformed=decode 长度/魔数/截断（litmus P11）；Io=send_to 首错上抛
 /// （os 源错文本，macOS 本地网络授权 EHOSTUNREACH 判例）。
 // Io(String) 使 Copy 不可派生：消费点已核零 Copy 依赖（strict_direct 仅 format!("{e}")、
 // controller 仅 Err(_)、内部均构造值）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PunchError {
+    /// race 自 RaceOutcome 起不再产出，保留兼容（裁定 1：窗耗尽改 Ok 三态出口）。
     Timeout,
     Candidates,
     Malformed,
@@ -111,12 +115,33 @@ pub enum Wire {
     Ack(PunchAck),
 }
 
-/// race 成功产物：竞速赢下的 socket（std 形态原样交出，端口不变）+ 确认的对端真实源地址。
-/// 不 derive PartialEq——UdpSocket 不可比较，调用方断言走 confirmed_addr/socket.local_addr。
+/// race 三态产物（T5 B 单向，C1 契约逐字）：
+/// - `Confirmed`：双向确认完成，语义同旧 RaceResult（socket 原样交出 + prflx 确认地址）；
+/// - `Partial`：窗口耗尽但有 GC2 三重校验全过的观察源（B 单向——对端 PUNCH 到、
+///   本端 ACK 不达），上层可单向建链（strict_direct host serve / guest observed-dial）；
+/// - `Timeout`：窗口耗尽且无合法观察源。
+/// 不 derive PartialEq——UdpSocket 不可比较，调用方断言走 addr/socket.local_addr（既有判例）。
 #[derive(Debug)]
-pub struct RaceResult {
-    pub socket: std::net::UdpSocket,
-    pub confirmed_addr: SocketAddr,
+pub enum RaceOutcome {
+    Confirmed {
+        socket: std::net::UdpSocket,
+        confirmed_addr: SocketAddr,
+    },
+    Partial {
+        socket: std::net::UdpSocket,
+        observed: Vec<ObservedSrc>,
+    },
+    Timeout,
+}
+
+/// 单向观察源（GC2 三重校验全过者）：addr = PUNCH 真实源（prflx）；role_opposite =
+/// 帧内 role 与本端相反；stable_rounds = 源出现过的不同轮数（轮节拍 = ROUND_INTERVAL
+/// 500ms，2 轮 ≈ 1s 上界）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservedSrc {
+    pub addr: SocketAddr,
+    pub role_opposite: bool,
+    pub stable_rounds: u8,
 }
 
 /// 会话 tag 派生：SHA256(b"aerofold-punch-v1" || sid)[0..16]（契约矩阵逐字）。
@@ -183,18 +208,20 @@ pub fn decode(buf: &[u8]) -> Result<Wire, PunchError> {
 
 /// 短窗竞速：对 `peers` 按节奏互发 PUNCH，双向确认（PUNCH→ACK 回源 + ACK echo 命中）即成功。
 ///
-/// - 成功：`RaceResult.socket` 为入参 socket 的 std 形态（同一 socket，NAT 映射不换）。
+/// - 成功：`RaceOutcome::Confirmed`（socket 为入参 socket 的 std 形态——同一 socket，
+///   NAT 映射不换；confirmed_addr = prflx 学得的对端真实源）。
 /// - `peers` 空 → 立即 `Err(Candidates)`（Candidates 语义残部仅此入点）；存活 peer 全灭
 ///   （send_to 报错）→ 立即返回，目击过 send 错误时以 Io 替代返回（LAN-02 macOS 本地
 ///   网络授权 EHOSTUNREACH 判例）。
-/// - window 尽 → `Err(Timeout)`；目击过 send 错误时以 Io 替代返回。
+/// - window 尽 → 三态（T5 B 裁定 1）：目击过 send 错误 → `Err(Io)`（首错口径不变）；
+///   有 GC2 三重校验全过的观察源 → `Ok(Partial)`（B 单向建链供料）；否则 `Ok(Timeout)`。
 pub async fn race(
     sock: UdpSocket,
     tag: [u8; 16],
     role: Role,
     peers: &[SocketAddr],
     window: Duration,
-) -> Result<RaceResult, PunchError> {
+) -> Result<RaceOutcome, PunchError> {
     if peers.is_empty() {
         // peers 空：立即失败，不耗 window（契约：Candidates）
         return Err(PunchError::Candidates);
@@ -215,14 +242,16 @@ pub async fn race(
     let mut round_start = TokioInstant::now();
     let mut seq: usize = 0;
     let mut buf = [0u8; RECV_BUF];
+    // B 单向观察表（GC2/裁定 2）：函数局部 Vec——race 调用内天然作用域（GC8：函数局部
+    // 即满足 session 键控语义，禁建模块级观察表）。条目=(源, role 相反标记, 出现过的
+    // 轮序号集合)；「三项全过」的过滤在窗耗尽出口统一收口
+    let mut observed: Vec<(SocketAddr, bool, Vec<usize>)> = Vec::new();
+    let mut round_idx: usize = 0;
 
     loop {
         if TokioInstant::now() >= deadline {
-            // match 移动 first_send_err 后即 return，无跨点借用问题（plan A2）
-            return Err(match first_send_err {
-                Some(e) => PunchError::Io(e.to_string()),
-                None => PunchError::Timeout,
-            });
+            // 窗耗尽三态出口（T5 B 裁定 1）：首错 Io / 合法观察源 Partial / 裸超时 Timeout
+            return window_exhaustion(sock, first_send_err, &observed);
         }
         // 下一事件时点全部自锚点推导（anchor-drift 纪律：禁相对 sleep 累加漂移）——
         // 包 seq 目标时点=轮首+seq*100ms；轮间切换点=轮首+500ms（litmus P13 自轮首包起算）
@@ -249,6 +278,19 @@ pub async fn race(
                     // 收 PUNCH → 向源地址回 ACK（prflx 学习：对端地址以实际发包源为准）
                     Ok(Wire::Packet(p)) if p.tag == tag => {
                         counter += 1;
+                        // B 单向观察采集（GC2/裁定 2）：tag 匹配（分支守卫已过）+ role
+                        // 字节相反（帧内 role vs 本端 role 参数）按帧标记（粘滞）；轮集合
+                        // 按 round_idx 去重累计——「三项全过」过滤在窗耗尽出口
+                        let entry = observed.iter_mut().find(|(a, _, _)| *a == src);
+                        match entry {
+                            Some((_, opposite, rounds)) => {
+                                *opposite |= p.role != role;
+                                if !rounds.contains(&round_idx) {
+                                    rounds.push(round_idx);
+                                }
+                            }
+                            None => observed.push((src, p.role != role, vec![round_idx])),
+                        }
                         let ack =
                             encode_ack(&PunchAck { tag, role, nonce: counter, echo: p.nonce });
                         // 回执失败不致命：对端下一轮 PUNCH 会再次触发本路径
@@ -282,7 +324,7 @@ pub async fn race(
                             // （此刻路径已确认，实务上不可达；非 send_to 首错，不占 Io 判例）
                             PunchError::Candidates
                         })?;
-                        return Ok(RaceResult { socket: std_sock, confirmed_addr: src });
+                        return Ok(RaceOutcome::Confirmed { socket: std_sock, confirmed_addr: src });
                     }
                     // 非本 tag / 畸形 / echo 不匹配：静默丢弃，不中断 race（litmus P13）
                     _ => {}
@@ -290,15 +332,15 @@ pub async fn race(
             }
             _ = sleep_until(wake_at) => {
                 if TokioInstant::now() >= deadline {
-                    return Err(match first_send_err {
-                        Some(e) => PunchError::Io(e.to_string()),
-                        None => PunchError::Timeout,
-                    });
+                    // 窗耗尽三态出口（同 loop 头——select 双臂各自可达截止点）
+                    return window_exhaustion(sock, first_send_err, &observed);
                 }
                 if seq >= PACKETS_PER_ROUND {
                     // 下一轮：轮首锚点=当下（上轮 8 包跨 700ms，500ms 轮间隔锚点届时必已越过）
                     round_start = TokioInstant::now();
                     seq = 0;
+                    // B 单向观察的轮序号推进（GC2 稳定判据的计数边界=round_start 切换）
+                    round_idx += 1;
                 }
                 counter += 1;
                 let frame = encode_packet(&PunchPacket { tag, role, nonce: counter });
@@ -327,6 +369,42 @@ pub async fn race(
             }
         }
     }
+}
+
+/// 窗耗尽三态出口（T5 B，裁定 1/2）：首错 Io 口径不变（LAN-02 判例语义零迁移）→
+/// GC2 三项全过（tag 入表前置 + role 相反 + 跨 ≥2 轮稳定）的源收进 Partial.observed →
+/// 全不过 Ok(Timeout)。socket 原样交出（R3：NAT 映射不换——对端钉的就是本端端口）。
+fn window_exhaustion(
+    sock: UdpSocket,
+    first_send_err: Option<std::io::Error>,
+    observed: &[(SocketAddr, bool, Vec<usize>)],
+) -> Result<RaceOutcome, PunchError> {
+    // LAN-02 P1 首错口径：目击过 send 错误仍以 Io 上抛（混场景测试语义零迁移）
+    if let Some(e) = first_send_err {
+        return Err(PunchError::Io(e.to_string()));
+    }
+    // GC2 三重校验收口：role 相反 ∧ 跨 ≥2 轮（tag 匹配是入表前置）；Partial.observed
+    // 只含三项全过者——全不过即无建链供料，裸超时
+    let stable: Vec<ObservedSrc> = observed
+        .iter()
+        .filter(|(_, opposite, rounds)| *opposite && rounds.len() >= 2)
+        .map(|(addr, _, rounds)| ObservedSrc {
+            addr: *addr,
+            // 入列过滤已过 role 判据，恒 true——字段保留 = C1 契约逐字
+            role_opposite: true,
+            // 轮数上界 = window/ROUND_INTERVAL，u8 截断仅理论面
+            stable_rounds: rounds.len() as u8,
+        })
+        .collect();
+    if stable.is_empty() {
+        return Ok(RaceOutcome::Timeout);
+    }
+    // into_std 仅在 socket 已失效时失败——确认路径同判例归并 Candidates（实务不可达）
+    let std_sock = sock.into_std().map_err(|_| PunchError::Candidates)?;
+    Ok(RaceOutcome::Partial {
+        socket: std_sock,
+        observed: stable,
+    })
 }
 
 /// nonce 基值：UNIX 纪元纳秒（时钟回拨退化取 0——nonce 只需会话内单调，不依赖绝对值）。
@@ -447,7 +525,16 @@ mod tests {
         assert_eq!(decode(&bad_role), Err(PunchError::Malformed));
     }
 
-    // ---------- race（T2 具名测试 5-8 + 补充 9） ----------
+    // ---------- race（T2 具名测试 5-8 + 补充 9 + T5 B 迁移） ----------
+
+    /// T5 三态迁移助手（裁定 4）：Confirmed 变体解构——其余形态 panic，语义与旧
+    /// `expect("race confirms")` 等价（迁移零语义变更）。
+    fn expect_confirmed(r: RaceOutcome) -> (std::net::UdpSocket, SocketAddr) {
+        match r {
+            RaceOutcome::Confirmed { socket, confirmed_addr } => (socket, confirmed_addr),
+            other => panic!("expected Confirmed, got {other:?}"),
+        }
+    }
 
     /// T2 具名测试 5：本机双 socket 互发，双向确认；confirmed_addr=对端真实源地址；
     /// socket 原样交出（本地端口不变）且耗时 < window。
@@ -476,12 +563,16 @@ mod tests {
             .expect("guest task")
             .expect("guest race confirms");
 
+        // T5 三态迁移：双向确认 → Confirmed 变体解构（裁定 4，语义不变）
+        let (host_sock, host_confirmed) = expect_confirmed(host);
+        let (guest_sock, guest_confirmed) = expect_confirmed(guest);
+
         assert_eq!(
-            host.confirmed_addr, addr_b,
+            host_confirmed, addr_b,
             "host confirms guest real source"
         );
         assert_eq!(
-            guest.confirmed_addr, addr_a,
+            guest_confirmed, addr_a,
             "guest confirms host real source"
         );
         assert!(
@@ -489,8 +580,8 @@ mod tests {
             "race must finish inside window, took {host_elapsed:?}"
         );
         // socket 原样交出：本地端口不变（R3——NAT 映射不换）
-        assert_eq!(host.socket.local_addr().expect("host local"), addr_a);
-        assert_eq!(guest.socket.local_addr().expect("guest local"), addr_b);
+        assert_eq!(host_sock.local_addr().expect("host local"), addr_a);
+        assert_eq!(guest_sock.local_addr().expect("guest local"), addr_b);
     }
 
     /// T2 具名测试 6：对端从第三地址回 ACK → confirmed_addr 必须学习 ACK 源地址（prflx），
@@ -545,18 +636,16 @@ mod tests {
         .expect("race must not hang")
         .expect("race confirms via third-party ACK");
         helper.await.expect("helper task");
-        assert_eq!(
-            result.confirmed_addr, third_addr,
-            "prflx: confirmed = ACK source"
-        );
-        assert_ne!(
-            result.confirmed_addr, decoy_addr,
-            "must not trust candidate addr"
-        );
+        // T5 三态迁移：Confirmed 变体解构（裁定 4，语义不变）
+        let (_, confirmed) = expect_confirmed(result);
+        assert_eq!(confirmed, third_addr, "prflx: confirmed = ACK source");
+        assert_ne!(confirmed, decoy_addr, "must not trust candidate addr");
         assert!(t0.elapsed() < Duration::from_secs(3));
     }
 
-    /// T2 具名测试 7：无应答对端 → Err(Timeout) 且耗时 ≥ window-100ms（短窗 1200ms 防拖慢）。
+    /// T2 具名测试 7（T5 三态迁移）：无应答对端 → Ok(Timeout)（无观察源窗耗尽，
+    /// 裁定 4：Err(Timeout) 断言 → Ok(RaceOutcome::Timeout)）且耗时 ≥ window-100ms
+    /// （短窗 1200ms 防拖慢）。
     #[tokio::test]
     async fn race_timeout_window() {
         let tag = demux_tag("u-m2-05-t2-timeout");
@@ -577,9 +666,12 @@ mod tests {
         )
         .await
         .expect("race must not hang past window")
-        .expect_err("silent peer must end in Timeout");
+        .expect("silent peer must end in Ok(Timeout)（无观察源窗耗尽三态）");
         let elapsed = t0.elapsed();
-        assert_eq!(verdict, PunchError::Timeout);
+        assert!(
+            matches!(verdict, RaceOutcome::Timeout),
+            "无观察源窗耗尽必须 Ok(Timeout), got {verdict:?}"
+        );
         assert!(
             elapsed >= window - Duration::from_millis(100),
             "must respect window, took {elapsed:?}"
@@ -701,6 +793,102 @@ mod tests {
             t0.elapsed() < Duration::from_millis(500),
             "all-err peers must fail immediately, took {:?}",
             t0.elapsed()
+        );
+    }
+
+    // ---------- T5 B 单向建链（GC2 三重校验 + 裁定 1 三态，lan-direct 批） ----------
+
+    /// T5 B 正例：对端只发 PUNCH（role 相反）不回 ACK（单向形态 fixture 口径——裁定 6
+    /// 「不回 ACK 的对端 mock」，本端 ACK 不达=对端永不确认）→ 窗口耗尽出 Ok(Partial)，
+    /// observed 恰含该源且三项判据在列；socket 原样交出（本地端口不变——R3）。
+    #[tokio::test]
+    async fn race_partial_observes_punch_only_peer() {
+        let tag = demux_tag("t5-b-partial");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
+        let my_addr = me.local_addr().expect("my addr");
+        let mock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let mock_addr = mock.local_addr().expect("mock addr");
+        let window = Duration::from_millis(1200);
+        // mock：只发不收（恒不回 ACK）——本端收得到 PUNCH、回执石沉大海的单向形态
+        let striker = tokio::spawn(async move {
+            let frame = encode_packet(&PunchPacket { tag, role: Role::Guest, nonce: 1 });
+            let t0 = StdInstant::now();
+            while t0.elapsed() < Duration::from_millis(1500) {
+                let _ = mock.send_to(&frame, my_addr).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let verdict = tokio::time::timeout(
+            window * 3,
+            race(me, tag, Role::Host, &[mock_addr], window),
+        )
+        .await
+        .expect("race must not hang")
+        .expect("有合法观察源的窗耗尽必须 Ok(Partial) 而非 Err（裁定 1）");
+        striker.await.expect("striker task");
+        let RaceOutcome::Partial { socket, observed } = verdict else {
+            panic!("punch-only peer must yield Partial, got {verdict:?}");
+        };
+        assert_eq!(observed.len(), 1, "恰一观察源（只发 PUNCH 的 mock）");
+        assert_eq!(observed[0].addr, mock_addr, "观察源 = PUNCH 真实源（prflx）");
+        assert!(observed[0].role_opposite, "role 字节相反判据在列（GC2）");
+        assert!(
+            observed[0].stable_rounds >= 2,
+            "源跨 ≥2 轮稳定（GC2：轮节拍 500ms，1.2s 窗跨 2 轮）"
+        );
+        // socket 原样交出：本地端口不变（R3——NAT 映射不换，对端钉的就是这个端口）
+        assert_eq!(socket.local_addr().expect("partial local"), my_addr);
+    }
+
+    /// T5 B 负向（GC2 三重校验，裁定 6）：role 相同源（跨 ≥2 轮）与 role 相反但仅单轮
+    /// 源都不得入 observed——两者在场的窗耗尽必 Ok(Timeout)。若任一判据缺失，对应源会
+    /// 入 observed → Partial，本断言即红（role/stable 两个过滤器各有独立红路）。
+    #[tokio::test]
+    async fn race_partial_excludes_same_role_and_unstable_sources() {
+        let tag = demux_tag("t5-b-negative");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
+        let my_addr = me.local_addr().expect("my addr");
+        let same = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind same-role");
+        let same_addr = same.local_addr().expect("same addr");
+        let opposite_once = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind opposite-once");
+        let once_addr = opposite_once.local_addr().expect("once addr");
+        let window = Duration::from_millis(1200);
+        let striker = tokio::spawn(async move {
+            // opposite_once：role 相反但仅轮 0 内两包（stable<2）——稳定判据必须排除
+            let frame_once =
+                encode_packet(&PunchPacket { tag, role: Role::Guest, nonce: 9 });
+            let _ = opposite_once.send_to(&frame_once, my_addr).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = opposite_once.send_to(&frame_once, my_addr).await;
+            // same：role 与本端相同（Host），跨 ≥2 轮轰击——role 判据必须排除
+            let frame_same = encode_packet(&PunchPacket { tag, role: Role::Host, nonce: 7 });
+            let t0 = StdInstant::now();
+            while t0.elapsed() < Duration::from_millis(1500) {
+                let _ = same.send_to(&frame_same, my_addr).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let verdict = tokio::time::timeout(
+            window * 3,
+            race(me, tag, Role::Host, &[same_addr, once_addr], window),
+        )
+        .await
+        .expect("race must not hang")
+        .expect("无合法观察源的窗耗尽必须 Ok(Timeout) 而非 Err（裁定 1）");
+        striker.await.expect("striker task");
+        assert!(
+            matches!(verdict, RaceOutcome::Timeout),
+            "role-same / unstable 源都不得入 observed（GC2），got {verdict:?}"
         );
     }
 }

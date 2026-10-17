@@ -61,7 +61,7 @@ use aerofold_transport_quic::freeze::{
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
 use aerofold_transport_quic::score::path_score;
 use aerofold_transport_quic::punch::{
-    decode, demux_tag, encode_ack, race, PunchAck, Role, Wire,
+    decode, demux_tag, encode_ack, race, PunchAck, Role, RaceOutcome, Wire,
 };
 use aerofold_transport_quic::testutil::{
     inject_punch_socket, memory_relay_pair, prebound_punch_pair,
@@ -1071,19 +1071,24 @@ async fn pair_session(
     let raced = race(to_tokio_udp(sock)?, tag, role, peers, PUNCH_WINDOW)
         .await
         .context("race")?;
-    emit_event(events, format!("punch_confirmed {}", raced.confirmed_addr));
+    // T5 B 三态迁移（C1）：probe 只走确认路径——Partial（单向观察源在场）/Timeout
+    // 未确认即按 race 失败收场（公开面同步，裁定 1）
+    let RaceOutcome::Confirmed { socket: raced_sock, confirmed_addr } = raced else {
+        bail!("race did not confirm (timeout or partial-only)");
+    };
+    emit_event(events, format!("punch_confirmed {}", confirmed_addr));
     // 竞速确认=直连路径已尝试；此后任何拆除（旗标/对端杀/异常）都计 fallback=true。
     // 正常 graceful 收束路径由 conclude_pair 以分类结果覆写回 false。
     *fallback = true;
 
     // 直连指纹交换（双端对称先写后读；race 交出的 socket 原样复用）
-    let peer_fp = fpx_direct(&raced.socket, raced.confirmed_addr, identity.fingerprint())
+    let peer_fp = fpx_direct(&raced_sock, confirmed_addr, identity.fingerprint())
         .context("fpx_direct")?;
     emit_event(events, format!("fpx_direct_ok fp={}", fp_short(&peer_fp)));
 
     // 同 socket 建 QUIC 端点（NAT 映射不换——R3 构造约束）
     let is_server = role == Role::Host;
-    let ep = endpoint_from_socket(raced.socket, is_server, peer_fp, &identity)
+    let ep = endpoint_from_socket(raced_sock, is_server, peer_fp, &identity)
         .context("endpoint")?;
     let conn = tokio::time::timeout(HANDSHAKE_WINDOW, async {
         if is_server {
@@ -1091,7 +1096,7 @@ async fn pair_session(
             incoming.await.context("handshake")
         } else {
             let connecting = ep
-                .connect(raced.confirmed_addr, SERVER_NAME)
+                .connect(confirmed_addr, SERVER_NAME)
                 .context("connect call")?;
             connecting.await.context("handshake")
         }
