@@ -414,7 +414,7 @@ fn product_send_config() -> SendConfig {
 
 /// 组装发送会话（C-2 逐字流程）：manifest → 镜像缓存 → 恢复态 → 建连（C-5 分支位）→
 /// spawn select! 全环。纯组装（GC3）：窗口/重传/位图逻辑全在引擎内核。
-#[allow(clippy::too_many_arguments)] // C-4 命令面 send_start 参数逐字 + C-5 T4 增 strict/stun_servers，禁为 lint 凑结构体改签名
+#[allow(clippy::too_many_arguments)] // C-4 命令面 send_start 参数逐字 + C-5 T4 增 strict/stun_servers + T4 F 增 prefer_direct，禁为 lint 凑结构体改签名
 pub async fn start_send(
     bridge: Arc<dyn EventBridge>,
     dir_of: DirFn,
@@ -426,6 +426,8 @@ pub async fn start_send(
     file_paths: Vec<String>,
     cache_root: PathBuf,
     strict: bool,
+    // T4 F（裁定 2 同链透传）：C2 表第二输入——strict=true 时不参与解析（FR-8.8 忽略）
+    prefer_direct: bool,
     stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     // 防重入（组装层自保）：同会话运行中再 start = 双引擎共写同一镜像缓存目录；T3 触发闸
@@ -438,13 +440,24 @@ pub async fn start_send(
     let paths: Vec<PathBuf> = file_paths.iter().map(PathBuf::from).collect();
     let (manifest, cache, prior) = assemble_transfer(&session_id, &paths, &cache_root)?;
 
-    // 建连（C-5 分支位）：strict=false → 既有 relay 路径逐字（GC-A：connect_first_available
-    // 调用零改动，唯一机械差异 = 产物装 SendConn::Relay 归一枚）；strict=true → 同源 relay
-    // 连接作控制信道（裁定 D-C2a，「禁中继兜底」= 数据面语义）进 decide_connect 七步流
-    let conn: SendConn = if strict {
+    // 建连（C-5 分支位 + T4 F C2 表解析）：strict=true（Strict 档）→ 同源 relay 连接作
+    // 控制信道（裁定 D-C2a，「禁中继兜底」= 数据面语义）fail-hard；strict=false∧
+    // prefer_direct=true（Prefer 档）→ 同一七步流，GC1 闭集内失败句柄回交 = 回中继腿
+    // （机会式回退）；双 false（RelayOnly 档）→ 既有 relay 路径逐字（GC-A：
+    // connect_first_available 调用零改动，唯一机械差异 = 产物装 SendConn::Relay 归一枚）
+    let conn: SendConn = if strict || prefer_direct {
+        // 控制信道 relay 连接：Strict 档建连全败恒 internal（现状不动）；Prefer 档 =
+        // 非 strict 臂语义（KI-063② 契约 C-E）RELAY_CONNECT_FAILED——前端「网络受限」
+        // 文案/重试判腿消费面
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
             .await
-            .map_err(CmdError::internal)?;
+            .map_err(|e| {
+                if strict {
+                    CmdError::internal(e)
+                } else {
+                    CmdError::coded("RELAY_CONNECT_FAILED", e)
+                }
+            })?;
         // AN-10 T2：dir 先绑——基址与 token 同源身份目录（生效基址单源，override 感知）
         let dir = dir_of()?;
         let opts = StrictOpts {
@@ -465,6 +478,9 @@ pub async fn start_send(
         let http = crate::rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
         match strict_direct::decide_connect(
             true,
+            // C2 表模式位：Strict 档 prefer=false（fail-hard，FR-8.8）；Prefer 档
+            // prefer=true（GC1 闭集内失败回交句柄）——入臂前已保证 strict∨prefer 至少一真
+            prefer_direct && !strict,
             relay_conn,
             opts,
             // 候选帧按 session 键控取腿（U-R-02 C-1 ③ 多路化：host 只消费本会话腿）
@@ -478,11 +494,21 @@ pub async fn start_send(
         {
             // 直连确立：relay 已在 decide_connect 内 drop 关闭（数据面已切 QUIC）
             Ok(Decision::Direct(qconn)) => SendConn::Quic(qconn),
-            // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口）
+            // T4 F（C3/GC9）：Prefer 档 Relay 臂 = GC1 闭集内失败句柄回交 = 回退成功——
+            // 装 Relay 归一枚续用既有 run_send relay 腿（收尾语义自动=relay 腿：
+            // wr.shutdown 排干+持连宽限，无需新码）；回退发生即发 C8 降级叙事帧
+            //（裁定 4：lastReason 变体名级，G4 无 sid/无路径）
+            Ok(Decision::Relay(relay_conn)) if prefer_direct && !strict => {
+                bridge.emit(SEND_EVENT, strict_direct::direct_fallback_payload());
+                SendConn::Relay(relay_conn)
+            }
+            // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口，
+            // FR-8.8 防御不撤；裁定 3 逐字）
             Ok(Decision::Relay(_)) => {
                 return Err(CmdError::internal("strict decide returned relay"));
             }
-            // 三分类码原样出壳：send_start 命令即 Err → 触发闸 catch 落 lastReason（T5 接 UI）
+            // 三分类码原样出壳：send_start 命令即 Err → 触发闸 catch 落 lastReason（T5 接
+            // UI）。Prefer 档闭集外失败（FPX 起）同此出口——不回退（GC1）
             Err(e) => return Err(strict_cmd_error(e)),
         }
     } else {
@@ -1040,6 +1066,36 @@ mod tests {
             confirmed_bytes(&progress),
             8 * MIB + 100,
             "重确认不得重复累加（P2 并集语义）"
+        );
+    }
+
+    /// C8 降级叙事帧经 mock bridge 捕获（T4 F/裁定 4 引擎侧单测）：Prefer 回退臂发射
+    /// 面的载荷单源核——reason 精确值（变体名级常量）+ G4 键集闭（恰 type+reason 两键，
+    /// 无 sid/无路径）；事件名 = SEND_EVENT（回退臂 bridge.emit 同名实参）。
+    #[test]
+    fn direct_fallback_payload_captured_by_bridge() {
+        use crate::bridge::EventBridge; // emit 方法 trait 作用域（仅测试体内）
+        struct CaptureBridge(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+        impl EventBridge for CaptureBridge {
+            fn emit(&self, event: &str, payload: serde_json::Value) {
+                self.0.lock().unwrap().push((event.to_string(), payload));
+            }
+        }
+        let bridge = Arc::new(CaptureBridge(std::sync::Mutex::new(Vec::new())));
+        bridge.emit(SEND_EVENT, strict_direct::direct_fallback_payload());
+        let got = bridge.0.lock().unwrap();
+        assert_eq!(got.len(), 1, "恰一帧");
+        assert_eq!(got[0].0, SEND_EVENT);
+        assert_eq!(
+            got[0].1["reason"],
+            strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY,
+            "reason 精确值 = 变体名级常量"
+        );
+        assert_eq!(got[0].1["type"], "direct-fallback");
+        assert_eq!(
+            got[0].1.as_object().expect("payload object").len(),
+            2,
+            "G4 键集闭：恰 type+reason 两键（无 sid/无路径）"
         );
     }
 

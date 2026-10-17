@@ -63,6 +63,9 @@ export const CODE_TEXT: Record<string, string> = {
   // KI-063②：发送面专用码（send_engine.rs CmdError::coded 构造——非变体名形态）
   RELAY_CONNECT_FAILED: "中继建连失败（网络受限），请稍后重试", // send_engine.rs:494
   SOURCE_LOST: "源已失效，请重新选件", // send_engine.rs:610（manifest_err_mapper）
+  // C8 降级叙事 reason（T4 F：strict_direct.rs REASON_DIRECT_UNAVAILABLE_RELAY 镜像——
+  // prefer 回退发生经 send/recv-event direct-fallback 帧落 lastReason，渲染走既有原因行）
+  direct_unavailable_relay: "直连未达，已回中继", // strict_direct.rs 单源字面
 };
 
 /** phaseText：相位中文，未命中回退原串。 */

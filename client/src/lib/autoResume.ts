@@ -67,7 +67,8 @@ export async function resumeOneRecv(input: {
     })),
   );
   const offer = await fetchRelayOffer(base, input.sessionId);
-  const strict = (await getSettings()).strict_direct;
+  // T4 F（C2 表）：strict/prefer_direct 双键同读透传（App.tsx 触发闸同链形态）
+  const { strict_direct: strict, prefer_direct } = await getSettings();
   // sessionId 先落：SessionCard 挂载判据（AwaitingConsentDialog 同款时序）
   useSessionStore.getState().set({ sessionId: input.sessionId });
   await answerStart({
@@ -78,6 +79,7 @@ export async function resumeOneRecv(input: {
     // offer 载荷缺 rate_hint 时宽容解析落 0：0 视为未设 → null（引擎默认）
     rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
     strict,
+    prefer_direct,
     stun_servers: offer.stun_servers,
   });
 }
@@ -139,7 +141,8 @@ export function onResumeState(sessionId: string): void {
       if (status !== "idle") return;
       const base = await getServerBase();
       const offer = await fetchRelayOffer(base, sessionId);
-      const strict = (await getSettings()).strict_direct;
+      // T4 F（C2 表）：strict/prefer_direct 双键同读透传（resumeOneRecv 收端腿同链形态）
+      const { strict_direct: strict, prefer_direct } = await getSettings();
       // AN-11 审查 R1 修（FR-9.16）：自动腿与手动腿同闸——否则「计量网手动拒绝→
       // resume.state 到达→无闸自动起跑」= 用户刚拒绝的传输自动复活。无字节先验
       // （paths 档无 size 面）→ null 诚实文案；取消=暂缓（下个 resume.state 再问，
@@ -153,6 +156,7 @@ export function onResumeState(sessionId: string): void {
         rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
         file_paths: paths,
         strict,
+        prefer_direct,
         stun_servers: offer.stun_servers,
       });
       sendAttempts.delete(sessionId); // 成功清抑制窗

@@ -365,7 +365,7 @@ fn relay_connect_err(e: String) -> CmdError {
 /// 上报/本会话候选 drain/punch race/FPX 镜像/endpoint is_server=false 全在七步流内，
 /// sock_override=None = 生产自绑路径逐字）→ QuicConn；strict=false：relay 流直接进
 /// run_recv（RelayConn Unpin 判例）。
-#[allow(clippy::too_many_arguments)] // C-2 命令面 answer_start 参数逐字，禁为 lint 凑结构体改签名
+#[allow(clippy::too_many_arguments)] // C-2 命令面 answer_start 参数逐字 + T4 F 增 prefer_direct，禁为 lint 凑结构体改签名
 pub async fn answer_start(
     bridge: Arc<dyn EventBridge>,
     dir_of: DirFn,
@@ -375,6 +375,8 @@ pub async fn answer_start(
     sid: String,
     rate_hint: Option<u16>,
     strict: bool,
+    // T4 F（裁定 2 同链透传）：C2 表第二输入——strict=true 时不参与解析（FR-8.8 忽略）
+    prefer_direct: bool,
     stun_servers: Vec<String>,
     recv_root: PathBuf,
 ) -> Result<(), CmdError> {
@@ -406,10 +408,10 @@ pub async fn answer_start(
         aerofold_checkup::UnifiedResponder::spawn(sock, demux_tag(&sid), short.clone())
     });
 
-    let conn: RecvConn = if strict {
-        // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
-        // relay 控制信道（guest 连接——strict 七步流按值消费，直连确立后 drop 关闭）
-        // 建连全败走 relay_connect_err 专用码（F-I1：恒 internal 使前端重试判腿死路）
+    let conn: RecvConn = if strict || prefer_direct {
+        // relay 控制信道（guest 连接——七步流经 &mut 借用消费，直连确立后调用方 drop
+        // 关闭；Prefer 档闭集内失败句柄原样回交）。建连全败走 relay_connect_err 专用码
+        //（F-I1：strict/非 strict 两臂同语义，前端按码判自动重试）
         let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
             .await
             .map_err(relay_connect_err)?;
@@ -433,6 +435,9 @@ pub async fn answer_start(
         let http = crate::rest::http_client().map_err(|e| CmdError::internal(e.to_string()))?;
         match strict_direct::decide_connect_with_sock(
             true,
+            // C2 表模式位（send_engine 同判）：Strict 档 prefer=false fail-hard；
+            // Prefer 档 prefer=true = GC1 闭集内失败回交句柄（机会式回退）
+            prefer_direct && !strict,
             relay_conn,
             opts,
             // 本会话候选腿（C-1 ③ 多路化：guest 只消费本会话帧）
@@ -447,11 +452,20 @@ pub async fn answer_start(
         {
             // 直连确立：relay 已在七步流内 drop 关闭（数据面已切 QUIC）
             Ok(Decision::Direct(qconn)) => RecvConn::Quic(qconn),
-            // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口）
+            // T4 F（C3/GC9）：Prefer 档 Relay 臂 = GC1 闭集内失败句柄回交 = 回退成功——
+            // 装 Relay 归一枚续用既有 run_recv relay 腿（收尾语义自动=relay 腿）；回退
+            // 发生即发 C8 降级叙事帧（裁定 4：lastReason 变体名级，G4 无 sid/无路径）
+            Ok(Decision::Relay(relay_conn)) if prefer_direct && !strict => {
+                bridge.emit(RECV_EVENT, strict_direct::direct_fallback_payload());
+                RecvConn::Relay(relay_conn)
+            }
+            // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口，
+            // FR-8.8 防御不撤；裁定 3 逐字）
             Ok(Decision::Relay(_)) => {
                 return Err(CmdError::internal("strict decide returned relay"));
             }
-            // 三分类码原样出壳：answer_start 命令即 Err（前端弹窗面 catch 消费）
+            // 三分类码原样出壳：answer_start 命令即 Err（前端弹窗面 catch 消费）。
+            // Prefer 档闭集外失败（FPX 起）同此出口——不回退（GC1）
             Err(e) => return Err(strict_cmd_error(e)),
         }
     } else {
@@ -711,6 +725,37 @@ mod tests {
             assert_eq!(fallback, std::env::temp_dir().join("aerofold-recv"));
         }
         assert_eq!(fallback, os_default_recv_root(), "默认面单源");
+    }
+
+    /// C8 降级叙事帧经 mock bridge 捕获（T4 F/裁定 4 引擎侧单测，send_engine 对偶）：
+    /// Prefer 回退臂发射面的载荷单源核——reason 精确值（变体名级常量）+ G4 键集闭
+    ///（恰 type+reason 两键，无 sid/无路径）；事件名 = RECV_EVENT（回退臂 bridge.emit
+    /// 同名实参）。
+    #[test]
+    fn direct_fallback_payload_captured_by_bridge() {
+        use crate::bridge::EventBridge; // emit 方法 trait 作用域（仅测试体内）
+        struct CaptureBridge(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+        impl EventBridge for CaptureBridge {
+            fn emit(&self, event: &str, payload: serde_json::Value) {
+                self.0.lock().unwrap().push((event.to_string(), payload));
+            }
+        }
+        let bridge = Arc::new(CaptureBridge(std::sync::Mutex::new(Vec::new())));
+        bridge.emit(RECV_EVENT, strict_direct::direct_fallback_payload());
+        let got = bridge.0.lock().unwrap();
+        assert_eq!(got.len(), 1, "恰一帧");
+        assert_eq!(got[0].0, RECV_EVENT);
+        assert_eq!(
+            got[0].1["reason"],
+            strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY,
+            "reason 精确值 = 变体名级常量"
+        );
+        assert_eq!(got[0].1["type"], "direct-fallback");
+        assert_eq!(
+            got[0].1.as_object().expect("payload object").len(),
+            2,
+            "G4 键集闭：恰 type+reason 两键（无 sid/无路径）"
+        );
     }
 
     /// 取消+状态组装层（C-2/F9）：running → cancel 信号送达 → done；幂等取消 false；

@@ -227,7 +227,16 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
         .build()
         .unwrap();
     let host_task = tokio::spawn(async move {
-        decide_connect(true, ra, opts, take_rx(SESSION), PUNCH_WINDOW_TEST, &http).await
+        decide_connect(
+            true,
+            false, // Strict 档（回环全环考 fail-hard 确立路径；Prefer 回退面在 core 单测）
+            ra,
+            opts,
+            take_rx(SESSION),
+            PUNCH_WINDOW_TEST,
+            &http,
+        )
+        .await
     });
 
     // guest 对端扮演任务：发现 host 地址 → 候选回灌 → race 对发 → FPX → QUIC client。

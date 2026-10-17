@@ -201,7 +201,9 @@ export function fetchRelayOffer(server: string, sessionId: string): Promise<Rela
 /** send_start 入参（C-4 逐字段；file_paths = 绝对路径，T3 onDragDropEvent 载荷供给；
     rate_hint 为 relay offer 的 rate_hint，null = 引擎默认。U-C-04 T4（C-5）增
     strict = 严格直连开关（SendBridge 触发时自 getSettings 读取）+ stun_servers =
-    offer 逐字透传（strict 面消费，非严格不读）。 */
+    offer 逐字透传（strict 面消费，非严格不读）。T4 F 增 prefer_direct（C2 优先级表
+    第二输入：strict=true 引擎侧忽略；(false,true)=优先直连失败回中继；(false,false)
+    =纯中继；触发点自 getSettings 双键同读）。 */
 export interface SendStartArgs {
   session_id: string;
   ticket: string;
@@ -210,6 +212,7 @@ export interface SendStartArgs {
   rate_hint: number | null;
   file_paths: string[];
   strict: boolean;
+  prefer_direct: boolean;
   stun_servers: string[];
 }
 
@@ -225,6 +228,7 @@ export function sendStart(args: SendStartArgs): Promise<void> {
     rateHint: args.rate_hint,
     filePaths: args.file_paths,
     strict: args.strict,
+    preferDirect: args.prefer_direct,
     stunServers: args.stun_servers,
   });
 }
@@ -289,7 +293,8 @@ export type SendEventPayload =
       events_dropped: number;
     }
   | { type: "send-report"; result: "error"; error_code: string }
-  | { type: "usage-report-failed"; session_short: string };
+  | { type: "usage-report-failed"; session_short: string }
+  | { type: "direct-fallback"; reason: string };
 
 /** 订阅 send-event（Rust 壳 SendEvent 桥；终态 send-report 与 usage-report-failed
     同名事件，T3 状态机消费）。 */
@@ -391,7 +396,8 @@ export function punchPeerCandidates(sessionId: string, candidates: unknown): Pro
 
 /** answer_start 入参（C-2 逐字段）：guest 侧 acceptSession 后起跑；rate_hint 为
     relay offer 的 rate_hint，null = 引擎默认；strict = 严格直连开关（弹窗 accept
-    时自 getSettings 读取）+ stun_servers = offer 逐字透传（strict 面消费）。 */
+    时自 getSettings 读取）+ stun_servers = offer 逐字透传（strict 面消费）。T4 F 增
+    prefer_direct（C2 优先级表第二输入，SendStartArgs 注释同源）。 */
 export interface AnswerStartArgs {
   session_id: string;
   ticket: string;
@@ -399,6 +405,7 @@ export interface AnswerStartArgs {
   sid: string;
   rate_hint: number | null;
   strict: boolean;
+  prefer_direct: boolean;
   stun_servers: string[];
 }
 
@@ -414,6 +421,7 @@ export function answerStart(args: AnswerStartArgs): Promise<void> {
     sid: args.sid,
     rateHint: args.rate_hint,
     strict: args.strict,
+    preferDirect: args.prefer_direct,
     stunServers: args.stun_servers,
   });
 }
@@ -443,7 +451,8 @@ export type RecvEventPayload =
   | { type: "protocol-note"; note: string }
   | { type: "session-done"; files_verified: number; bytes_total: number }
   | { type: "recv-report"; result: "ok"; files_verified: number; bytes_total: number }
-  | { type: "recv-report"; result: "error"; error_code: string };
+  | { type: "recv-report"; result: "error"; error_code: string }
+  | { type: "direct-fallback"; reason: string };
 
 /** 订阅 recv-event（Rust 壳 RecvEvent 桥；终态 recv-report 同名事件，T3 状态机消费）。 */
 export function onRecvEvent(handler: (p: RecvEventPayload) => void): Promise<UnlistenFn> {

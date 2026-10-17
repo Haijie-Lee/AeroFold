@@ -199,9 +199,10 @@ export default function AwaitingConsentDialog() {
             await sessionAccept(base, req.session_id);
             acceptedDone.add(req.session_id);
           }
-          // offer 到达后起跑接收应答（strict 读壳内持久化开关；recvRoot Rust 派生零传参）
+          // offer 到达后起跑接收应答（strict/prefer_direct 读壳内持久化双键；recvRoot
+          // Rust 派生零传参）
           const offer = await waitForGuestOffer(req.session_id);
-          const strict = (await getSettings()).strict_direct;
+          const { strict_direct: strict, prefer_direct } = await getSettings();
           // sessionId 先落：SessionCard 挂载判据（recv session-started 才置 transferring）
           useSessionStore.getState().set({ sessionId: req.session_id });
           await answerStart({
@@ -212,6 +213,7 @@ export default function AwaitingConsentDialog() {
             // offer 载荷缺 rate_hint 时 ws.ts 宽容解析落 0：0 视为未设 → null（引擎默认）
             rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
             strict,
+            prefer_direct,
             stun_servers: offer.stun_servers,
           });
           // 全链成功才清位关弹窗（失败路径位残留 = 不可关弹窗回归的反面：位清早了

@@ -773,7 +773,16 @@ async fn strict_direct_live() {
             stun_servers,
             probe_port: None, // 回环腿无产品应答器（C10 公告位缺席语义）
         };
-        decide_connect(true, host_relay, opts, rx, PUNCH_WINDOW_LIVE, &client_t).await
+        decide_connect(
+            true,
+            false, // Strict 档（live 真网考确立路径；Prefer 回退面在 core 单测覆盖）
+            host_relay,
+            opts,
+            rx,
+            PUNCH_WINDOW_LIVE,
+            &client_t,
+        )
+        .await
     });
 
     let (g_token_t, session_id_g, sid_g) =

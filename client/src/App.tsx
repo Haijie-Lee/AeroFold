@@ -190,6 +190,13 @@ function onSendEventPayload(p: SendEventPayload): void {
     case "usage-report-failed":
       st.set({ lastEvent: { note: `relay-usage 上报失败（${p.session_short}）` } });
       break;
+    case "direct-fallback":
+      // C8 降级叙事（T4 F）：prefer 回退发生（GC1 闭集内失败句柄回交）——lastReason=
+      // 变体名级 reason（copy.ts CODE_TEXT 命中「直连未达，已回中继」）+ pathType=relay
+      //（PATH_LABEL「中继兜底」徽标）；清除点与 lastReason 既有清除点同步
+      //（session-started/终态/取消已覆盖，零新清除位）
+      st.set({ lastReason: p.reason, pathType: "relay" });
+      break;
     default:
       break; // file-done / served-from-cache / terminal-cleaned：C-3 表「—」，无 store 动作
   }
@@ -264,11 +271,13 @@ function SendBridge(): null {
     startingSends.add(sessionId);
     void (async () => {
       try {
-        // U-C-04 T4（C-5/F9）：触发时读壳内持久化 strict_direct 并透传 start_send
-        // （本闸内必为 Tauri 形态；读恒成功——settings 容错回退 Default）。
-        // strict=true 且建连失败时 send_start 即 reject（FR-10.9 三分类码），走下方
-        // catch 落 lastReason——SessionCard 按 STRICT_CODE_TEXT 映射呈现（U-C-04 T5）。
-        const strict = (await getSettings()).strict_direct;
+        // U-C-04 T4（C-5/F9）+ T4 F（C2 表）：触发时读壳内持久化 strict_direct/prefer_direct
+        // 双键并透传 start_send（本闸内必为 Tauri 形态；读恒成功——settings 容错回退
+        // Default）。strict=true 且建连失败时 send_start 即 reject（FR-10.9 三分类码），
+        // 走下方 catch 落 lastReason——SessionCard 按 STRICT_CODE_TEXT 映射呈现（U-C-04
+        // T5）；(false,true) 档直连未达时引擎机会回退中继（direct-fallback 帧落
+        // lastReason，见 onSendEventPayload direct-fallback 臂）。
+        const { strict_direct: strict, prefer_direct } = await getSettings();
         const status = await sendStatus(sessionId);
         if (status !== "idle") return;
         // KI-059①（T4）：发送前源预检——逐路径 stat 清单源，size=null（stat 失败=
@@ -306,6 +315,7 @@ function SendBridge(): null {
           rate_hint: relayOffer.rate_hint > 0 ? relayOffer.rate_hint : null,
           file_paths: paths,
           strict,
+          prefer_direct,
           stun_servers: relayOffer.stun_servers,
         });
         // UC-04 T4（plan §3 裁定 3）：起跑成功即落档会话级 file_paths 快照——
@@ -466,6 +476,12 @@ function onRecvEventPayload(p: RecvEventPayload): void {
       } else {
         st.set({ state: "failed", lastReason: p.error_code, lastLocalNetHint: false });
       }
+      break;
+    case "direct-fallback":
+      // C8 降级叙事（T4 F，接收线 send 线同构）：prefer 回退发生——lastReason=变体名级
+      // reason（CODE_TEXT「直连未达，已回中继」）+ pathType=relay（接收卡 pathText
+      // 「中继兜底」徽标）；清除点与 lastReason 既有清除点同步
+      st.set({ lastReason: p.reason, pathType: "relay" });
       break;
     default:
       break; // protocol-note：无 store 动作（C-2 F8 表「—」臂）

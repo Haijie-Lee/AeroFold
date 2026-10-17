@@ -154,7 +154,8 @@ export default function SessionCard() {
       try {
         const base = await getServerBase();
         const offer = await fetchRelayOffer(base, sessionId);
-        const strict = (await getSettings()).strict_direct;
+        // T4 F（C2 表）：strict/prefer_direct 双键同读透传（App.tsx 触发闸同链形态）
+        const { strict_direct: strict, prefer_direct } = await getSettings();
         // AN-11 T2：续传路径同闸（FR-9.16「一切产生流量的操作」堵漏——F2 修正锚，
         // 与 App.tsx SendBridge 同一闸函数）：预估=剩余字节（paused 卡 progress 帧保有
         // total/sent 差值）；取消=停留 paused 不发（零 store 副作用）
@@ -169,6 +170,7 @@ export default function SessionCard() {
           rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
           file_paths: lastSendPaths,
           strict,
+          prefer_direct,
           stun_servers: offer.stun_servers,
         });
       } catch (err) {
@@ -427,7 +429,9 @@ export default function SessionCard() {
             )}
             {state !== "completed" && lastReason && state !== "failed" && (
               <div style={{ color: "var(--color-text-secondary)", marginTop: "4px" }}>
-                原因：{lastReason}
+                {/* KI-063②/C8（T4 F）：过 codeText 映射——direct_unavailable_relay 命中
+                    「直连未达，已回中继」（prefer 回退原因行），未命中码回退原串不变 */}
+                原因：{codeText(lastReason)}
                 {/* 批 0 T2：429 retry_after_seconds 展示面（C-12/T2-7）——null 不渲染 */}
                 {lastRetryAfter !== null && `（约 ${lastRetryAfter} 秒后重试）`}
               </div>

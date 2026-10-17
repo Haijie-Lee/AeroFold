@@ -248,6 +248,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
         // seam 注入：Some(sock_a) 跳过自绑（C-1 ②）——候选生成/race/QUIC 全链用已知端口
         decide_connect_with_sock(
             true,
+            false, // Strict 档：确立路径互证（T4 F Prefer 回退面在 core 单测覆盖）
             host_leg,
             host_opts,
             rx_host,
@@ -261,6 +262,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
         // guest 应答引擎核 = recv_answer strict 链同一入口（T1 实际形态：Role::Guest）
         decide_connect_with_sock(
             true,
+            false, // Strict 档同 host 腿
             guest_leg,
             guest_opts,
             rx_guest,

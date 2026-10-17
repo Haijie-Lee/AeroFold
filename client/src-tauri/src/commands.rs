@@ -261,10 +261,10 @@ pub async fn ws_auth_frame(app: tauri::AppHandle) -> Result<WsAuthFrame, CmdErro
     ws_auth_frame_core(&client, &dir, &effective_server_base_in_dir(&dir)).await
 }
 
-/// send_start 薄壳（C-4 逐字段 + C-5 T4 增 strict/stun_servers；参数经 Tauri 桥
-/// camelCase↔snake_case）：cache_root 用 C-9 default_cache_root（与身份目录同 base
-/// 派生）；组装逻辑全在 send_engine（壳/核切分同 U-C-01 判例，本壳零逻辑）。
-#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字 + C-5 T4 增两参，禁为 lint 凑结构体改签名
+/// send_start 薄壳（C-4 逐字段 + C-5 T4 增 strict/stun_servers + T4 F 增 prefer_direct；
+/// 参数经 Tauri 桥 camelCase↔snake_case）：cache_root 用 C-9 default_cache_root（与身份
+/// 目录同 base 派生）；组装逻辑全在 send_engine（壳/核切分同 U-C-01 判例，本壳零逻辑）。
+#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字 + C-5/T4 F 增三参，禁为 lint 凑结构体改签名
 #[tauri::command]
 pub async fn send_start(
     app: tauri::AppHandle,
@@ -275,6 +275,9 @@ pub async fn send_start(
     rate_hint: Option<u16>,
     file_paths: Vec<String>,
     strict: bool,
+    // T4 F（裁定 2 同链透传）：TS 触发点读 settings 双键 → invoke → 本签名 → 引擎；
+    // strict=true 时引擎侧不消费（C2 表 prefer 忽略）
+    prefer_direct: bool,
     stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     let cache_root = crate::send_engine::default_cache_root(&app);
@@ -294,6 +297,7 @@ pub async fn send_start(
         file_paths,
         cache_root,
         strict,
+        prefer_direct,
         stun_servers,
     )
     .await;
@@ -333,7 +337,7 @@ pub fn send_status(session_id: String) -> String {
 /// answer_start 薄壳（C-2/C-4 逐字段）：recv_root 用 C-2 default_recv_root（优先级
 /// 链 env AEROFOLD_RECV_DIR > settings.recv_dir > 默认，T4/C-5 钉序）；组装逻辑全在
 /// recv_answer（壳/核切分同 send_start 判例，本壳零逻辑）。
-#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字，禁为 lint 凑结构体改签名
+#[allow(clippy::too_many_arguments)] // C-4 命令面参数逐字 + T4 F 增 prefer_direct，禁为 lint 凑结构体改签名
 #[tauri::command]
 pub async fn answer_start(
     app: tauri::AppHandle,
@@ -343,6 +347,8 @@ pub async fn answer_start(
     sid: String,
     rate_hint: Option<u16>,
     strict: bool,
+    // T4 F（裁定 2 同链透传，send_start 同判）：strict=true 时引擎侧不消费（C2 表）
+    prefer_direct: bool,
     stun_servers: Vec<String>,
 ) -> Result<(), CmdError> {
     let recv_root = crate::recv_answer::default_recv_root(&app);
@@ -360,6 +366,7 @@ pub async fn answer_start(
         sid,
         rate_hint,
         strict,
+        prefer_direct,
         stun_servers,
         recv_root,
     )

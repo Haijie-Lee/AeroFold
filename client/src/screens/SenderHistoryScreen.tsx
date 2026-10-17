@@ -122,7 +122,9 @@ export function SenderHistoryScreen() {
         if ((await sendStatus(s.session_id)) !== "idle") return;
         const base = await getServerBase();
         const offer = await fetchRelayOffer(base, s.session_id);
-        const strict = (await getSettings()).strict_direct;
+        // T4 F（C2 表）：strict/prefer_direct 双键同读透传（SessionCard 续传同链形态——
+        // SendStartArgs 必填面，历史入口与手动触发档位一致）
+        const { strict_direct: strict, prefer_direct } = await getSettings();
         // AN-11 审查 R1 修（FR-9.16）：历史「继续发送」与 SessionCard 续传同闸同语义
         //（四调用点收口第三处）；预估=剩余字节（HistoryItem 档案 total-transferred 差值）
         if (!(await gateMeteredSend(Math.max(0, s.total_bytes - s.transferred_bytes)))) return;
@@ -135,6 +137,7 @@ export function SenderHistoryScreen() {
           rate_hint: offer.rate_hint > 0 ? offer.rate_hint : null,
           file_paths: paths,
           strict,
+          prefer_direct,
           stun_servers: offer.stun_servers,
         });
       } catch (err) {

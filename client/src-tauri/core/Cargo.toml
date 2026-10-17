@@ -30,3 +30,8 @@ aerofold-send = { workspace = true }
 aerofold-recv = { workspace = true }
 aerofold-wire = { workspace = true }
 aerofold-checkup = { workspace = true }
+
+[dev-dependencies]
+# T4 F 具名延迟预算测试（prefer_fallback_overhead_is_instant）需要虚拟时钟
+# tokio::time::pause——test-util 仅测试编译面启用（生产构建零涟漪）
+tokio = { workspace = true, features = ["test-util"] }

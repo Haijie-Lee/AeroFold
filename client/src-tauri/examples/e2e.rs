@@ -790,7 +790,18 @@ async fn strict_leg(
 ) -> Result<QuicConn, StageErr> {
     // 本会话候选腿先取（帧走通道缓冲/pending 桶双面，入场顺序无关）
     let rx = take_rx(&opts.session_id);
-    match decide_connect_with_sock(true, relay, opts, rx, PUNCH_WINDOW, &client, None).await {
+    match decide_connect_with_sock(
+        true,
+        false, // Strict 档（e2e 回环考确立路径；Prefer 回退面在 core 单测覆盖）
+        relay,
+        opts,
+        rx,
+        PUNCH_WINDOW,
+        &client,
+        None,
+    )
+    .await
+    {
         Ok(Decision::Direct(q)) => Ok(q),
         // strict=true 恒返 Direct（decide_connect_with_sock 契约；防御臂不产出错误码）
         Ok(Decision::Relay(_)) => Err((false, "STRICT_DECIDE_RELAY".to_string())),

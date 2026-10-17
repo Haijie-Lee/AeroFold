@@ -163,6 +163,16 @@ pub const CODE_NAT_SYMMETRIC_BILATERAL: &str = "nat_symmetric_bilateral";
 pub const CODE_PUNCH_TIMEOUT: &str = "punch_timeout";
 /// C-3 逐字提示文案。
 pub const STRICT_HINT: &str = "可关闭严格模式以启用中继兜底";
+/// C8 降级叙事 reason（变体名级，G4：无 sid/无路径）——prefer 回退发生时引擎经事件
+/// 桥发帧的 lastReason 载荷值；TS CODE_TEXT 映射（copy.ts）按此精确字面命中。
+pub const REASON_DIRECT_UNAVAILABLE_RELAY: &str = "direct_unavailable_relay";
+
+/// C8 降级叙事帧构造（T4 F 单源：send_engine/recv_answer 回退臂同用——载荷恒
+/// type+reason 两键，GC4 键集闭；TS SendEventPayload/RecvEventPayload direct-fallback
+/// 变体镜像）。
+pub fn direct_fallback_payload() -> JsonValue {
+    serde_json::json!({ "type": "direct-fallback", "reason": REASON_DIRECT_UNAVAILABLE_RELAY })
+}
 
 /// 候选 type 闭集（server candidates/store.go 同字面）与 C-2 priority 钉值。
 const KIND_LAN: &str = "lan";
@@ -216,13 +226,19 @@ pub enum Decision<C> {
     Direct(QuicConn),
 }
 
-/// 严格直连失败（C-3 逐字三字段）：code ∈ 三分类码闭集；detail 载机器可读源错
-/// （G4 口径：不含 token/完整身份面）；hint 恒 = STRICT_HINT。
+/// 严格直连失败（C-3 逐字三字段 + T4 F 可回退标记）：code ∈ 三分类码闭集；detail 载
+/// 机器可读源错（G4 口径：不含 token/完整身份面）；hint 恒 = STRICT_HINT；
+/// fallback_eligible = GC1 回退闭集标记——**构造处携带**（裁定 1：punch_timeout 在
+/// FPX 前后段同码，禁按错误码事后判别可回退性）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrictDirectError {
     pub code: &'static str,
     pub detail: String,
     pub hint: &'static str,
+    /// true = FPX write 前失败（GC1 闭集内：relay 流零字节消费——prefer 模式句柄可
+    /// 回交续作数据面）；false = FPX write 起失败（闭集外：relay 流已消费 FPX 帧——
+    /// prefer 亦报错不回退，句柄随栈 drop 关闭）。
+    pub fallback_eligible: bool,
 }
 
 fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
@@ -230,6 +246,18 @@ fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
         code,
         detail: detail.into(),
         hint: STRICT_HINT,
+        // 缺省可回退 = FPX write 之前的全部构造点（GC1 闭集：bind/STUN/NAT 判据/
+        // candidates 上报/候选等待/race/identity）；FPX 起的构造点走 err_after_fpx
+        fallback_eligible: true,
+    }
+}
+
+/// FPX write（`relay.write_all(&fpx_encode(…))`）起的失败构造（GC1 闭集外）：relay
+/// 控制流已消费本端 FPX 帧——句柄结构性不可回交（裁定 1：该调用起 = 不可回退）。
+fn err_after_fpx(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
+    StrictDirectError {
+        fallback_eligible: false,
+        ..err(code, detail)
     }
 }
 
@@ -241,15 +269,20 @@ impl std::fmt::Display for StrictDirectError {
 
 impl std::error::Error for StrictDirectError {}
 
-/// 严格直连决策入口（C-2 签名：strict / relay 控制信道句柄位 / offer 拆解 /
-/// peers 增量 rx / race 窗口可注入——生产传 PUNCH_WINDOW，测试毫秒短窗）。
+/// 严格直连决策入口（C-2 签名 + T4 F 增 prefer 模式位：strict / prefer / relay 控制信道
+/// 句柄位 / offer 拆解 / peers 增量 rx / race 窗口可注入——生产传 PUNCH_WINDOW，测试毫秒
+/// 短窗）。
 ///
-/// - `strict=false` → Ok(Decision::Relay(relay))：句柄回交、零副作用（GC-A：默认
-///   路径与既有 relay 链逐字等价，本函数在非严格时不做任何探测/上报/race）；rx 随
-///   参弃置（非严格会话不消费候选帧，其缓冲帧一并释放；后续帧经 send-err 兜底回
-///   pending 表不丢路由）。
-/// - `strict=true` → 七步流（C-2 逐字，编排细节见 [`run_strict`]）：bind 失败即
+/// - `strict=false`（RelayOnly 档，C2 表）→ Ok(Decision::Relay(relay))：句柄回交、零
+///   副作用（GC-A：默认路径与既有 relay 链逐字等价，本函数在非严格时不做任何探测/上报/
+///   race）；rx 随参弃置（非严格会话不消费候选帧，其缓冲帧一并释放；后续帧经 send-err
+///   兜底回 pending 表不丢路由）。
+/// - `strict=true, prefer=false`（Strict 档，C2 表 prefer 忽略）→ 七步流（C-2 逐字，
+///   编排细节见 [`run_strict`]），失败恒三码 Err（FR-8.8 fail-hard 不变）；bind 失败即
 ///   `udp_blocked`；后续失败按 C-3 判据映射表分类（失败路径 relay 已随栈 drop 关闭）。
+/// - `strict=true, prefer=true`（Prefer 档，T4 F/C3）→ 同七步流；GC1 闭集内失败
+///   （fallback_eligible=true = FPX write 前零字节消费）→ Ok(Decision::Relay(relay))
+///   句柄回交（裁定 3 禁静默 drop）；闭集外失败（FPX 起）三码 Err 不变。
 /// - 控制信道形态：C-2「RelayConn 或其拆分句柄」落码为泛型 `C`（AsyncRead+Write+
 ///   Unpin+Send——RelayConn 满足；测试以 testutil DuplexConn 注入内存对端）。
 ///
@@ -257,6 +290,7 @@ impl std::error::Error for StrictDirectError {}
 /// `sock_override: None`；签名恒定（U-C-04 回环测试/真网路径编译面闸）。
 pub async fn decide_connect<C>(
     strict: bool,
+    prefer: bool,
     relay: C,
     opts: StrictOpts,
     peer_cands_rx: UnboundedReceiver<CandEntry>,
@@ -266,16 +300,20 @@ pub async fn decide_connect<C>(
 where
     C: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    decide_connect_with_sock(strict, relay, opts, peer_cands_rx, punch_window, http, None).await
+    decide_connect_with_sock(
+        strict, prefer, relay, opts, peer_cands_rx, punch_window, http, None,
+    )
+    .await
 }
 
 /// seam 版决策入口（U-R-02 C-1 ②）：`sock_override: Some` 跳过自绑直接用该 socket
 /// （测试注入 prebound punch socket——T4 引擎层互证 host/guest 双腿各自锚定已知
 /// 端口；生产传 None，自绑路径与 [`decide_connect`] 逐字同一条代码）。pub = 注入
 /// 消费面在 src-tauri/tests 集成测试（pub(crate) 对 tests/ 不可见）。
-#[allow(clippy::too_many_arguments)] // 决策入口七参 = decide_connect 六参 + seam 一参，禁为 lint 凑结构体改签名
+#[allow(clippy::too_many_arguments)] // 决策入口八参 = decide_connect 七参 + seam 一参，禁为 lint 凑结构体改签名
 pub async fn decide_connect_with_sock<C>(
     strict: bool,
+    prefer: bool,
     relay: C,
     opts: StrictOpts,
     peer_cands_rx: UnboundedReceiver<CandEntry>,
@@ -290,26 +328,40 @@ where
         return Ok(Decision::Relay(relay));
     }
     // 步②前臵：UDP socket bind 0.0.0.0:0（C-2 逐字）；失败 = udp_blocked 判据。
-    // seam：Some 时跳过自绑（注入 socket 已绑——候选/进程/QUIC 全链用它）
+    // seam：Some 时跳过自绑（注入 socket 已绑——候选/进程/QUIC 全链用它）。
+    // bind 在 FPX write 之前 = GC1 闭集内（裁定 1：fallback_eligible=true 构造携带）
     let sock = match sock_override {
         Some(s) => s,
         None => std::net::UdpSocket::bind("0.0.0.0:0")
             .map_err(|e| err(CODE_UDP_BLOCKED, format!("punch socket bind: {e}")))?,
     };
-    match run_strict(sock, relay, opts, peer_cands_rx, punch_window, http).await {
-        Ok(qconn) => Ok(Decision::Direct(qconn)),
-        // run_strict 所有 Err 路径 relay 已随栈 drop（=关闭控制信道，C-2 ⑦）
+    // relay 句柄按值入本层、借用借给七步流：Err 出口才可能把句柄原样回交（Prefer
+    // 模式，裁定 3）——run_strict 内任一 Err 点不再隐式 drop 所有权
+    let mut relay = relay;
+    match run_strict(sock, &mut relay, opts, peer_cands_rx, punch_window, http).await {
+        Ok(qconn) => {
+            // 直连确立：relay 控制信道在此收口关闭（C-2 ⑥「数据面已直连」——原
+            // run_strict 步⑥收束 drop 位，借用化后所有权留在本层，收口语义不变）
+            drop(relay);
+            Ok(Decision::Direct(qconn))
+        }
+        // T4 F（C3/GC1）：Prefer 模式闭集内失败（fallback_eligible=true = FPX write
+        // 前零字节消费）→ relay 句柄回交调用方续作数据面（裁定 3：禁静默 drop）；
+        // Strict 模式 / 闭集外失败 → 三码 Err 不变（relay 随栈 drop 关闭，现状语义）。
+        // T5 扩展位（GC1 闭集第二支）：race 超时且有合法观察源 → RaceOutcome::Partial
+        // 单向建链臂在本 match 增臂接管（本任务不实现，闭集只落 FPX 前失败点）
+        Err(e) if prefer && e.fallback_eligible => Ok(Decision::Relay(relay)),
         Err(e) => Err(e),
     }
 }
 
 /// 七步策略流（C-2 ②③④⑤⑥⑦ 编排；步① = relay 控制信道参数本身）。控制信道句柄
-/// 按值持有：任一 Err 返回点即 drop = 关闭 relay（C-2 ⑦），Ok(Direct) 前显式 drop
-/// （C-2 ⑥「数据面已直连」）。pub(crate) = U-R-02 C-1 ①（recv_answer guest 应答流
-/// 复用面——同一条七步代码承载 host/guest 双角色，壳内零协议复刻）。
+/// 以 `&mut C` 借用（T4 F：Err 出口句柄所有权留在调用方 [`decide_connect_with_sock`]——
+/// Prefer 模式 GC1 闭集内失败可原样回交，裁定 3）。pub(crate) = U-R-02 C-1 ①
+/// （recv_answer guest 应答流复用面——同一条七步代码承载 host/guest 双角色，壳内零协议复刻）。
 pub(crate) async fn run_strict<C>(
     sock: std::net::UdpSocket,
-    relay: C,
+    relay: &mut C,
     opts: StrictOpts,
     mut peer_cands_rx: UnboundedReceiver<CandEntry>,
     punch_window: Duration,
@@ -318,7 +370,6 @@ pub(crate) async fn run_strict<C>(
 where
     C: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let mut relay = relay;
     // 步②：本端 candidates 生成（lan 项 + STUN srflx 项 + REST 上报）
     let tokio_sock =
         to_tokio_udp(sock).map_err(|e| err(CODE_UDP_BLOCKED, format!("socket convert: {e}")))?;
@@ -381,17 +432,18 @@ where
         .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("identity generate: {e}")))?;
     let my_fp = identity.fingerprint();
     let frame_len = fpx_encode(&my_fp).len();
+    // FPX write 起 = GC1 闭集外（裁定 1）：err_after_fpx 构造——relay 流自此消费字节，
+    // 句柄不可回交（Prefer 模式亦报错不回退）
     relay
         .write_all(&fpx_encode(&my_fp))
         .await
-        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("fpx write: {e}")))?;
+        .map_err(|e| err_after_fpx(CODE_PUNCH_TIMEOUT, format!("fpx write: {e}")))?;
     let mut frame = vec![0u8; frame_len];
     let peer_fp: [u8; 32] =
         match tokio::time::timeout(FPX_DEADLINE, relay.read_exact(&mut frame)).await {
-            Ok(Ok(_)) => {
-                fpx_decode(&frame).map_err(|_| err(CODE_PUNCH_TIMEOUT, "fpx decode failed"))?
-            }
-            _ => return Err(err(CODE_PUNCH_TIMEOUT, "fpx exchange timeout")),
+            Ok(Ok(_)) => fpx_decode(&frame)
+                .map_err(|_| err_after_fpx(CODE_PUNCH_TIMEOUT, "fpx decode failed"))?,
+            _ => return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "fpx exchange timeout")),
         };
 
     // 步⑥：race 赢下的 socket 上建 QUIC（is_server = role==Host），全流程裹
@@ -399,7 +451,7 @@ where
     // controller.rs 晋升后 drop ep 同判例）
     let is_server = opts.role == Role::Host;
     let ep = endpoint_from_socket(raced.socket, is_server, peer_fp, &identity)
-        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("quic endpoint: {e}")))?;
+        .map_err(|e| err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic endpoint: {e}")))?;
     let conn = if is_server {
         tokio::time::timeout(HANDSHAKE_WINDOW, async {
             let incoming = ep
@@ -420,18 +472,24 @@ where
     };
     let conn = match conn {
         Ok(Ok(c)) => c,
-        Ok(Err(e)) => return Err(err(CODE_PUNCH_TIMEOUT, format!("quic handshake: {e}"))),
-        Err(_) => return Err(err(CODE_PUNCH_TIMEOUT, "quic handshake window elapsed")),
+        Ok(Err(e)) => {
+            return Err(err_after_fpx(
+                CODE_PUNCH_TIMEOUT,
+                format!("quic handshake: {e}"),
+            ))
+        }
+        Err(_) => return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic handshake window elapsed")),
     };
     let qconn = match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await
     {
         Ok(Ok(q)) => q,
-        Ok(Err(e)) => return Err(err(CODE_PUNCH_TIMEOUT, format!("quic stream: {e}"))),
-        Err(_) => return Err(err(CODE_PUNCH_TIMEOUT, "quic stream window elapsed")),
+        Ok(Err(e)) => {
+            return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic stream: {e}")))
+        }
+        Err(_) => return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic stream window elapsed")),
     };
-    // 步⑥收束：数据面已直连，关闭 relay 控制信道（C-2 ⑥）；步⑦的失败分类已在
-    // 上述各 Err 出口完成（分类码 + 关 relay）
-    drop(relay);
+    // 步⑥收束：数据面已直连。relay 所有权在调用方 [`decide_connect_with_sock`]（借用
+    // 化后本函数零 drop）——控制信道关闭随 Ok 返回后调用方收口（C-2 ⑥ 语义不变）
     Ok(qconn)
 }
 
@@ -1094,10 +1152,12 @@ mod tests {
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
         let http = crate::rest::http_client_test();
         let t0 = std::time::Instant::now();
+        // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）；
+        // T4 F 借用化：&mut 传入（Err 出口句柄所有权留在测试侧）
+        let mut ra = Box::into_pin(ra);
         let e = match run_strict(
             std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
-            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）
-            Box::into_pin(ra),
+            &mut ra,
             strict_opts("sess-to", &base),
             rx,
             Duration::from_millis(200), // 窗口毫秒级注入（F13）
@@ -1142,10 +1202,11 @@ mod tests {
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
         let http = crate::rest::http_client_test();
         let t0 = std::time::Instant::now();
+        // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（⑪ 同手法，T4 F 借用化同）
+        let mut ra = Box::into_pin(ra);
         let e = match run_strict(
             std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
-            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）
-            Box::into_pin(ra),
+            &mut ra,
             strict_opts("sess-cand", &base),
             rx,
             Duration::from_secs(3),
@@ -1197,6 +1258,7 @@ mod tests {
         let rx = take_rx("sess-relay");
         let out = decide_connect(
             false,
+            false, // RelayOnly 档 prefer 不消费（C2 表）； Prefer 回退面 = 新增 T4 用例
             ra,
             strict_opts("sess-relay", "http://127.0.0.1:1"),
             rx,
@@ -1263,10 +1325,11 @@ mod tests {
         // 本会话腿空载：上报（步②尾）后于 peers 等待窗超时收场，载荷已落账
         let rx = take_rx("sess-c10-ann");
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（⑪ 同手法，T4 F 借用化同）
+        let mut ra = Box::into_pin(ra);
         let e = match run_strict(
             std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
-            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（controller.rs 同判例）
-            Box::into_pin(ra),
+            &mut ra,
             opts,
             rx,
             Duration::from_millis(200),
@@ -1306,9 +1369,10 @@ mod tests {
         opts.probe_port = None;
         let rx = take_rx("sess-c10-abs");
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mut ra = Box::into_pin(ra);
         let e = match run_strict(
             std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
-            Box::into_pin(ra),
+            &mut ra,
             opts,
             rx,
             Duration::from_millis(200),
@@ -1423,10 +1487,10 @@ mod tests {
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
         let http = crate::rest::http_client_test();
         let t0 = std::time::Instant::now();
+        let mut ra = Box::into_pin(ra);
         let e = match run_strict(
             std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
-            // dyn TransportConn 非 Unpin——Pin<Box> 化满足 C 界（⑪ 同手法）
-            Box::into_pin(ra),
+            &mut ra,
             strict_opts("sess-get-fb", &base),
             rx,
             Duration::from_millis(200), // 窗口毫秒级注入（F13）
@@ -1490,9 +1554,10 @@ mod tests {
         let rx = take_rx("sess-get-fail");
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
         let t0 = std::time::Instant::now();
+        let mut ra = Box::into_pin(ra);
         let e = match run_strict(
             std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
-            Box::into_pin(ra),
+            &mut ra,
             strict_opts("sess-get-fail", &base),
             rx,
             Duration::from_millis(150),
@@ -1542,5 +1607,254 @@ mod tests {
         );
         assert_eq!(pool.len(), 3, "全值同去重 + 异体并入恰三");
         assert_eq!(pool[0], cand("lan", "10.0.0.2", 7000), "首条原样保留");
+    }
+
+    // ---------- T4 F：机会式回退（C3/GC1 回退闭集，lan-direct 批 T4） ----------
+
+    /// ㉔ Prefer 模式闭集内回退（C3 具名）：race 超时（FPX write 前失败点）→
+    /// Ok(Relay) 且句柄可发首字节（裁定 3：闭集内 relay 流零字节消费，回交句柄直接
+    /// 作数据面）。
+    #[tokio::test]
+    async fn prefer_mode_falls_back_to_relay_on_punch_timeout() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        // REST 应答器 200 收口：流程推进过上报进 race（⑪ 判例形态）
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        // 静默对端：race 窗耗尽判据（真实绑定只吞不应，排除 Candidates 误触发）
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        let rx = take_rx("sess-pref-fb");
+        push_peer_candidates(
+            "sess-pref-fb",
+            cands_json(vec![cand(
+                "lan",
+                &silent_addr.ip().to_string(),
+                silent_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mut rb = Box::into_pin(rb);
+        let out = decide_connect(
+            true,
+            true, // Prefer 档（C2 表：!strict∧prefer 解析产物）
+            Box::into_pin(ra),
+            strict_opts("sess-pref-fb", &base),
+            rx,
+            Duration::from_millis(200),
+            &crate::rest::http_client_test(),
+        )
+        .await
+        .expect("prefer mode must fall back to relay on race timeout");
+        let Decision::Relay(mut handle) = out else {
+            // QuicConn 无 Debug——let-else 而非 expect（⑪ 同手法）
+            panic!("prefer mode race timeout must yield Decision::Relay");
+        };
+        // 句柄可发首字节：经回交句柄写、对端半读出（duplex 双向通——闭集内回退的
+        // 句柄直接作数据面，裁定 3「禁静默 drop」的实证面）
+        tokio::io::AsyncWriteExt::write_all(&mut handle, b"0")
+            .await
+            .expect("fallback relay handle must carry first byte");
+        let mut buf = [0u8; 1];
+        tokio::io::AsyncReadExt::read_exact(&mut rb, &mut buf)
+            .await
+            .expect("peer half must receive fallback first byte");
+        assert_eq!(buf[0], b'0');
+    }
+
+    /// ㉕ Strict 模式同失败点 fail-hard（C3 具名）：同 race 超时 → Err(punch_timeout)
+    /// 且 fallback_eligible=true——可回退性在构造处携带、模式分流在出口（裁定 1 语义钉：
+    /// 同一错误结构，Strict 档无视标记恒 Err）。
+    #[tokio::test]
+    async fn strict_mode_still_fails_hard() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        let rx = take_rx("sess-strict-hard");
+        push_peer_candidates(
+            "sess-strict-hard",
+            cands_json(vec![cand(
+                "lan",
+                &silent_addr.ip().to_string(),
+                silent_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let e = match decide_connect(
+            true,
+            false, // Strict 档（C2 表 prefer 忽略）：三码 Err 不变（FR-8.8 fail-hard）
+            Box::into_pin(ra),
+            strict_opts("sess-strict-hard", &base),
+            rx,
+            Duration::from_millis(200),
+            &crate::rest::http_client_test(),
+        )
+        .await
+        {
+            // QuicConn 无 Debug——match 而非 expect_err（⑪ 同手法）
+            Err(e) => e,
+            Ok(_) => panic!("strict mode must fail hard on race timeout"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            e.fallback_eligible,
+            "race 超时是 FPX write 前失败点：可回退语义必须在构造处携带（裁定 1）"
+        );
+    }
+
+    /// ㉖ FPX 段失败不回退（C3 具名负向）：Prefer 模式 race 赢（1:1 回显应答器）后
+    /// FPX write 落死流（对端半先行 drop = BrokenPipe）→ Err 且 fallback_eligible=
+    /// false——GC1 闭集外（relay 流已消费 FPX 帧），句柄结构性不可回交（裁定 1）。
+    #[tokio::test]
+    async fn post_fpx_failure_does_not_fallback() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        // 统一应答器（⑯ 判例形态）：race 探测帧 tag 匹配即 1:1 回显——host 收回显
+        // PUNCH 回 ACK、回显 ACK 命中 echo 判据 → 确认收场进 FPX
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("responder bind");
+        let addr = sock.local_addr().expect("responder addr");
+        let mut opts = strict_opts("sess-post-fpx", &base);
+        opts.sid = "postfpx-sid".to_string(); // 应答器 tag 同源（race = demux_tag(opts.sid)）
+        let mut responder = aerofold_checkup::UnifiedResponder::spawn(
+            sock,
+            demux_tag("postfpx-sid"),
+            "postfpx".to_string(),
+        );
+        let rx = take_rx("sess-post-fpx");
+        push_peer_candidates(
+            "sess-post-fpx",
+            cands_json(vec![cand("lan", &addr.ip().to_string(), addr.port())]),
+        )
+        .expect("push must succeed");
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // 对端半先行弃：race 赢后 FPX write 落死流——FPX 段失败判据（write/read/timeout
+        // 任一，plan 取 write 路）
+        drop(rb);
+        let e = match decide_connect(
+            true,
+            true, // Prefer 档：闭集外失败必须仍 Err（不回退）
+            Box::into_pin(ra),
+            opts,
+            rx,
+            Duration::from_secs(2), // 真 UDP 回环 race 窗（⑯ 判例量级）
+            &crate::rest::http_client_test(),
+        )
+        .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("FPX-stage failure must not fall back"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            !e.fallback_eligible,
+            "FPX write 起失败 = 闭集外：不可回退标记必须为 false（裁定 1）: {}",
+            e.detail
+        );
+        assert!(
+            e.detail.contains("fpx"),
+            "失败点必须落在 FPX 段（write）: {}",
+            e.detail
+        );
+        responder.shutdown();
+    }
+
+    /// ㉗ 回退动作零延迟（C3 具名延迟预算/裁定 4）：tokio 虚拟时钟下 Prefer 回退全链
+    /// 的虚拟增量 == punch 窗精确值——race 窗是唯一虚拟计时源，失败判定到句柄回交到
+    /// 可发首字节零附加计时（无 sleep/无重连）；总增量上界 8s+RTT 由 Ruling-5 入账
+    /// 非本测试断言。HTTP 用无 timeout 客户端：reqwest 内建计时器会在暂停时钟下伪触发
+    /// （http_client_test 的 2s 超时不可复用——rest 判例与本用例时钟口径不同）。
+    #[tokio::test]
+    async fn prefer_fallback_overhead_is_instant() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        let rx = take_rx("sess-fb-instant");
+        push_peer_candidates(
+            "sess-fb-instant",
+            cands_json(vec![cand(
+                "lan",
+                &silent_addr.ip().to_string(),
+                silent_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mut rb = Box::into_pin(rb);
+        let http = reqwest::Client::builder().build().expect("no-timeout client");
+        const WINDOW: Duration = Duration::from_millis(300);
+        tokio::time::pause();
+        let v0 = tokio::time::Instant::now();
+        let out = decide_connect(
+            true,
+            true,
+            Box::into_pin(ra),
+            strict_opts("sess-fb-instant", &base),
+            rx,
+            WINDOW,
+            &http,
+        )
+        .await
+        .expect("prefer must fall back");
+        let Decision::Relay(mut handle) = out else {
+            panic!("prefer mode race timeout must yield Decision::Relay");
+        };
+        // 失败判定已在 run_strict 内发生——回退动作 = 句柄直发首字节，零虚拟耗时
+        let t = tokio::time::Instant::now();
+        tokio::io::AsyncWriteExt::write_all(&mut handle, b"0")
+            .await
+            .expect("fallback handle first byte");
+        assert_eq!(
+            t.elapsed(),
+            Duration::ZERO,
+            "失败判定到可发首字节：回退动作零虚拟耗时（句柄直接回交，无 sleep/无重连）"
+        );
+        let mut buf = [0u8; 1];
+        tokio::io::AsyncReadExt::read_exact(&mut rb, &mut buf)
+            .await
+            .expect("peer half must receive");
+        assert_eq!(buf[0], b'0');
+        // 总虚拟增量 ≤ punch 窗 + 1 tick：candidates POST 走真 I/O 零虚拟计时，race 窗
+        // 耗尽是唯一计时点；+1ms = tokio 定时器轮 tick 粒度（deadline 亚毫秒分量上取整，
+        // 实证探针：wait 窗单计时器路径同现 301ms/300ms 窗——非引擎附加延迟）。任何真实
+        // 回退开销（重试/退避/重连）都 ≥1 个附加计时，上界必破
+        assert!(
+            v0.elapsed() <= WINDOW + Duration::from_millis(1),
+            "全链虚拟增量必须被 punch 窗+1 tick 吸收（回退段零附加计时），got {:?}",
+            v0.elapsed()
+        );
+    }
+
+    /// ㉘ C8 降级叙事帧（裁定 4）：mock bridge 捕获载荷——reason 精确值（变体名级）+
+    /// G4 键集闭（恰 type+reason 两键，无 sid/无路径）。
+    #[test]
+    fn direct_fallback_payload_captured_by_bridge() {
+        use crate::bridge::EventBridge; // emit 方法 trait 作用域（仅测试体内）
+        struct CaptureBridge(std::sync::Mutex<Vec<(String, JsonValue)>>);
+        impl crate::bridge::EventBridge for CaptureBridge {
+            fn emit(&self, event: &str, payload: JsonValue) {
+                self.0.lock().unwrap().push((event.to_string(), payload));
+            }
+        }
+        let bridge = std::sync::Arc::new(CaptureBridge(std::sync::Mutex::new(Vec::new())));
+        bridge.emit("send-event", direct_fallback_payload());
+        let got = bridge.0.lock().unwrap();
+        assert_eq!(got.len(), 1, "恰一帧");
+        assert_eq!(got[0].0, "send-event");
+        assert_eq!(
+            got[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY,
+            "reason 精确值 = 变体名级常量"
+        );
+        assert_eq!(got[0].1["type"], "direct-fallback");
+        assert_eq!(
+            got[0].1.as_object().expect("payload object").len(),
+            2,
+            "G4 键集闭：恰 type+reason 两键（无 sid/无路径）"
+        );
     }
 }
