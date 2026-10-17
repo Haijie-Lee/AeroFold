@@ -393,8 +393,21 @@ where
     // drain 合并同缓冲同口径），refilter 非空即直进 race（等待窗让位）；失败 = warn
     // 空 Vec 机会式兜底不升级连接失败，等待窗与 punch_timeout 原语义不变（GC4）。
     if peers.is_empty() {
-        let fetched =
-            fetch_candidates(http, &opts.base_url, &opts.device_token, &opts.session_id).await;
+        // T2-M4 终审 fix（Ruling-5 账目闭合）：兜底 GET 3s 上界封顶——慢响应/黑洞
+        // 不拖等待窗；超时臂同失败臂语义（GC4 类别口径 warn + 空 Vec 机会式兜底，
+        // 不升级连接失败）。上界仅 peers 空触发（成本表「+≤3s GET 兜底上界」）。
+        let fetched = match tokio::time::timeout(
+            Duration::from_secs(3),
+            fetch_candidates(http, &opts.base_url, &opts.device_token, &opts.session_id),
+        )
+        .await
+        {
+            Ok(cands) => cands,
+            Err(_) => {
+                eprintln!("candidates get fallback timeout (budget 3s)");
+                Vec::new()
+            }
+        };
         merge_unique(&mut collected, fetched);
         peers = filter_peers(collected.clone());
     }
@@ -561,23 +574,26 @@ where
                     Err(_) => Err(std::io::Error::other("serve window elapsed")),
                 }
             } else {
-                // guest observed-dial：对 observed 源并行 dial（join_all，裁定 3 允许
-                // 形态），总窗 HANDSHAKE_WINDOW，任一成功即用（其余随弃）
+                // guest observed-dial：对 observed 源并行 dial（select_ok 先成先取——
+                // 终审 NEW-1：join_all 全量收束语义下单个黑洞 dial 悬挂即掩蔽整窗收
+                // 「observed dial window elapsed」，先成先取消除掩蔽、其余随弃；总窗
+                // HANDSHAKE_WINDOW 与全灭/窗尽错误口径逐字不动）
                 let dials: Vec<_> = partial_observed
                     .iter()
                     .filter_map(|o| ep.connect(o.addr, SERVER_NAME).ok())
                     .collect();
-                match tokio::time::timeout(HANDSHAKE_WINDOW, futures::future::join_all(dials))
-                    .await
-                {
-                    Ok(results) => results
-                        .into_iter()
-                        .find(|r| r.is_ok())
-                        .map(|r| r.map_err(std::io::Error::other))
-                        .unwrap_or_else(|| {
-                            Err(std::io::Error::other("all observed dials failed"))
-                        }),
-                    Err(_) => Err(std::io::Error::other("observed dial window elapsed")),
+                if dials.is_empty() {
+                    // 空守卫前置：select_ok 空集 panic 面 + join_all 空集同口径
+                    // （全 connect 构造失败 = 无可 dial 源即时全灭，原文案不变）
+                    Err(std::io::Error::other("all observed dials failed"))
+                } else {
+                    match tokio::time::timeout(HANDSHAKE_WINDOW, futures::future::select_ok(dials))
+                        .await
+                    {
+                        Ok(Ok((conn, _rest))) => Ok(conn),
+                        Ok(Err(_)) => Err(std::io::Error::other("all observed dials failed")),
+                        Err(_) => Err(std::io::Error::other("observed dial window elapsed")),
+                    }
                 }
             };
             let conn = match conn {
@@ -1701,6 +1717,85 @@ mod tests {
         );
     }
 
+    /// ㉑b GET 兜底 3s 上界（T2-M4 终审 fix，Ruling-5 账目闭合）：GET 黑洞（accept
+    /// 后持流不回——reqwest 停在响应等待，非早断 transport 错）→ 兜底超时臂 = 空 Vec
+    /// 机会式语义 → 等待窗耗尽 drain+wait 原口径收场。client 无总超时注入（隔离
+    /// http_client_test 的 2s 预算——否则 2s transport 错先触发失败臂，3s 超时臂
+    /// 不可达）；旧代码无上界时 run_strict 在 GET 上悬挂 → 外层守卫超时即 RED。
+    #[tokio::test]
+    async fn candidates_get_fallback_timeout_bounds_hang() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        // 定制应答器：首连（POST 上报）即回 200 {}；次连起读请求后持流不回 = GET 黑洞
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("slow bind");
+        let base = format!("http://{}", listener.local_addr().expect("slow addr"));
+        tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                // 读一拍即弃（不解析——mock 只需吞掉请求防对端发送面阻塞）
+                let mut buf = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                if first {
+                    first = false;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                } else {
+                    // GET 臂：持流不回 > 兜底上界（10s 覆盖 3s 臂 + 等待窗全程）
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            }
+        });
+        let rx = take_rx("sess-get-slow");
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let t0 = std::time::Instant::now();
+        let mut ra = Box::into_pin(ra);
+        // client 无总超时（http_client_test 2s 会先于 3s 臂走 transport 失败臂）；
+        // 外层 15s 守卫 = 旧代码 GET 悬挂的 RED 判据
+        let http = reqwest::Client::builder()
+            .build()
+            .expect("bare http client");
+        let e = match tokio::time::timeout(
+            Duration::from_secs(15),
+            run_strict(
+                std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+                &mut ra,
+                strict_opts("sess-get-slow", &base),
+                rx,
+                Duration::from_millis(150),
+                &http,
+            ),
+        )
+        .await
+        {
+            Ok(Err(e)) => e,
+            // QuicConn 无 Debug——match 而非 expect_err（⑪ 同手法）
+            Ok(Ok(_)) => panic!("silent peer must end in punch_timeout"),
+            Err(_) => panic!(
+                "GET fallback hang must be bounded (3s cap) — 无上界悬挂即 RED, took {:?}",
+                t0.elapsed()
+            ),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            e.detail.contains("drain+wait"),
+            "兜底超时不升级连接失败：等待窗耗尽原口径收场: {}",
+            e.detail
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "3s 兜底上界 + 短等待窗必须 <10s 收敛, took {:?}",
+            t0.elapsed()
+        );
+    }
+
     /// ㉓ contains 全值去重并入（D-2 合并口径钉）：全值同条目不重复入池；仅
     /// priority 差异的全值异体照常并入（contains 判 Cand 全值而非 addr 维）。
     #[test]
@@ -2202,6 +2297,88 @@ mod tests {
             qconn.connection().remote_address(),
             mock_addr,
             "observed-dial 对端 = 观察源（pathType 闭集字面值 ipv4_punch——等价证据=remote∈observed）"
+        );
+    }
+
+    /// 终审 NEW-1：guest observed-dial 两源其一黑洞其一正常 → 仍在窗内拿到 Direct
+    ///（先成先取）。旧 join_all 全量收束语义下黑洞 dial 悬挂拖住收束 →
+    /// HANDSHAKE_WINDOW 耗尽整窗失败（掩蔽先成者）→ RED 实证；select_ok 语义下
+    /// 正常源先成即取其余随弃。黑洞 mock = 轰击后 FPX read 永挂（对端半持活不写
+    /// ——drop 即 read Err socket 关，黑洞假成「早错」档测试证明力尽失）→ socket
+    /// 持活但永不响应 QUIC dial。
+    #[tokio::test]
+    async fn guest_observed_dial_takes_first_success_among_blackhole() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t5-guest-select";
+        let tag = demux_tag(sid);
+        let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+        let guest_addr = guest_sock.local_addr().expect("guest addr");
+        let opts = one_way_opts("sess-t5-select", &base, sid, Role::Guest);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // 正常源：FPX 互镜 + Serve（guest dial 的互镜，one_way_punch_guest 同款）
+        let serve_addr = spawn_one_way_mock(
+            tag,
+            Role::Host,
+            guest_addr,
+            Duration::from_millis(2500),
+            Box::into_pin(rb),
+            MockAction::Serve,
+        );
+        // 黑洞源：_bh_keep 持活（黑洞 mock 的 FPX read 永挂 → socket 持活不响应 dial）
+        let (_bh_keep, bh) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let blackhole_addr = spawn_one_way_mock(
+            tag,
+            Role::Host,
+            guest_addr,
+            Duration::from_millis(2500),
+            Box::into_pin(bh),
+            MockAction::Idle,
+        );
+        let rx = take_rx("sess-t5-select");
+        push_peer_candidates(
+            "sess-t5-select",
+            cands_json(vec![
+                cand(
+                    "lan",
+                    &blackhole_addr.ip().to_string(),
+                    blackhole_addr.port(),
+                ),
+                cand("lan", &serve_addr.ip().to_string(), serve_addr.port()),
+            ]),
+        )
+        .expect("push must succeed");
+        let t0 = std::time::Instant::now();
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            decide_connect_with_sock(
+                true,
+                true, // Prefer 档（B 批主场景，与 guest_dials_observed 同款）
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(1500),
+                &crate::rest::http_client_test(),
+                Some(guest_sock),
+            ),
+        )
+        .await
+        .expect("guest two-source must not hang")
+        .expect("observed-dial must take first success (blackhole must not mask)");
+        let Decision::Direct(qconn) = out else {
+            panic!("two-source guest must yield Decision::Direct（RF1：非 Relay）");
+        };
+        // 直连对端 = 正常源（黑洞源不得掩蔽先成者；remote∈observed 同 RF1 口径）
+        assert_eq!(
+            qconn.connection().remote_address(),
+            serve_addr,
+            "observed-dial 先成者 = 正常源，黑洞源不得掩蔽"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "先成先取必须窗内快速收敛（非 HANDSHAKE_WINDOW 耗尽档）, took {:?}",
+            t0.elapsed()
         );
     }
 

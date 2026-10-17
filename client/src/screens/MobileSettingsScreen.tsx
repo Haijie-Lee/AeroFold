@@ -195,6 +195,7 @@ export function MobileSettingsScreen() {
                 name="direct-mode-mobile"
                 checked={directMode === "relayOnly"}
                 onChange={tauri ? () => onSelectMode("relayOnly") : undefined}
+                readOnly={!tauri}
               />
               仅中继
             </label>
@@ -204,6 +205,7 @@ export function MobileSettingsScreen() {
                 name="direct-mode-mobile"
                 checked={directMode === "preferDirect"}
                 onChange={tauri ? () => onSelectMode("preferDirect") : undefined}
+                readOnly={!tauri}
               />
               优先直连
             </label>
@@ -213,6 +215,7 @@ export function MobileSettingsScreen() {
                 name="direct-mode-mobile"
                 checked={directMode === "directOnly"}
                 onChange={tauri ? () => onSelectMode("directOnly") : undefined}
+                readOnly={!tauri}
               />
               仅直连
             </label>

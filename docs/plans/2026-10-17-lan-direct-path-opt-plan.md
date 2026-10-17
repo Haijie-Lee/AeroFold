@@ -16,7 +16,7 @@
 - 挂起 **C（IPv6 候选）**：触发器 = T0 主臂证伪且 E 不可行时，或用户 IPv6 环境就绪时。
 - 挂起 **B 重开触发器**（v2 补，temporal ④-3）：若 T0 主臂证伪致 B 挂起——用户完成 E+D-1 改造后重跑 T0 主臂、或拓扑变更、或 IPv6 就绪时重开 B。
 - 备选 **E+D-1（网络侧 AP 桥接）**：本户今日止血路径，用户可自行操作；不进本批代码。
-- **Ruling-5（v2，User Challenge 可翻）**：`prefer_direct` 默认 **true**（能走就走为默认体验）；诚实成本数字 = 直连尝试失败时连接建立增量上界 ≈**8s+RTT**（3s race + N×1s STUN + 3s 候选窗 + RTT，N=offer 下发 stun_servers 数），回退动作本身零耗时（relay 已连接）；8s 成本待 A 落地后经晋升制消解。用户可一句话翻为默认 false。
+- **Ruling-5（v2，User Challenge 可翻）**：`prefer_direct` 默认 **true**（能走就走为默认体验）；诚实成本数字 = 直连尝试失败时连接建立增量上界 ≈**8s+RTT**（3s race + N×1s STUN + 3s 候选窗 + RTT，N=offer 下发 stun_servers 数），回退动作本身零耗时（relay 已连接）；8s 成本待 A 落地后经晋升制消解。用户可一句话翻为默认 false。成本补行 [ADDED 2026-10-17 终审 T2-M4 账目闭合]：+≤3s GET 兜底上界（仅 peers 空触发——D-2 兜底 GET 慢响应/黑洞 3s timeout 封顶，超时臂同失败臂语义空 Vec 不拖等待窗）。
 
 **前提清单**：①拓扑推断「手机→PC 单向可达」待 T0 实验证实/证伪（[推断]）；②FPX 交换经 relay 控制信道合法（u-c-04 裁定 D-C2a，控制面 ≠ 数据面）；③race 失败点在 FPX 之前、relay 流零字节消费（[代码] strict_direct.rs race 失败臂先于 FPX write 臂）；④quinn 收尾须持连宽限（close-race 家族，fb93a85 在位）。
 

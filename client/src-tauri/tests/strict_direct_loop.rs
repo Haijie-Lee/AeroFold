@@ -554,9 +554,16 @@ async fn t8_companion_leg(relay: &FakeRelay, sid: &str, role: &str) {
         hint_mbps: None,
         resolve: None,
     };
-    let _conn = connect_with_params(opts, Params::default())
-        .await
-        .expect("companion relay leg must connect");
+    // 30s 超时护栏（T8-M3）：companion 腿悬挂（relay 配对失败/握手死锁）必须以
+    // 定位信息 fail-fast，而非拖死整个测试进程——单点修覆盖全部 join 调用点
+    //（:663/:695/:732 三处 tokio::join! 均经本 helper）
+    let _conn = tokio::time::timeout(
+        Duration::from_secs(30),
+        connect_with_params(opts, Params::default()),
+    )
+    .await
+    .expect("companion relay leg hung (30s guard)")
+    .expect("companion relay leg must connect");
 }
 
 /// 候选批 JSON（server candidates.Candidate 四键镜像——answer_interop lan_cand_json
@@ -750,6 +757,11 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
         assert!(
             t0.elapsed() < Duration::from_secs(15),
             "生产窗 3s + 装配开销必须 <15s（真窗证据），took {:?}",
+            t0.elapsed()
+        );
+        assert!(
+            t0.elapsed() >= Duration::from_secs(3),
+            "生产 PUNCH_WINDOW 真窗下界（防回归跳过竞速窗仍绿），took {:?}",
             t0.elapsed()
         );
         let rec = rest_log.lock().unwrap();
