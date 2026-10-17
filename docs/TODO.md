@@ -63,3 +63,4 @@
 | 2026-10-17 | 发版 runbook 加钩子在位绊线：docs/runbooks/android-build-deploy.md 加一步「出包前 grep gen/android/app/build.gradle.kts 确认 patchGeneratedKotlin/patch-webview-client 钩子在位，缺=白屏自愈补丁丢失，按 T7 勘误注记重挂」（终审评估 E9；codegen 不重写 gradle 仅间接实证，tauri 升级静默失效风险） | 下次发版/出包 runbook 编辑时 | open |
 | 2026-10-17 | coder 报告骨架/指令档加「应用纪律」必填节（终审评估 E10；T3 报告留痕薄=九份唯一）——流程级，回写 caliber-suite 模板 backlog | caliber-suite 下个模板批 | open |
 | 2026-10-17 | plan 模板 Global Constraints「每任务一个 commit」补例外句「fix-round 修复 commit 不计（引擎 fix-loop 语义）」（终审评估 E11；T2/T4/T7 各 +1 fix commit 字面冲突实证） | plan-forge 下个模板批 | open |
+| 2026-10-17 | 双键乐观回滚交错竞态（T3-M2，计划强制：设置保存快速连点+失败晚到→UI 显示与存档失谐，重挂载自愈；修法=失败回滚改重读 getSettings() 对齐真源） | 下次触碰设置保存链（set_settings/临时密钥刷新回滚面）或用户报开关状态与存档不一致时 | open |

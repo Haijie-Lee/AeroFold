@@ -11,9 +11,9 @@
 ## 六步（每步首注 cwd；cargo 步一律按「前置」剥代理六件套+CARGO_TARGET_DIR 直调——裸复制须自带 env 包装，彩排 F4）
 
 1. **workspace 测试**（引擎+协议面，cwd=**仓库根**——client/src-tauri 是独立双成员 [workspace]（壳+core，AN-05 起），cd 进去 `--workspace` 只测壳/core 测试、crates 测试零覆盖，彩排 F1）：
-   `cargo test --workspace` → 期望 `test result: ok` 全包（当前基线 crates **279 绿 / 22 targets**〔2026-10-10 AN-05 实测；旧值 188 为滞后〕；零命中陷阱：核对包名行非 `0 passed`）。
+   `cargo test --workspace` → 期望 `test result: ok` 全包（当前基线 crates **284 绿 / 22 targets**〔2026-10-17 lan-direct-path-opt 批实测；旧值 279 为滞后〕；零命中陷阱：核对包名行非 `0 passed`）。
 2. **src-tauri 三闸**（cwd=**client/src-tauri**）：
-   `cargo fmt --check -p aerofold-ui -p aerofold-core && cargo clippy --all-targets -- -D warnings && cargo test` → 三连 exit 0（基线 **147 绿**〔2026-10-10 AN-05 实测：core 135/壳 3/集成 4+3+1+1；旧值 79 为滞后〕；fmt 必须 `-p` 双包显式选——`--all` 会爬根 workspace 吞 crates 既往面）。附加 core 闸：`grep -rn "tauri::\|AppHandle\|use tauri" ../core/src/ | wc -l` → `0`（aerofold-core 零平台符号，AN-05 GC-N3）。
+   `cargo fmt --check -p aerofold-ui -p aerofold-core && cargo clippy --all-targets -- -D warnings && cargo test` → 三连 exit 0（基线 **197 绿**〔2026-10-17 lan-direct-path-opt 批实测：core 182+其余 15 共 9 result 行；旧值 147 为滞后〕；fmt 必须 `-p` 双包显式选——`--all` 会爬根 workspace 吞 crates 既往面）。附加 core 闸：`grep -rn "tauri::\|AppHandle\|use tauri" ../core/src/ | wc -l` → `0`（aerofold-core 零平台符号，AN-05 GC-N3）。
 3. **e2e 记忆对**（引擎正确性，cwd=**client/src-tauri**）：
    `cargo run --example e2e loop --out /tmp/e2e-out` → 终报单行 JSON `"result":"ok"`。
 4. **AC 验收面**（cwd=**仓库根**）：
