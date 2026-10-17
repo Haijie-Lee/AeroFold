@@ -788,7 +788,7 @@ function TempKeyCardStatic({
                 复制
               </Button>
               <Button variant="default" size="sm">
-                手动刷新（旧密钥立即失效）
+                手动刷新
               </Button>
             </div>
           </div>
@@ -1038,7 +1038,7 @@ function TempKeyCardLive() {
                 disabled={rotating}
                 onClick={() => setRotateOpen(true)}
               >
-                {rotating ? "刷新中…" : "立即刷新（旧密钥立即失效）"}
+                {rotating ? "刷新中…" : "立即刷新"}
               </Button>
             </div>
             {hint && (
