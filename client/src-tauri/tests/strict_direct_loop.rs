@@ -24,19 +24,33 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aerofold_core::bridge::EventBridge;
+use aerofold_core::commands::DirFn;
 use aerofold_send::{
     build_manifest, read_frame, run_send, write_frame, EventSink, MirrorCache, SendConfig,
     SendEvent, SendReport,
 };
+use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket, QuicConn};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
-use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
+use aerofold_transport_quic::punch::{
+    decode, demux_tag, encode_ack as encode_punch_ack, encode_packet, race, PunchAck, PunchPacket,
+    Role, RaceOutcome, Wire,
+};
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
+use aerofold_transport_relay::{connect_with_params, fake_relay::FakeRelay, Params};
+use aerofold_ui_lib::identity;
+use aerofold_ui_lib::recv_answer::{answer_start, RECV_EVENT};
+use aerofold_ui_lib::send_engine::{start_send, SEND_EVENT};
 use aerofold_ui_lib::strict_direct::{
-    decide_connect, push_peer_candidates, take_rx, Decision, StrictOpts,
+    decide_connect, decide_connect_with_sock, push_peer_candidates, take_rx,
+    CODE_NAT_SYMMETRIC_BILATERAL, CODE_PUNCH_TIMEOUT, CODE_UDP_BLOCKED, Decision,
+    REASON_DIRECT_UNAVAILABLE_RELAY, StrictOpts, STRICT_HINT,
 };
 use aerofold_ui_lib::testutil::spawn_ok;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use aerofold_wire::transfer::{
     decode_chunk, decode_done, decode_hello, encode_ack, encode_bitmap, encode_verify, AckBatch,
     Bitmap, FrameType, Verify,
@@ -427,4 +441,744 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
 
     let _ = std::fs::remove_dir_all(&src_dir);
     let _ = std::fs::remove_dir_all(&cache_root);
+}
+
+// ---------- T8 回环全环 + 真装配链（lan-direct 批 T8；u-c-04 配料扩展） ----------
+//
+// 具名测试 loop_ring_strict_fallback_and_oneway_legs（plan T8 步 1 逐字）三段：
+// - strict 三分片：udp_blocked / nat_symmetric_bilateral / punch_timeout 三码经真
+//   start_send/answer_start 组装面透传 strict_cmd_error（码 = FR-10.9 字面不改写
+//   的集成证据；connect_first_available 全真执行）；
+// - F 回退腿（T4-M2 指针义务）：双引擎 Prefer 档 punch 失败 → Decision::Relay 句柄
+//   回交 + C8 emit（SEND/RECV 各恰一帧）+ 真 run_send/run_recv 经 relay 腿续跑——
+//   回退臂本体（emit + Relay 装配）经真实装配路径执行一次（T4 capture 单测只验
+//   payload 构造器，此处补执行背书）；
+// - B 单向腿：真 start_send host Partial→serve + mock guest 单向轰击 → Direct 全环
+//   传输（T5 的 one_way 具名测试在 decide_connect 单元面，此处升组装面）。
+//
+// relay 面 = fake_relay::start_piped（plan T7 钉形「内存 WS server」）：双腿同 sid
+// 经真 connect_relay 全路径（WS 升级 + Noise_XX E2E + credit）配对——start_send/
+// answer_start 内部 connect_first_available 无注入缝，此为全链起跑唯一通道，比
+// memory_relay_pair 深一层（装配函数本体被真实执行）。真时间（loop 判例：UDP/
+// QUIC/WS 面需真 I/O）；strict punch 分片承担生产 PUNCH_WINDOW 3s（引擎无窗注入缝
+// 的最短诚实证据面）。
+
+/// relay 端点 URL（connect_relay 自动拼 ticket query——connect.rs 幂等守卫，禁预拼）。
+fn t8_relay_url(relay: &FakeRelay) -> String {
+    format!("ws://127.0.0.1:{}/m2relay/pair", relay.port())
+}
+
+/// JWT craft（transport-relay 测试 fake_ticket 判例同构——parse_ticket 只解 payload
+/// 不验签，R1-RA13；sid 32hex、role ∈ host|guest）。
+fn t8_ticket(sid: &str, role: &str) -> String {
+    let payload = format!(
+        r#"{{"v":1,"sid":"{sid}","role":"{role}","fp":"fp","iat":1,"exp":9999999999,"jti":"j","max_attach":16}}"#
+    );
+    format!(
+        "{}.{}.sig",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(payload)
+    )
+}
+
+/// 32hex sid（parse_ticket 形态闸逐字；demux_tag 派生域同源；纳秒 ⊕ 段标签字节 +
+/// 进程内自增计数防跨段/同段碰撞）。
+fn t8_sid(tag: &str) -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        | (u128::from(seq) << 64)
+        | (u128::from(tag.as_bytes().iter().fold(0u8, |a, b| a.wrapping_add(*b))) << 120);
+    format!("{:032x}", n)
+}
+
+/// 身份目录注入：identity.json（device_id 空 = load Corrupt 判据，非空三字段后落盘）
+/// + server_override（AN-10 override 链 = effective_server_base_in_dir 的测试通道，
+/// 目录局部态——env set_var 并行互踩禁用）。
+fn t8_identity_dir(tag: &str, rest_base: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    let mut id = identity::generate();
+    id.device_id = format!("dev-{tag}");
+    id.token = format!("tok-{tag}");
+    id.server = rest_base.to_string();
+    id.save(&dir).expect("identity save");
+    std::fs::write(dir.join("server_override"), rest_base).expect("server_override write");
+    dir
+}
+
+/// DirFn 注入（commands.rs 惰性闭包形逐字）：恒返回目录。
+fn t8_dir_of(dir: PathBuf) -> DirFn {
+    Arc::new(move || Ok(dir.clone()))
+}
+
+/// 事件采集桥（core 单测 CaptureBridge 判例复刻——cfg(test) 对 tests/ 不可见，集成
+/// 侧复刻缘由同 spawn_ok 收敛前的 mock_http 三份）。
+#[derive(Clone, Default)]
+struct T8Bridge(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+
+impl EventBridge for T8Bridge {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        self.0.lock().unwrap().push((event.to_string(), payload));
+    }
+}
+
+/// 轮询等待桥上首条指定 type 的事件载荷（run 任务由 start_send/answer_start 内部
+/// spawn，终态无句柄可 await——轮询为唯一观察面；GUARD 保险窗防悬挂）。
+async fn t8_wait_payload(bridge: &T8Bridge, ty: &str, guard: Duration) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + guard;
+    loop {
+        {
+            let ev = bridge.0.lock().unwrap();
+            if let Some((_, v)) = ev.iter().find(|(_, v)| v["type"] == ty) {
+                return v.clone();
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "bridge event {ty} wait timeout"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// companion relay 腿（loop 判例「guest 腿测试自扮」的真实 WS 版）：与引擎腿同 sid
+/// 配对收束 connect_first_available 的 E2E Noise 握手。strict 三分片段的失败构造点
+/// 全在候选/竞速面（FPX 前），腿即弃零消费。
+async fn t8_companion_leg(relay: &FakeRelay, sid: &str, role: &str) {
+    let opts = ConnectOpts {
+        url: t8_relay_url(relay),
+        ticket: t8_ticket(sid, role),
+        hint_mbps: None,
+        resolve: None,
+    };
+    let _conn = connect_with_params(opts, Params::default())
+        .await
+        .expect("companion relay leg must connect");
+}
+
+/// 候选批 JSON（server candidates.Candidate 四键镜像——answer_interop lan_cand_json
+/// 同构；壳内测试件不复用缘由同 spawn_ok）。
+fn t8_lan_cand(addr: SocketAddr) -> serde_json::Value {
+    serde_json::json!([
+        {
+            "type": "lan",
+            "ip": addr.ip().to_string(),
+            "port": addr.port(),
+            "priority": 100
+        }
+    ])
+}
+
+/// 轮询 REST 日志取本会话 candidates 上报的 punch 实绑端口（生产 = 对端自 candidates
+/// 帧发现；测试 = REST 日志对偶发现——发现通道消费侧反置，端口承重语义同一）。
+async fn t8_wait_punch_port(
+    rest_log: &aerofold_ui_lib::testutil::Log,
+    session: &str,
+) -> u16 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let rec = rest_log.lock().unwrap().clone();
+        if let Some(r) = rec
+            .iter()
+            .find(|r| r.path.contains(session) && r.path.ends_with("/candidates"))
+        {
+            let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            return v["candidates"][0]["port"].as_u64().unwrap() as u16;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "candidates POST wait timeout for {session}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// STUN wire 常量（RFC 5389 子集字面——strict_direct.rs 私有常量镜像值，壳内禁引
+/// 新 dep，字面独立维护）。
+const T8_STUN_MAGIC: u32 = 0x2112_A442;
+const T8_STUN_BINDING_SUCCESS: u16 = 0x0101;
+const T8_STUN_ATTR_XOR_MAPPED: u16 = 0x0020;
+
+/// 手卷 Binding 成功响应（⑦ 单测 stun_success_response 判例同构：XORMAPPED v4，
+/// 事务 ID 原样回带）。
+fn t8_stun_success(txn: &[u8; 12], mapped: (std::net::Ipv4Addr, u16)) -> Vec<u8> {
+    let mut m = Vec::with_capacity(32);
+    m.extend_from_slice(&T8_STUN_BINDING_SUCCESS.to_be_bytes());
+    m.extend_from_slice(&12u16.to_be_bytes());
+    m.extend_from_slice(&T8_STUN_MAGIC.to_be_bytes());
+    m.extend_from_slice(txn);
+    m.extend_from_slice(&T8_STUN_ATTR_XOR_MAPPED.to_be_bytes());
+    m.extend_from_slice(&8u16.to_be_bytes());
+    m.push(0x00); // 保留字节
+    m.push(0x01); // family = IPv4
+    m.extend_from_slice(&(mapped.1 ^ (T8_STUN_MAGIC >> 16) as u16).to_be_bytes());
+    m.extend_from_slice(&(u32::from(mapped.0) ^ T8_STUN_MAGIC).to_be_bytes());
+    m
+}
+
+/// 本地 mock STUN（⑧ 判例同构——对称 NAT 双观测点构造件；cfg(test) 对 tests/
+/// 不可见故集成侧复刻）：收 Binding 请求回带事务 ID 的 XORMAPPED 应答。
+async fn t8_stun_mock(mapped: (std::net::Ipv4Addr, u16)) -> SocketAddr {
+    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 64];
+        loop {
+            let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                return;
+            };
+            if n < 20 {
+                continue;
+            }
+            let mut txn = [0u8; 12];
+            txn.copy_from_slice(&buf[8..20]);
+            let _ = sock.send_to(&t8_stun_success(&txn, mapped), src).await;
+        }
+    });
+    addr
+}
+
+/// T8 具名测试（plan T8 步 1 逐字）：回环全环三段——strict 三分片 + F 回退腿 +
+/// B 单向腿，strict/F 段真跑 start_send/answer_start 全链（T4-M2 指针义务）。
+#[tokio::test(flavor = "multi_thread")]
+async fn loop_ring_strict_fallback_and_oneway_legs() {
+    // 全段共享：mock REST（spawn_ok 循环 accept——candidates/relay-usage 上报面）+
+    // 内存 WS relay（start_piped 按 sid 配对——各段独立 sid 互不串管）
+    let (rest_base, rest_log) = spawn_ok().await;
+    let relay = FakeRelay::start_piped().await;
+
+    // ---- 段一：strict 三分片（fail-hard 三码经真组装面 strict_cmd_error 透传） ----
+
+    // ① udp_blocked：STUN 首包 send 失败（0.0.0.0:1 → Windows WSAEADDRNOTAVAIL，
+    // ⑩ 判例同靶）。失败点 = generate_candidates STUN 探测（FPX 前，GC1 闭集内），
+    // Strict 档恒 Err——connect_first_available 先行全真执行（companion 腿配对）。
+    {
+        let sid = t8_sid("a");
+        let session = format!("sess-t8a-{sid}");
+        let src = make_source(&temp_dir("t8a-src"), "t8a.bin", 13);
+        let dir = t8_identity_dir("t8a", &rest_base);
+        let (res, ()) = tokio::join!(
+            start_send(
+                Arc::new(T8Bridge::default()),
+                t8_dir_of(dir.clone()),
+                session.clone(),
+                t8_ticket(&sid, "host"),
+                vec![t8_relay_url(&relay)],
+                sid.clone(),
+                None,
+                vec![src.to_string_lossy().into_owned()],
+                temp_dir("t8a-cache"),
+                true,  // Strict 档（fail-hard，FR-8.8）
+                false,
+                vec!["0.0.0.0:1".to_string()],
+            ),
+            t8_companion_leg(&relay, &sid, "guest"),
+        );
+        let err = res.expect_err("udp_blocked must fail hard through start_send");
+        assert_eq!(err.code, CODE_UDP_BLOCKED);
+        assert!(err.message.contains("stun send"), "detail 载源错: {err:?}");
+        assert!(err.message.contains(STRICT_HINT), "hint 并入 message: {err:?}");
+    }
+
+    // ② nat_symmetric_bilateral：双 mock STUN 反射 IP 不一致（⑧ 判据同构）→
+    //    race 前 fail fast；码 = FR-10.9 字面。
+    {
+        let sid = t8_sid("b");
+        let session = format!("sess-t8b-{sid}");
+        let src = make_source(&temp_dir("t8b-src"), "t8b.bin", 13);
+        let dir = t8_identity_dir("t8b", &rest_base);
+        let stun_a = t8_stun_mock((std::net::Ipv4Addr::new(203, 0, 113, 7), 40001)).await;
+        let stun_b = t8_stun_mock((std::net::Ipv4Addr::new(203, 0, 113, 8), 40002)).await;
+        let (res, ()) = tokio::join!(
+            start_send(
+                Arc::new(T8Bridge::default()),
+                t8_dir_of(dir.clone()),
+                session.clone(),
+                t8_ticket(&sid, "host"),
+                vec![t8_relay_url(&relay)],
+                sid.clone(),
+                None,
+                vec![src.to_string_lossy().into_owned()],
+                temp_dir("t8b-cache"),
+                true,
+                false,
+                vec![stun_a.to_string(), stun_b.to_string()],
+            ),
+            t8_companion_leg(&relay, &sid, "guest"),
+        );
+        let err = res.expect_err("symmetric nat must fail hard through start_send");
+        assert_eq!(err.code, CODE_NAT_SYMMETRIC_BILATERAL);
+        assert!(
+            err.message.contains("reflexive mapping mismatch"),
+            "detail 载观测点不一致源错: {err:?}"
+        );
+    }
+
+    // ③ punch_timeout：静默对端候选（真实绑定只吞不应，⑪ 判例同靶）→ 生产
+    //    PUNCH_WINDOW 3s 竞速窗耗尽无观察源 → answer_start Strict 档 fail-hard
+    //    （接收向引擎的码透传对偶证据）。
+    {
+        let sid = t8_sid("c");
+        let session = format!("sess-t8c-{sid}");
+        let dir = t8_identity_dir("t8c", &rest_base);
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+        // 候选先推（pending 桶——引擎步③ drain 并入；rx 由引擎内部 take_rx 取）
+        push_peer_candidates(&session, t8_lan_cand(silent_addr)).unwrap();
+        let t0 = std::time::Instant::now();
+        let (res, ()) = tokio::join!(
+            answer_start(
+                Arc::new(T8Bridge::default()),
+                t8_dir_of(dir.clone()),
+                session.clone(),
+                t8_ticket(&sid, "guest"),
+                vec![t8_relay_url(&relay)],
+                sid.clone(),
+                None,
+                true, // Strict 档（fail-hard）
+                false,
+                Vec::new(),
+                temp_dir("t8c-recv"),
+            ),
+            t8_companion_leg(&relay, &sid, "host"),
+        );
+        let err = res.expect_err("punch timeout must fail hard through answer_start");
+        assert_eq!(err.code, CODE_PUNCH_TIMEOUT);
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "生产窗 3s + 装配开销必须 <15s（真窗证据），took {:?}",
+            t0.elapsed()
+        );
+        let rec = rest_log.lock().unwrap();
+        assert_eq!(
+            rec.iter().filter(|r| r.path.contains(&session)).count(),
+            1,
+            "恰一次 candidates 上报"
+        );
+    }
+
+    // ---- 段二：F 回退腿（T4-M2 指针义务——回退臂本体经真实装配路径执行） ----
+    // 双引擎 Prefer 档：候选 = 静默对端（pending 先推一份，先到引擎步③ drain 得之
+    // → race 3s 窗耗尽 punch_timeout；后到引擎空候选 → GET 兜底 + 等待窗耗尽同码）
+    // ——两臂失败点全在 FPX write 前（fallback_eligible=true）→ Decision::Relay 句柄
+    // 回交 → C8 emit（SEND/RECV 各恰一帧）→ 真 run_send/run_recv 经 relay 腿续跑。
+    {
+        let sid = t8_sid("f");
+        let session = format!("sess-t8f-{sid}");
+        let src_dir = temp_dir("t8f-src");
+        let cache_root = temp_dir("t8f-cache");
+        let recv_root = temp_dir("t8f-recv");
+        let total = 13u64; // 单分片（start_send 组装 CHUNK_SIZE=8MiB 壳层常量）
+        let src = make_source(&src_dir, "t8fb.bin", total);
+        let host_dir = t8_identity_dir("t8fh", &rest_base);
+        let guest_dir = t8_identity_dir("t8fg", &rest_base);
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+        push_peer_candidates(&session, t8_lan_cand(silent_addr)).unwrap();
+
+        let s_bridge = T8Bridge::default();
+        let r_bridge = T8Bridge::default();
+        let send_task = tokio::spawn(start_send(
+            Arc::new(s_bridge.clone()),
+            t8_dir_of(host_dir.clone()),
+            session.clone(),
+            t8_ticket(&sid, "host"),
+            vec![t8_relay_url(&relay)],
+            sid.clone(),
+            None,
+            vec![src.to_string_lossy().into_owned()],
+            cache_root.clone(),
+            false, // Prefer 档（C2 表：!strict ∧ prefer_direct 解析产物）
+            true,
+            Vec::new(),
+        ));
+        let answer_task = tokio::spawn(answer_start(
+            Arc::new(r_bridge.clone()),
+            t8_dir_of(guest_dir.clone()),
+            session.clone(),
+            t8_ticket(&sid, "guest"),
+            vec![t8_relay_url(&relay)],
+            sid.clone(),
+            None,
+            false,
+            true,
+            Vec::new(),
+            recv_root.clone(),
+        ));
+        tokio::time::timeout(GUARD, send_task)
+            .await
+            .expect("send task guard")
+            .expect("send task join")
+            .expect("start_send prefer must fall back to relay");
+        tokio::time::timeout(GUARD, answer_task)
+            .await
+            .expect("answer task guard")
+            .expect("answer task join")
+            .expect("answer_start prefer must fall back to relay");
+
+        // C8 降级叙事双帧：SEND/RECV 各恰一帧（按 payload type 过滤——桥与引擎
+        // BridgeSink 共享，run 任务的 session-started 等事件同桥到达序不定），reason
+        // = 变体名级常量 + G4 键集闭（恰 type+reason 两键，无 sid/无路径）
+        {
+            let ev = s_bridge.0.lock().unwrap();
+            let fb: Vec<_> = ev
+                .iter()
+                .filter(|(e, p)| e == SEND_EVENT && p["type"] == "direct-fallback")
+                .collect();
+            assert_eq!(fb.len(), 1, "SEND 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}");
+            assert_eq!(fb[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY);
+            assert_eq!(
+                fb[0].1.as_object().unwrap().len(),
+                2,
+                "G4 键集闭：恰 type+reason 两键"
+            );
+        }
+        {
+            let ev = r_bridge.0.lock().unwrap();
+            let fb: Vec<_> = ev
+                .iter()
+                .filter(|(e, p)| e == RECV_EVENT && p["type"] == "direct-fallback")
+                .collect();
+            assert_eq!(fb.len(), 1, "RECV 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}");
+            assert_eq!(fb[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY);
+            assert_eq!(fb[0].1.as_object().unwrap().len(), 2, "G4 键集闭");
+        }
+
+        // 回退数据面：真 run_send/run_recv 经 relay 腿续跑（引擎内部 spawn——终态经桥）
+        let report = t8_wait_payload(&s_bridge, "send-report", GUARD).await;
+        assert_eq!(report["result"], "ok", "send-report ok: {report}");
+        assert_eq!(report["files"], 1);
+        assert_eq!(report["chunks_confirmed"], 1);
+        assert_eq!(report["bytes_confirmed"], total);
+        assert_eq!(report["retransmits"], 0);
+        let rr = t8_wait_payload(&r_bridge, "recv-report", GUARD).await;
+        assert_eq!(rr["result"], "ok", "recv-report ok: {rr}");
+        assert_eq!(rr["files_verified"], 1);
+        assert_eq!(rr["bytes_total"], total);
+        assert_eq!(
+            std::fs::read(recv_root.join(&session).join("t8fb.bin")).unwrap(),
+            expected_chunk(total, 8 * MIB, 0),
+            "回退腿接收文件逐字节对公式 b[i]=i%251"
+        );
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&cache_root);
+        let _ = std::fs::remove_dir_all(&recv_root);
+    }
+
+    // ---- 段三：B 单向腿（Partial → host serve-without-confirm → Direct 全环） ----
+    // 真 start_send host 引擎 + mock guest 单向形态（spawn_one_way_mock 判例同构：
+    // 只发 PUNCH 不回 ACK → 引擎窗耗尽得 Partial{observed=[mock]}）；轰击目标 =
+    // 引擎 punch 实绑端口（REST 日志对偶发现——引擎生产自绑无 seam，端口经候选上报
+    // 通道反置消费）。FPX 经 relay 双腿（mock = guest ticket 腿）；QUIC = mock dial
+    // host（remote ∈ observed 过滤放行）→ fake_receiver 全环对公式。B 成立 = 零
+    // direct-fallback + send-report ok（T5 one_way 具名测试的组装面升级）。
+    {
+        let sid = t8_sid("w");
+        let session = format!("sess-t8w-{sid}");
+        let src_dir = temp_dir("t8w-src");
+        let cache_root = temp_dir("t8w-cache");
+        let total = 13u64;
+        let src = make_source(&src_dir, "t8ow.bin", total);
+        let host_dir = t8_identity_dir("t8w", &rest_base);
+        let tag = demux_tag(&sid);
+        // mock punch socket 先绑（轰击源 = observed 唯一合法源；PUNCH 与 QUIC dial
+        // 同 socket——remote ∈ observed 断言前提，spawn_one_way_mock 判例逐字）
+        let mock_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mock_addr = mock_sock.local_addr().unwrap();
+        // 候选先推（pending 桶——引擎步③ drain 并入）
+        push_peer_candidates(&session, t8_lan_cand(mock_addr)).unwrap();
+
+        let s_bridge = T8Bridge::default();
+        let engine = tokio::spawn(start_send(
+            Arc::new(s_bridge.clone()),
+            t8_dir_of(host_dir.clone()),
+            session.clone(),
+            t8_ticket(&sid, "host"),
+            vec![t8_relay_url(&relay)],
+            sid.clone(),
+            None,
+            vec![src.to_string_lossy().into_owned()],
+            cache_root.clone(),
+            false,
+            true, // Prefer 档（T5 B 批主场景判例；Direct 成立 = 零回退）
+            Vec::new(),
+        ));
+        // mock 的 relay 腿后连（时序判据：piped 配对 = 首腿挂起等次腿——引擎腿先入
+        // pending，本腿到达即双腿 splice，E2E Noise 双向收束；先连本腿会自锁 10s
+        // 握手超时——首跑实证）
+        let mock_relay = connect_with_params(
+            ConnectOpts {
+                url: t8_relay_url(&relay),
+                ticket: t8_ticket(&sid, "guest"),
+                hint_mbps: None,
+                resolve: None,
+            },
+            Params::default(),
+        )
+        .await
+        .expect("mock relay leg must connect");
+        // 引擎 punch 端口发现（REST 日志对偶）→ mock 轰击起跑
+        let host_port = t8_wait_punch_port(&rest_log, &session).await;
+        let host_punch: SocketAddr = format!("127.0.0.1:{host_port}").parse().unwrap();
+        let shared = Arc::new(Mutex::new(RxShared::default()));
+        let mock_task = {
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                // ① 单向轰击：只发 PUNCH（role 相反）不收不回 ACK；2.4s 跨 ≥4 轮
+                //（500ms 轮节拍）——GC2 稳定判据余量 4×
+                let bomb = mock_sock.try_clone().unwrap();
+                bomb.set_nonblocking(true).unwrap();
+                let bomb = tokio::net::UdpSocket::from_std(bomb).unwrap();
+                let frame = encode_packet(&PunchPacket {
+                    tag,
+                    role: Role::Guest,
+                    nonce: 1,
+                });
+                let t0 = std::time::Instant::now();
+                while t0.elapsed() < Duration::from_millis(2400) {
+                    let _ = bomb.send_to(&frame, host_punch).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                drop(bomb);
+                // ② FPX 互镜：读 host 帧（引擎先写序——R3-F1）→ 回 mock 帧
+                let mut relay_half = mock_relay;
+                let frame_len = fpx_encode(&[0u8; 32]).len();
+                let mut frame = vec![0u8; frame_len];
+                tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+                    .await
+                    .expect("mock fpx read");
+                let host_fp = fpx_decode(&frame).expect("mock fpx decode");
+                let mock_id = Identity::generate().unwrap();
+                tokio::io::AsyncWriteExt::write_all(
+                    &mut relay_half,
+                    &fpx_encode(&mock_id.fingerprint()),
+                )
+                .await
+                .expect("mock fpx write");
+                // ③ QUIC 对端动作互镜（MockAction::Dial 判例）：mock 为 client——
+                // dial host punch 地址（observed 源）+ open_bi；接收面 = fake_receiver
+                let ep = endpoint_from_socket(mock_sock, false, host_fp, &mock_id)
+                    .expect("mock endpoint");
+                let conn = tokio::time::timeout(Duration::from_secs(10), async {
+                    ep.connect(host_punch, SERVER_NAME)
+                        .expect("mock connect call")
+                        .await
+                        .expect("mock handshake")
+                })
+                .await
+                .expect("mock dial guard");
+                let qconn = accept_or_open(conn, true).await.expect("mock open_bi");
+                tokio::spawn(fake_receiver(qconn, shared));
+                // 连接在场保持至引擎 run_send 终局（QuicConn drop 即断——主断言前置）
+                tokio::time::sleep(Duration::from_secs(20)).await;
+            })
+        };
+        tokio::time::timeout(GUARD, engine)
+            .await
+            .expect("B leg engine guard")
+            .expect("engine task join")
+            .expect("start_send must establish Direct via one-way leg");
+        // B 成立证据链：零 direct-fallback（未回退）+ send-report ok（数据面 = QUIC 直连）
+        {
+            let ev = s_bridge.0.lock().unwrap();
+            assert!(
+                !ev.iter()
+                    .any(|(e, p)| e == SEND_EVENT && p["type"] == "direct-fallback"),
+                "B 单向腿成立 = 零回退（Direct 确立，非 relay 兜底）"
+            );
+        }
+        let report = t8_wait_payload(&s_bridge, "send-report", GUARD).await;
+        assert_eq!(report["result"], "ok", "send-report ok: {report}");
+        assert_eq!(report["chunks_confirmed"], 1);
+        assert_eq!(report["bytes_confirmed"], total);
+        assert_eq!(report["retransmits"], 0);
+        // fake_receiver 内容对公式（b[i]=i%251）——单向腿数据完整性
+        let sh = shared.lock().unwrap();
+        assert_eq!(sh.chunks.len(), 1, "恰 1 分片到账");
+        assert_eq!(sh.chunks[&(0, 0)], expected_chunk(total, 8 * MIB, 0));
+        drop(sh);
+        mock_task.abort();
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&cache_root);
+    }
+}
+
+/// T7-M1 指针（ledger「Task T7: minor (deferred): M1」）：Confirmed 臂过滤器负向
+/// 覆盖——「非 confirmed_addr 源对 Confirmed host」被拒断言。T7 的
+/// accept_rejects_non_observed_source 覆盖 Partial serve 臂（observed 集过滤）；
+/// Confirmed 臂（remote==confirmed_addr 单址过滤）负向由此补。prebound_punch_pair
+/// 静态互知地址（plan T8 配料件），rogue 经 fp 转发完成 pin 握手先于 confirmed 源
+/// dial-in（T7 oneshot 门判例同构）；GC5 防假绿：rogue 报告 handshake_done+dropped
+/// 双 flag 必真——假绿形态 = rogue 静默死亡、mock 单独走通正向腿。
+#[tokio::test(flavor = "multi_thread")]
+async fn confirmed_host_rejects_non_confirmed_source() {
+    let (base, _log) = spawn_ok().await;
+    let sid = "t8-confirmed-filter"; // demux_tag 派生域（opts.sid 同源同值）
+    let tag = demux_tag(sid);
+    // host punch = prebound pair A（sock_override seam——地址静态互知，REST 日志对偶
+    // 发现在 decide 面不需要）；pair B = confirmed 源 mock
+    let (host_sock, peer_sock) = prebound_punch_pair();
+    let host_addr = host_sock.local_addr().unwrap();
+    let peer_addr = peer_sock.local_addr().unwrap();
+    let rogue_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let rogue_addr = rogue_sock.local_addr().unwrap();
+    assert_ne!(rogue_addr, peer_addr, "测试自洽：rogue 与 confirmed 源必须异址");
+    let (ra, rb) = memory_relay_pair(8192);
+    // host_fp 转发道：peer FPX 读得 host 指纹 → 转交 rogue（rogue 无 relay 面，
+    // 唯此途得知 pin 值——非 confirmed 源完成 pin 握手的构造关键）
+    let (fp_tx, fp_rx) = tokio::sync::oneshot::channel::<[u8; 32]>();
+    // rogue → mock 放行门（T7 判例逐字）：rogue 握手+丢弃检查毕才放 mock dial
+    //（到达序 = rogue 先进 host accept 面——「拒异源、收 confirmed 源」两半都执行）
+    let (rogue_gate_tx, rogue_gate_rx) = tokio::sync::oneshot::channel::<()>();
+    let (report_tx, report_rx) = tokio::sync::oneshot::channel::<(bool, bool)>();
+
+    // confirmed 源 mock：读 host PUNCH → ACK（echo = 帧内 nonce → host 确认，
+    // confirmed_addr = peer_addr）→ FPX 读 + 转发 host_fp + 回本端帧 → 等 rogue 门
+    // → dial host（正向腿，remote == confirmed_addr 放行）
+    let peer_task = tokio::spawn(async move {
+        // ACK 回显读面（try_clone——原 socket 留给 QUIC endpoint；prflx 学习回执
+        // echo 判据在 host race 侧，本端只管回）
+        let echo = tokio::net::UdpSocket::from_std(peer_sock.try_clone().unwrap()).unwrap();
+        let mut buf = [0u8; 64];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (n, src) = tokio::time::timeout_at(deadline, echo.recv_from(&mut buf))
+                .await
+                .expect("peer echo guard")
+                .expect("peer recv");
+            if let Ok(Wire::Packet(p)) = decode(&buf[..n]) {
+                if p.tag == tag {
+                    // ACK echo = host 的 PUNCH nonce → host race echo 判据命中
+                    //（nonce ∈ (base, counter]）→ Confirmed{confirmed_addr = src}
+                    let ack = encode_punch_ack(&PunchAck {
+                        tag,
+                        role: Role::Guest,
+                        nonce: 1,
+                        echo: p.nonce,
+                    });
+                    let _ = echo.send_to(&ack, src).await;
+                    break;
+                }
+            }
+        }
+        // FPX（host 先写序——R3-F1）：读 host 帧 → 转发 host_fp 给 rogue → 回 mock 帧
+        let mut relay_half = Box::into_pin(rb);
+        let frame_len = fpx_encode(&[0u8; 32]).len();
+        let mut frame = vec![0u8; frame_len];
+        tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+            .await
+            .expect("peer fpx read");
+        let host_fp = fpx_decode(&frame).expect("peer fpx decode");
+        let _ = fp_tx.send(host_fp);
+        let peer_id = Identity::generate().unwrap();
+        tokio::io::AsyncWriteExt::write_all(
+            &mut relay_half,
+            &fpx_encode(&peer_id.fingerprint()),
+        )
+        .await
+        .expect("peer fpx write");
+        rogue_gate_rx.await.expect("rogue gate must open");
+        let ep = endpoint_from_socket(peer_sock, false, host_fp, &peer_id).expect("peer endpoint");
+        let conn = tokio::time::timeout(Duration::from_secs(5), async {
+            ep.connect(host_addr, SERVER_NAME)
+                .expect("peer connect call")
+                .await
+                .expect("peer handshake")
+        })
+        .await
+        .expect("peer dial guard");
+        let _q = accept_or_open(conn, true).await.expect("peer open_bi");
+        // 连接在场保持至主断言（QuicConn drop 即断）
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    });
+
+    // rogue（非 confirmed 源）：等 host_fp → pin 握手 dial-in → close_reason 轮询
+    //（host drop → quinn implicit_close 收敛；host 误收异源则连接存活 → 红）
+    let rogue_task = tokio::spawn(async move {
+        let host_fp = fp_rx.await.expect("rogue must receive host fp");
+        let rogue_id = Identity::generate().unwrap();
+        let ep = endpoint_from_socket(rogue_sock, false, host_fp, &rogue_id).expect("rogue ep");
+        let mut handshake_done = false;
+        let mut dropped = false;
+        let connecting = ep.connect(host_addr, SERVER_NAME).expect("rogue connect call");
+        match tokio::time::timeout(Duration::from_secs(3), connecting).await {
+            Ok(Ok(conn)) => {
+                handshake_done = true;
+                for _ in 0..40 {
+                    if conn.close_reason().is_some() {
+                        dropped = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            Ok(Err(_)) | Err(_) => {} // 握手失败/超时：flag 保 false 兜假绿
+        }
+        // 报告先行（主断言面消费）、放行门后至（mock 随后 dial 补正向腿）
+        let _ = report_tx.send((handshake_done, dropped));
+        let _ = rogue_gate_tx.send(());
+    });
+
+    // host 引擎（Confirmed 臂）：race 真窗 3s（首包回环即确认，窗宽只影响失败路径
+    // ——loop 判例同口径）；peer 候选 = confirmed 源地址
+    let opts = StrictOpts {
+        session_id: "sess-t8-conf".to_string(),
+        sid: sid.to_string(),
+        role: Role::Host,
+        base_url: base,
+        device_token: "tok-t8-conf".to_string(),
+        stun_servers: Vec::new(),
+        probe_port: None, // decide 面无产品应答器（C10 缺席语义）
+    };
+    let rx = take_rx("sess-t8-conf");
+    push_peer_candidates("sess-t8-conf", t8_lan_cand(peer_addr)).unwrap();
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_secs(20),
+        decide_connect_with_sock(
+            true,
+            true, // Prefer 档（B 批主场景判例；本测焦点 = Direct 产物的 accept 过滤）
+            Box::into_pin(ra),
+            opts,
+            rx,
+            Duration::from_secs(3),
+            &http,
+            Some(host_sock),
+        ),
+    )
+    .await
+    .expect("confirmed filter test must not hang")
+    .expect("confirmed source must establish Decision::Direct despite rogue dial-in");
+    // GC5 防假绿：rogue 两 flag 必须双真——假绿形态 = rogue 静默死亡、mock 单独
+    // 走通正向腿（host accept 面从未被异源叩过，Confirmed 过滤零命中）
+    let (handshake_done, dropped) = report_rx
+        .await
+        .expect("rogue report must arrive (task alive)");
+    assert!(
+        handshake_done,
+        "rogue 必须完成过与 host 的 pin 握手（异源叩门未发生 = 过滤零命中 = 假绿）"
+    );
+    assert!(
+        dropped,
+        "非 confirmed_addr 源连接必须被 host 丢弃（close_reason 收敛——误收即红）"
+    );
+    // 裁定 4 断言面同构：非 confirmed 源不进 Direct 产物——remote = confirmed 源
+    let Decision::Direct(qconn) = out else {
+        panic!("confirmed source must yield Decision::Direct（rogue 被拒后正向腿成立）");
+    };
+    assert_eq!(
+        qconn.connection().remote_address(),
+        peer_addr,
+        "Direct 产物 remote = confirmed_addr 源；rogue（非 confirmed 源）必须被拒于 accept 面"
+    );
+    peer_task.abort();
+    rogue_task.abort();
 }

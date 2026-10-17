@@ -101,3 +101,9 @@ aerofold-core = { workspace = true }
 # 此处仅留 e2e 在用的 env_logger（rustls trace 倾倒的证据链 logger）
 [dev-dependencies]
 env_logger = "0.11"
+# lan-direct 批 T8（回环全环）：fake_relay::start_piped 内存 WS relay（plan T7 钉形）
+# 供 start_send/answer_start 真装配链起跑——start_send 内部 connect_first_available
+# 无注入缝，测试侧唯一通道 = 真 connect_relay 打到本进程内存 relay。test-util 仅测试
+# 编译面启用（resolver v2 下 dev features 不入产品构建，core dev-dep tokio test-util
+# 判例同款），产品面零涟漪
+aerofold-transport-relay = { workspace = true, features = ["test-util"] }
