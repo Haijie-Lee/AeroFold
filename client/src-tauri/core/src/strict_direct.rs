@@ -170,6 +170,9 @@ const KIND_SRFLX: &str = "ipv4_srflx";
 const KIND_RELAY: &str = "relay";
 const PRIORITY_LAN: u32 = 100;
 const PRIORITY_SRFLX: u32 = 110;
+/// D-3 判据收窄载体：port-only 差异观测（IP 同）时 srflx 项降值——介于 lan=100 与
+/// 满值 srflx=110 之间（C5/F-6：无可断言注记 → 钉 priority 载体）。
+const PRIORITY_SRFLX_DEGRADED: u32 = 105;
 
 /// STUN 最小实现常量（RFC 5389 子集，参照 server/internal/stunobs codec.go 只读
 /// 镜像——C.12 口径：Binding 请求 0x0001 / 成功响应 0x0101 / magic cookie
@@ -458,11 +461,13 @@ fn lan_ip_via_connect(dst: SocketAddr) -> Option<IpAddr> {
 }
 
 /// 本端 candidates 生成（C-2 ②）：lan 项（priority=100 钉值）+ STUN 反射 ipv4_srflx
-/// 项（priority=110 钉值）。STUN 探测内嵌 nat 判据（C-3）：两 server 反射地址不一致
-/// → 对称 NAT（本端双观测点判据——对端不可观测，架构「双侧」以本端 symmetric 观测
-/// 近似）→ fail fast 于 race 前（对称 NAT 打洞无望，不耗窗口）；样本 <2 不判据，
-/// 照常 race 由窗口耗尽兜底。pub(crate) = U-R-02 C-1 ① 复用面（recv_answer/T4 互证
-/// 经 run_strict 同链消费，另立实现即协议复刻违规）。
+/// 项（priority=110 钉值；D-3 port-only 差异观测时降值 105）。STUN 探测内嵌 nat
+/// 判据（C-3 + D-3 收窄）：观测点反射地址 **IP** 维不一致 → 对称 NAT（本端双观测点
+/// 判据——对端不可观测，架构「双侧」以本端 symmetric 观测近似）→ fail fast 于
+/// race 前（对称 NAT 打洞无望，不耗窗口）；IP 同仅 port 异 = 端口保持型 NAT 观测，
+/// 不误报、srflx 降值继续；样本 <2 不判据，照常 race 由窗口耗尽兜底。pub(crate) =
+/// U-R-02 C-1 ① 复用面（recv_answer/T4 互证经 run_strict 同链消费，另立实现即协议
+/// 复刻违规）。
 pub(crate) async fn generate_candidates(
     sock: &tokio::net::UdpSocket,
     stun: &[SocketAddr],
@@ -500,7 +505,11 @@ pub(crate) async fn generate_candidates(
             Err(e) => return Err(err(CODE_UDP_BLOCKED, format!("stun send: {e}"))),
         }
     }
-    if mapped.len() >= 2 && mapped.windows(2).any(|w| w[0] != w[1]) {
+    // D-3 判据收窄（C5）：对称 NAT 判定改 IP 维——映射 IP 跨观测点不同才 fail
+    // fast（GC1 三码闭集与 fail-hard 不动）；IP 同仅 port 异 = 端口保持型 NAT 的
+    // 多观测点端口轮换，punch 仍有望 → 不误报，srflx 降值后继续进 race；样本 <2
+    // 不判据（现状维持，窗口耗尽兜底）。
+    if mapped.len() >= 2 && mapped.windows(2).any(|w| w[0].ip() != w[1].ip()) {
         return Err(err(
             CODE_NAT_SYMMETRIC_BILATERAL,
             format!(
@@ -509,12 +518,19 @@ pub(crate) async fn generate_candidates(
             ),
         ));
     }
+    // 去重保证 len>=2 时映射两两互异：IP 无差异即必有 port 差异 → 降值载体
+    //（F-6：无可断言注记 → 钉 priority）；单样本维持满值不降。
+    let srflx_priority = if mapped.len() >= 2 {
+        PRIORITY_SRFLX_DEGRADED
+    } else {
+        PRIORITY_SRFLX
+    };
     if let Some(m) = mapped.first() {
         cands.push(Cand {
             kind: KIND_SRFLX.to_string(),
             ip: m.ip().to_string(),
             port: m.port(),
-            priority: PRIORITY_SRFLX,
+            priority: srflx_priority,
             probe_port: None, // 同 lan 项：公告位于 report_candidates 统一注入
         });
     }
@@ -1237,5 +1253,62 @@ mod tests {
                 "无应答器：probe_port 键必须缺席: {entry}"
             );
         }
+    }
+
+    // ---------- D-3：对称 NAT 判据收窄（C5，lan-direct 批 T1） ----------
+
+    /// ⑱ port-only 差异继续（D-3 复现/回归钉）：两 mock 反射 IP 同、仅 port 异 →
+    /// 不再误报 symmetric NAT，继续产 srflx 且降值 105（C5 载体精确值断言）。
+    #[tokio::test]
+    async fn port_only_mapping_differs_continues() {
+        let a = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 7), 40001)).await;
+        let b = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 7), 40002)).await;
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let cands = generate_candidates(&sock, &[a, b])
+            .await
+            .expect("port-only 差异不得误报 symmetric NAT");
+        assert_eq!(cands.len(), 2, "lan + srflx 恰两项");
+        assert_eq!(cands[1].kind, "ipv4_srflx");
+        assert_eq!(
+            cands[1].priority, PRIORITY_SRFLX_DEGRADED,
+            "port-only 差异：srflx 降值精确值 105（C5 载体）"
+        );
+        assert_eq!(cands[1].ip, "203.0.113.7", "srflx IP = 反射映射（首样本）原值");
+        assert_eq!(cands[1].port, 40001, "srflx port = 首样本映射原值（现状钉）");
+    }
+
+    /// ⑲ D-3 IP 维正例（GC1 回归钉）：两 mock 反射 IP 不同（port 恒同——隔离 IP
+    /// 维）→ 仍 fail fast nat_symmetric_bilateral（三码闭集不变）。
+    #[tokio::test]
+    async fn symmetric_nat_ip_differs_fails() {
+        let a = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 7), 40001)).await;
+        let b = spawn_stun_mock((Ipv4Addr::new(203, 0, 113, 8), 40001)).await;
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let e = generate_candidates(&sock, &[a, b])
+            .await
+            .expect_err("IP 维差异必须仍判对称 NAT");
+        assert_eq!(e.code, CODE_NAT_SYMMETRIC_BILATERAL);
+        assert_eq!(e.hint, STRICT_HINT);
+    }
+
+    /// ⑳ D-3 单映射不判据（现状钉）：单 STUN mock → 零 NAT 判定，srflx 满值 110
+    /// 产出（判据仅 ≥2 样本起判，窗口耗尽兜底语义零回归）。
+    #[tokio::test]
+    async fn single_mapping_yields_srflx_full_priority() {
+        let mapped = (Ipv4Addr::new(198, 51, 100, 4), 51000u16);
+        let a = spawn_stun_mock(mapped).await;
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let cands = generate_candidates(&sock, &[a])
+            .await
+            .expect("单映射不得触发 NAT 判据");
+        assert_eq!(cands.len(), 2, "lan + srflx 恰两项");
+        assert_eq!(cands[1].kind, "ipv4_srflx");
+        assert_eq!(cands[1].priority, 110, "单映射不降值：srflx 满值（PRIORITY_SRFLX）");
     }
 }
