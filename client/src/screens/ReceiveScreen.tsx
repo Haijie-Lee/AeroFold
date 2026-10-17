@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import StatusDot from "../components/ui/StatusDot";
 import Button from "../components/ui/Button";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
+import SessionCard from "../components/session/SessionCard";
 import {
   allowlistAdd,
   allowlistDelete,
@@ -331,6 +332,8 @@ export function ReceiveScreen() {
           </div>
         )}
       </div>
+
+      <SessionCard />
 
       {/* 暂停接收卡（批 0 T4）：isTauri 实化（GET/PATCH /me 接真，乐观更新+失败回滚）/
          浏览器线保留原静态壳（demo 面，JSX 原样内迁） */}
