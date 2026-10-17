@@ -135,7 +135,8 @@ pub enum RaceOutcome {
 }
 
 /// 单向观察源（GC2 三重校验全过者）：addr = PUNCH 真实源（prflx）；role_opposite =
-/// 帧内 role 与本端相反；stable_rounds = 源出现过的不同轮数（轮节拍 = ROUND_INTERVAL
+/// 帧内 role 与本端相反**全帧一致**（Ruling-14：任一同 role 帧即该源出局，非粘滞
+/// OR）；stable_rounds = 源出现过的不同轮数（轮节拍 = ROUND_INTERVAL
 /// 500ms，2 轮 ≈ 1s 上界）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObservedSrc {
@@ -279,12 +280,14 @@ pub async fn race(
                     Ok(Wire::Packet(p)) if p.tag == tag => {
                         counter += 1;
                         // B 单向观察采集（GC2/裁定 2）：tag 匹配（分支守卫已过）+ role
-                        // 字节相反（帧内 role vs 本端 role 参数）按帧标记（粘滞）；轮集合
-                        // 按 round_idx 去重累计——「三项全过」过滤在窗耗尽出口
+                        // 字节相反（帧内 role vs 本端 role 参数）全帧一致收口
+                        //（Ruling-14：AND 语义——任一同 role 帧出现即该源 disqualified，
+                        // 「粘滞 OR」会让混合形态源带 true 蒙混入表）；轮集合按
+                        // round_idx 去重累计——「三项全过」的过滤在窗耗尽出口
                         let entry = observed.iter_mut().find(|(a, _, _)| *a == src);
                         match entry {
                             Some((_, opposite, rounds)) => {
-                                *opposite |= p.role != role;
+                                *opposite &= p.role != role;
                                 if !rounds.contains(&round_idx) {
                                     rounds.push(round_idx);
                                 }
@@ -380,8 +383,8 @@ fn window_exhaustion(
     first_send_err: Option<std::io::Error>,
     observed: &[(SocketAddr, bool, Vec<usize>)],
 ) -> Result<RaceOutcome, PunchError> {
-    // GC2 三重校验收口：role 相反 ∧ 跨 ≥2 轮（tag 匹配是入表前置）；Partial.observed
-    // 只含三项全过者
+    // GC2 三重校验收口：role 相反（全帧一致，Ruling-14）∧ 跨 ≥2 轮（tag 匹配是
+    // 入表前置）；Partial.observed 只含三项全过者
     let stable: Vec<ObservedSrc> = observed
         .iter()
         .filter(|(_, opposite, rounds)| *opposite && rounds.len() >= 2)
@@ -892,6 +895,48 @@ mod tests {
         assert!(
             matches!(verdict, RaceOutcome::Timeout),
             "role-same / unstable 源都不得入 observed（GC2），got {verdict:?}"
+        );
+    }
+
+    /// Ruling-14 混合形态负向（T7 B 装载）：同一源先发一帧相反 role（轮 0）再发同
+    /// role 帧（轮 1，跨 ≥2 轮满足稳定判据）→ 全帧一致判据必须 disqualify 该源——
+    /// 粘滞 OR（任一相反帧即置位）下本源会带 role_opposite=true 入 observed →
+    /// Partial，本断言即红；全帧一致（任一同 role 帧即出局）下必 Ok(Timeout)。
+    #[tokio::test]
+    async fn race_partial_excludes_mixed_role_frames() {
+        let tag = demux_tag("t7-ruling14-mixed");
+        let me = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind me");
+        let my_addr = me.local_addr().expect("my addr");
+        let mixed = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind mixed");
+        let mixed_addr = mixed.local_addr().expect("mixed addr");
+        let window = Duration::from_millis(1200);
+        let striker = tokio::spawn(async move {
+            // 轮 0（t≈0）：相反 role 帧（Guest，本端 Host）
+            let opposite = encode_packet(&PunchPacket { tag, role: Role::Guest, nonce: 1 });
+            let _ = mixed.send_to(&opposite, my_addr).await;
+            // 轮 1（round_start 切换 ≈700ms 起，1200ms 窗内）：同 role 帧——粘滞下
+            // 源仍「opposite=true」蒙混过关，全帧一致下源即出局
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let same = encode_packet(&PunchPacket { tag, role: Role::Host, nonce: 2 });
+            let _ = mixed.send_to(&same, my_addr).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = mixed.send_to(&same, my_addr).await;
+        });
+        let verdict = tokio::time::timeout(
+            window * 3,
+            race(me, tag, Role::Host, &[mixed_addr], window),
+        )
+        .await
+        .expect("race must not hang")
+        .expect("混合 role 帧源出局后无合法观察源，窗耗尽必须 Ok(Timeout) 而非 Err");
+        striker.await.expect("striker task");
+        assert!(
+            matches!(verdict, RaceOutcome::Timeout),
+            "一帧同 role 即 disqualified（Ruling-14 全帧一致），got {verdict:?}"
         );
     }
 

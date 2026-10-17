@@ -480,6 +480,7 @@ async fn handshake_on_socket(
 ) -> Result<(QuicConn, quinn::Endpoint), ()> {
     let ep = endpoint_from_socket(sock, is_server, expected_fp, identity).map_err(|_| ())?;
     let conn = if is_server {
+        // T7 留位：本面（PathController 晋升）未做 remote_address 绑定观察源——A 落地时同步（裁定 5）
         tokio::time::timeout(window, async {
             let incoming = ep.accept().await.ok_or(())?;
             incoming.await.map_err(|_| ())

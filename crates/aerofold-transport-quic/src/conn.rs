@@ -84,7 +84,10 @@ fn conn_err_to_transport(e: quinn::ConnectionError) -> TransportError {
 /// 在既有 std UdpSocket 上建 QUIC 端点（打洞竞速赢下的 socket 原样入列）。
 ///
 /// - 服务端：单证书 + alpn_protocols 声明 ALPN；expected_fp 不消费
-///   （服务端不做 mTLS 客户端 pin 验——信任模型=客户端 pin 服务端，票对/sid 为锚）。
+///   （服务端不做 mTLS 客户端 pin 验——信任模型=客户端 pin 服务端，票对/sid 为锚；
+///   T7 B 起服务端信任底线增**观察源 remote_address 绑定**——实施面在 strict_direct
+///   host accept 臂（Confirmed={confirmed_addr}/Partial=observed 源集，lan-direct 批
+///   裁定 1），本工厂配置形态不变；layer_c 双向 pin 评估结论记 T7 Ruling）。
 /// - 客户端：pin_verifier(expected_fp) + ALPN + 同一套 TransportConfig；
 ///   server_name 在 `endpoint.connect(addr, SERVER_NAME)` 时由调用方传入（R8 勘误）。
 pub fn endpoint_from_socket(

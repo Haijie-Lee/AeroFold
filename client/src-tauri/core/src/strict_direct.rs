@@ -476,12 +476,23 @@ where
             let ep = endpoint_from_socket(raced_sock, is_server, peer_fp, &identity)
                 .map_err(|e| err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic endpoint: {e}")))?;
             let conn = if is_server {
+                // T7 B 安全收紧（GC2 底线/裁定 1）：host accept 面绑定观察源——握手
+                // 完成后 remote_address ∈ {confirmed_addr} 才收（quinn 0.11
+                // Connection::remote_address() -> SocketAddr，GC6 实读核实）；异源
+                // 连接 drop（句柄归零 → quinn implicit_close）后窗内继续 accept
+                // 下一个；窗尽无合法连接 → 既有失败语义（下方 match 原样归并）
                 tokio::time::timeout(HANDSHAKE_WINDOW, async {
-                    let incoming = ep
-                        .accept()
-                        .await
-                        .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
-                    incoming.await.map_err(std::io::Error::other)
+                    loop {
+                        let incoming = ep
+                            .accept()
+                            .await
+                            .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
+                        match incoming.await {
+                            Ok(conn) if conn.remote_address() == addr => break Ok(conn),
+                            // 非观察源：drop 继续收下一个；握手失败：连接已死同路继续
+                            Ok(_) | Err(_) => continue,
+                        }
+                    }
                 })
                 .await
             } else {
@@ -526,14 +537,22 @@ where
             // detail 单源 "partial punch link" 前缀在下方 match 收口）
             let conn = if is_server {
                 // host serve-without-confirm：observed 对端主动 dial-in，本端只 accept
-                // （窗 = HANDSHAKE_WINDOW 既有常量不改；GC2 服务端绑定实施在 T7，
-                // 本任务只建链不绑）
+                //（窗 = HANDSHAKE_WINDOW 既有常量不改）。T7 B 安全收紧（GC2 底线/
+                // 裁定 1）落地：握手完成后 remote_address ∈ observed 源集（GC2 三重
+                // 校验全过者）才收；异源 drop（句柄归零 → quinn implicit_close）/
+                // 握手失败均窗内继续 accept 下一个；窗尽无合法连接 → 既有失败语义
+                let allowed: Vec<SocketAddr> = partial_observed.iter().map(|o| o.addr).collect();
                 match tokio::time::timeout(HANDSHAKE_WINDOW, async {
-                    let incoming = ep
-                        .accept()
-                        .await
-                        .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
-                    incoming.await.map_err(std::io::Error::other)
+                    loop {
+                        let incoming = ep
+                            .accept()
+                            .await
+                            .ok_or_else(|| std::io::Error::other("endpoint closed"))?;
+                        match incoming.await {
+                            Ok(conn) if allowed.contains(&conn.remote_address()) => break Ok(conn),
+                            Ok(_) | Err(_) => continue,
+                        }
+                    }
                 })
                 .await
                 {
@@ -2249,6 +2268,178 @@ mod tests {
             e.detail.contains("partial punch link"),
             "失败点必须落在单向建链段: {}",
             e.detail
+        );
+    }
+
+    /// T7 具名测试（plan 逐字）accept_rejects_non_observed_source（裁定 4；测试面落
+    /// aerofold-core 侧并注明——accept 过滤实施于本模块 host serve 臂，-p
+    /// aerofold-transport-quic 不覆盖此层）：非观察源 rogue 经 fp 转发完成 pin 握手、
+    /// 先于观察源 dial-in host → host 必拒（drop 后窗内继续 accept）——最终 Direct
+    /// 产物 remote = observed 源（mock）而非 rogue 地址（裁定 4「不进 Direct 产物」
+    /// 断言）；正向半边 = 观察源连接最终进 Direct（同断言面，T5 host_serves 的过滤
+    /// 面变体）。构造序（实证探针校准）：mock 轰击窗缩至 800ms（跨 2 轮仍满足 GC2
+    /// 稳定判据，且在 host QUIC endpoint 拉起前收束——探针实证轰击窗内 dial-in 的
+    /// 握手不可收敛）；rogue→mock oneshot 门保证 rogue 先握手、mock 后 dial；
+    /// rogue 报告（握手/丢弃两 flag）经 oneshot 回主断言（GC5 防假绿：mock 单独
+    /// 走通正向腿不构成通过）。TDD 红实证：无过滤时 rogue 先到先收 →
+    /// Direct(remote == rogue_addr) ≠ mock_addr 即红。
+    #[tokio::test]
+    async fn accept_rejects_non_observed_source() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t7-accept-filter";
+        let tag = demux_tag(sid);
+        let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("host punch bind");
+        let host_addr = host_sock.local_addr().expect("host addr");
+        let opts = one_way_opts("sess-t7-filter", &base, sid, Role::Host);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // host_fp 转发道：mock FPX 读得 host 指纹 → 转交 rogue（rogue 无 relay 面，
+        // 唯此途得知 pin 值——非观察源完成 pin 握手的构造关键）
+        let (fp_tx, fp_rx) = tokio::sync::oneshot::channel::<[u8; 32]>();
+        // rogue → mock 放行门：rogue 握手+丢弃检查毕才放 mock dial（到达序=rogue
+        // 先进 host accept 面——过滤循环「拒异源、收观察源」两半由此都被执行）
+        let (rogue_gate_tx, rogue_gate_rx) = tokio::sync::oneshot::channel::<()>();
+        // rogue → 主断言面报告：handshake_done（rogue 完成过与 host 的 pin 握手）+
+        // dropped（host 在 2s 界内丢弃该连接——quinn implicit_close 语义，GC6 实读
+        // ConnectionRef::drop → implicit_close）
+        struct RogueReport {
+            handshake_done: bool,
+            dropped: bool,
+        }
+        let (report_tx, report_rx) = tokio::sync::oneshot::channel::<RogueReport>();
+        // rogue socket 先绑：地址即「非观察源」样本（与 mock 异址——测试自洽断言）
+        let rogue_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("rogue bind");
+        let rogue_addr = rogue_sock.local_addr().expect("rogue addr");
+        // 观察源 mock：单向轰击 800ms → FPX（转发 host_fp 给 rogue）→ 等 rogue 门
+        // → dial host（正向腿）。800ms 收束于 host QUIC endpoint 拉起（~1.5s race
+        // 窗尽+FPX）之前，且轮 1（~700ms 起）仍有帧到达——GC2 三重校验全过。
+        let mock_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("mock bind");
+        let mock_addr = mock_sock.local_addr().expect("mock addr");
+        let mut relay_half = Box::into_pin(rb);
+        tokio::spawn(async move {
+            let bomb = mock_sock.try_clone().expect("mock clone");
+            bomb.set_nonblocking(true).expect("mock nonblocking");
+            let bomb = tokio::net::UdpSocket::from_std(bomb).expect("mock tokio bomb");
+            let frame = encode_packet(&PunchPacket { tag, role: Role::Guest, nonce: 1 });
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < Duration::from_millis(800) {
+                let _ = bomb.send_to(&frame, host_addr).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            drop(bomb);
+            // FPX：读 host 帧（本端先写序——R3-F1）→ 转发 host_fp 给 rogue → 回 mock 帧
+            let frame_len = fpx_encode(&[0u8; 32]).len();
+            let mut frame = vec![0u8; frame_len];
+            tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+                .await
+                .expect("mock fpx read");
+            let peer_fp = fpx_decode(&frame).expect("mock fpx decode");
+            let _ = fp_tx.send(peer_fp);
+            let mock_id = Identity::generate().expect("mock identity");
+            tokio::io::AsyncWriteExt::write_all(
+                &mut relay_half,
+                &fpx_encode(&mock_id.fingerprint()),
+            )
+            .await
+            .expect("mock fpx write");
+            rogue_gate_rx.await.expect("rogue gate must open");
+            let ep = endpoint_from_socket(mock_sock, false, peer_fp, &mock_id).expect("mock ep");
+            let conn = tokio::time::timeout(Duration::from_secs(5), async {
+                ep.connect(host_addr, SERVER_NAME)
+                    .expect("mock connect call")
+                    .await
+                    .expect("mock handshake")
+            })
+            .await
+            .expect("mock dial guard");
+            let _q = accept_or_open(conn, true).await.expect("mock open_bi");
+            // 连接在场保持至测试收尾（QuicConn drop 即断，主断言前置）
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        // rogue（非观察源）：等 host_fp → pin=host_fp 完成握手 dial-in（RED 面无
+        // 过滤：host 误收 → open_bi 成功、连接存活 → dropped=false 报告+remote 断言
+        // 双红；GREEN 面：host 先 drop → close_reason 收敛 → dropped=true）
+        tokio::spawn(async move {
+            let host_fp = fp_rx.await.expect("rogue must receive host fp");
+            let rogue_id = Identity::generate().expect("rogue identity");
+            let ep = endpoint_from_socket(rogue_sock, false, host_fp, &rogue_id).expect("rogue ep");
+            let mut report = RogueReport {
+                handshake_done: false,
+                dropped: false,
+            };
+            let connecting = ep.connect(host_addr, SERVER_NAME).expect("rogue connect call");
+            match tokio::time::timeout(Duration::from_secs(3), connecting).await {
+                Ok(Ok(conn)) => {
+                    report.handshake_done = true;
+                    // host 必拒：drop（句柄归零 → quinn implicit_close）→
+                    // close_reason 收敛（2s 界；host 误收异源则连接存活 → 红）
+                    for _ in 0..40 {
+                        if conn.close_reason().is_some() {
+                            report.dropped = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+                Ok(Err(_)) | Err(_) => {} // 握手失败/超时：报告 handshake_done=false 兜假绿
+            }
+            // 报告先行（主断言面消费）、放行门后至（mock 随后 dial 补正向腿）——
+            // 顺序不可换：GREEN 面主断言要的证据已齐，mock 只负责 Direct 产物
+            let _ = report_tx.send(report);
+            let _ = rogue_gate_tx.send(());
+        });
+        let rx = take_rx("sess-t7-filter");
+        push_peer_candidates(
+            "sess-t7-filter",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            decide_connect_with_sock(
+                true,
+                true, // Prefer 档（B 批主场景，T5 判例同形）
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(1500), // race 窗毫秒级注入（F13 判例）
+                &crate::rest::http_client_test(),
+                Some(host_sock),
+            ),
+        )
+        .await
+        .expect("filter test must not hang")
+        .expect("observed source must establish Decision::Direct despite rogue dial-in");
+        // GC5 防假绿：rogue 报告两 flag 必须双真——假绿形态=rogue 静默死亡、mock
+        // 单独走通正向腿（host accept 面从未被异源叩过，过滤逻辑零命中）
+        let report = report_rx
+            .await
+            .expect("rogue report must arrive (task alive)");
+        assert!(
+            report.handshake_done,
+            "rogue 必须完成过与 host 的 pin 握手（否则异源叩门未发生，过滤零命中=假绿）"
+        );
+        assert!(
+            report.dropped,
+            "非观察源连接必须被 host 丢弃（close_reason 收敛——误收即红）"
+        );
+        assert_ne!(
+            rogue_addr, mock_addr,
+            "测试自洽：rogue 与 mock 必须异址（同址则本测试无判别力）"
+        );
+        // 裁定 4 断言面：非观察源不进 Direct 产物——remote 必为 observed 源
+        let Decision::Direct(qconn) = out else {
+            panic!("observed source must yield Decision::Direct（rogue 被拒后正向腿成立）");
+        };
+        assert_eq!(
+            qconn.connection().remote_address(),
+            mock_addr,
+            "Direct 产物 remote = observed 源；rogue（非观察源）必须被拒于 accept 面"
         );
     }
 }

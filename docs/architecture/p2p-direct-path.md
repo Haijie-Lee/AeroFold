@@ -53,6 +53,8 @@ magic `"AFFP1"`(5B) + u16BE payload_len(=32) + fp(32B)。走既有 Noise-E2E 中
 
 双端 ephemeral 自签证书（rcgen ECDSA P-256），对端 end-entity cert DER 的 SHA-256 指纹经 FPX（既有 Noise-E2E 中继信道）交换后作 pin 钉扎——信任锚=票对/sid 信道，与 Noise_XX 的隐式密钥认证严格等价（指纹经认证信道传递），QUIC 握手 pin 验证只比指纹、不验链不验名。
 
+[ADDED 2026-10-17 局域网直传优化批 T7] strict/prefer 分支注记：strict 模式 FPX 经 relay 控制信道（U-C-04 裁定 D-C2a）复用不违「禁中继兜底」数据面语义（控制面≠数据面）；prefer 模式直连失败回退后走 relay 数据面（C8 降级叙事，`direct_unavailable_relay`）；B 单向建链路径（Partial）的信任基线=观察源三重校验（tag+role 全帧一致[Ruling-14]+跨 ≥2 轮稳定）+ host accept 面 remote_address 绑定观察源集 + FPX pin（客户端钉服务端）。实施锚：`punch.rs` 观察采集 / `strict_direct.rs` host accept 臂 / `conn.rs` 工厂注释。
+
 ## 范围与挂起（触发器）
 
 | 项 | 触发器 |
