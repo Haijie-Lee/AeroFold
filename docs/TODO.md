@@ -64,3 +64,5 @@
 | 2026-10-17 | coder 报告骨架/指令档加「应用纪律」必填节（终审评估 E10；T3 报告留痕薄=九份唯一）——流程级，回写 caliber-suite 模板 backlog | caliber-suite 下个模板批 | open |
 | 2026-10-17 | plan 模板 Global Constraints「每任务一个 commit」补例外句「fix-round 修复 commit 不计（引擎 fix-loop 语义）」（终审评估 E11；T2/T4/T7 各 +1 fix commit 字面冲突实证） | plan-forge 下个模板批 | open |
 | 2026-10-17 | 双键乐观回滚交错竞态（T3-M2，计划强制：设置保存快速连点+失败晚到→UI 显示与存档失谐，重挂载自愈；修法=失败回滚改重读 getSettings() 对齐真源） | 下次触碰设置保存链（set_settings/临时密钥刷新回滚面）或用户报开关状态与存档不一致时 | open |
+| 2026-10-18 | 续传腿 pathMetrics 清除缺口（2026-10-18 观测面批 T2 deferred②，Ruling-8 语义裁定+eval Ruling-15 档=TODO）：历史续传（SenderHistoryScreen:131 新 session 发起）加一行 pathMetrics 清除；同 session_id 续传腿（SessionCard:198/autoResume:74/151）不加（重跑选路新帧覆写、同会话语义） | 下批涉前端改动时顺手（彼时双端已重建，T4/T5 构建指纹约束解除） | open |
+| 2026-10-18 | realnet 矩阵补测工位（2026-10-18 观测面批 T5 Ruling-12③ 延期项）：12 行矩阵（2 档×2 方向×3 轮）实得 3 完整失败行+4 次未达传输段；补测前置=①pair 推送延迟/TTL 链（手机 pair→PC offer 窗 156s 迟到）②网络档（跨网段双 NAT 致 direct 不可达，同网段或放行 EIM/EIF）；判据/取证口径沿 realnet-verify.md 步 0，过线=任一方向 path=direct 且 exp mbps ≥2×ctl 同方向 | 环境工位就绪（网络档/推送链裁定后）或下次 realnet 验证批 | open |
