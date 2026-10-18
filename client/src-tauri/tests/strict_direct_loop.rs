@@ -48,7 +48,7 @@ use aerofold_ui_lib::strict_direct::{
     CODE_NAT_SYMMETRIC_BILATERAL, CODE_PUNCH_TIMEOUT, CODE_UDP_BLOCKED,
     REASON_DIRECT_UNAVAILABLE_RELAY, REASON_NO_PEERS, REASON_ZERO_OBSERVED, STRICT_HINT,
 };
-use aerofold_ui_lib::testutil::spawn_ok;
+use aerofold_ui_lib::testutil::{spawn_ok, spawn_one_way_mock, MockAction};
 use aerofold_wire::transfer::{
     decode_chunk, decode_done, decode_hello, encode_ack, encode_bitmap, encode_verify, AckBatch,
     Bitmap, FrameType, Verify,
@@ -1840,4 +1840,125 @@ async fn prefer_fallback_reason_zero_observed_frames() {
     engine.abort();
     let _ = std::fs::remove_dir_all(&src_dir);
     let _ = std::fs::remove_dir_all(&cache_root);
+}
+
+// ---------- T4 回环 harness 三仿真腿（K7；批 2026-10-18-nat-traversal-two-way） ----------
+//
+// 两新腿经 aerofold_ui_lib::testutil 单源消费仿真件（K7 迁移单源化：mock IGD 应答器
+// +单向丢包仿真居 core/src/testutil.rs 恰一份，本 harness 与 core 单测同源）。
+
+/// K7 腿 oneway_loss_dial_known：方向性 drop 注入（A→B 丢——mock 对本端方向零 PUNCH
+/// 发送；B→A 通——回环实通）下 guest race 窗耗尽 Timeout（零观测）→ FPX 读探针 →
+/// 拨 known 候选成链 → Decision::Direct 且 remote = known 候选（T3 核心单测
+/// dial_known_oneway_loss 的组装面对偶——decide_connect_with_sock 公开面执行同一条
+/// 七步代码；mock 不带 pin 面，remote∈known 即等价证据，T5 RF1 同口径）。
+#[tokio::test(flavor = "multi_thread")]
+async fn oneway_loss_dial_known() {
+    let (base, _log) = spawn_ok().await;
+    let session = "sess-t4-oneway";
+    let sid = "t4-oneway-dial-known"; // demux_tag 派生域（opts.sid 与 mock tag 同源）
+    let tag = demux_tag(sid);
+    let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+    let guest_addr = guest_sock.local_addr().expect("guest addr");
+    let opts = StrictOpts {
+        session_id: session.to_string(),
+        sid: sid.to_string(),
+        role: Role::Guest,
+        base_url: base.clone(),
+        device_token: "tok-t4-oneway".to_string(),
+        stun_servers: Vec::new(), // 回环 lan-only（loop 全环判例同款）
+        probe_port: None,         // decide 面无产品应答器（C10 缺席语义）
+    };
+    let (ra, rb) = memory_relay_pair(8192);
+    // 单向丢包仿真（testutil 单源）：bombard=ZERO = host→guest 方向 drop 注入 +
+    // 写先 FPX + Serve（dial-known 接受端）——core 单测 dial_known_oneway_loss 同款
+    let mock_addr = spawn_one_way_mock(
+        tag,
+        Role::Host,
+        guest_addr,
+        Duration::ZERO,
+        Box::into_pin(rb),
+        MockAction::ServeDialKnown,
+    );
+    let rx = take_rx(session);
+    push_peer_candidates(session, t8_lan_cand(mock_addr)).expect("push must succeed");
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let out = tokio::time::timeout(
+        GUARD,
+        decide_connect_with_sock(
+            true,
+            true, // Prefer 档（K4 主场景，core 单测同款）
+            Box::into_pin(ra),
+            opts,
+            rx,
+            Duration::from_millis(1500), // race 窗毫秒级注入（T5 判例同款）→ 必 Timeout
+            &http,
+            Some(guest_sock),
+        ),
+    )
+    .await
+    .expect("dial-known must not hang")
+    .expect("dial-known must establish Decision::Direct");
+    let Decision::Direct(qconn, info, _) = out else {
+        panic!("dial-known must yield Decision::Direct（RF1：非 Relay）");
+    };
+    // 成链证据：remote = known 候选（mock 源）+ outcome = confirmed（握手即双向实通）
+    assert_eq!(
+        qconn.connection().remote_address(),
+        mock_addr,
+        "dial-known 对端 = known 候选（remote∈known 为等价证据）"
+    );
+    assert_eq!(info.outcome, "confirmed", "握手完成 = confirmed 观测口径");
+}
+
+/// K7 腿 no_peers_get_fallback_empty：候选缺席腿——pending 空 + 通道存量空（零推送）
+/// + GET 兜底空（spawn_ok 恒回 {} → CandidatesResponse 形状拒 → 空 Vec 机会式兜底）
+/// → 等待窗耗尽 → Prefer 档 Decision::Relay 且 reason 槽 = no_peers（K3 出口一；
+/// core 单测 reason_no_peers 的 decide 层对偶——run_strict pub(crate) 对集成测试不可
+/// 见，Prefer 回交臂的 reason 槽即同一出口的公开断言面）。
+#[tokio::test(flavor = "multi_thread")]
+async fn no_peers_get_fallback_empty() {
+    let (base, _log) = spawn_ok().await;
+    let session = "sess-t4-nopeers";
+    let opts = StrictOpts {
+        session_id: session.to_string(),
+        sid: SID.to_string(),
+        role: Role::Guest,
+        base_url: base,
+        device_token: "tok-t4-nopeers".to_string(),
+        stun_servers: Vec::new(),
+        probe_port: None,
+    };
+    let rx = take_rx(session); // 持 rx（零推送 = 通道存量空）
+    let (ra, _rb) = memory_relay_pair(8192);
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let out = tokio::time::timeout(
+        GUARD,
+        decide_connect(
+            true,
+            true, // Prefer 档（GC1 闭集内失败句柄回交——no_peers 在 FPX write 前）
+            Box::into_pin(ra),
+            opts,
+            rx,
+            Duration::from_millis(200), // 等待窗毫秒级注入（core 单测同款）
+            &http,
+        ),
+    )
+    .await
+    .expect("no_peers fallback must not hang")
+    .expect("prefer fallback must be Ok");
+    let Decision::Relay(_handle, reason) = out else {
+        panic!("no_peers must yield Decision::Relay（Prefer 档 GC1 闭集内回交）");
+    };
+    assert_eq!(
+        reason,
+        Some(REASON_NO_PEERS),
+        "候选/兜底全空细分 = no_peers（K3 值域）"
+    );
 }
