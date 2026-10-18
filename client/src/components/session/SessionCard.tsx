@@ -4,6 +4,7 @@ import {
   useSessionStore,
   type PrevPoint,
   type Progress,
+  type PathMetrics,
   type RecvProgress,
 } from "../../state/store";
 import DegradeNarrative from "./DegradeNarrative";
@@ -52,6 +53,37 @@ const STRICT_CODE_TEXT: Record<string, string> = {
   punch_timeout: "打洞超时（对端无响应）",
 };
 
+/* K9 徽标句（S2 裁定）：pathMetrics 在场按 path 改显——direct→「直连」，relay→既有
+   中继文案（PATH_LABEL.relay 语义）；缺席→现状面不变（pathType 徽标 / 既有回退词）。
+   消「选路中」与「直连」同屏矛盾：帧恒先于传输帧到达，在场即权威。 */
+function pathBadge(pm: PathMetrics | null, pathType: string | null, fallback: string): string {
+  if (pm !== null) return pm.path === "direct" ? "直连" : PATH_LABEL.relay;
+  return pathType !== null ? (PATH_LABEL[pathType] ?? pathType) : fallback;
+}
+
+/* K9 信息行（模板逐字，数值直接插值禁换算禁伪造）：direct+confirmed / direct+partial /
+   relay（reason==direct_unavailable_relay 加括注，null/其他变体仅「中继」）；
+   punch_timeouts>0 行尾追加超时累计。耗时 null 以「-」占位（K10 diag 同款防御面，
+   confirmed/partial 实际恒有值）；direct+none 无 K9 模板，最小退避裸「直连」。
+   调用方判 null 不渲染（K9：缺席无信息行）。 */
+function pathInfoLine(pm: PathMetrics): string {
+  const punch = pm.punchMs !== null ? String(pm.punchMs) : "-";
+  const fpx = pm.fpxMs !== null ? String(pm.fpxMs) : "-";
+  let line: string;
+  if (pm.path === "direct") {
+    line =
+      pm.outcome === "confirmed"
+        ? `直连 · 打洞 ${punch}ms · FPX ${fpx}ms`
+        : pm.outcome === "partial"
+          ? `直连（单向建链）· 打洞 ${punch}ms · FPX ${fpx}ms`
+          : "直连";
+  } else {
+    line = pm.reason === "direct_unavailable_relay" ? "中继（直连不可用，已回退）" : "中继";
+  }
+  if (pm.punchTimeouts > 0) line += ` · 打洞超时累计 ${pm.punchTimeouts}`;
+  return line;
+}
+
 /* 速率差分（契约 §2.4 十进制兆比特）：Δbytes 来自相邻 progress 帧，Δt 用本地时钟。
    示例锚：Δbytes=1,048,576 跨 1000ms → 8.389 mbps */
 function calcMbps(prev: PrevPoint | null, progress: Progress): number | null {
@@ -82,6 +114,7 @@ export default function SessionCard() {
     resumeHint,
     recvProgress,
     lastSendPaths,
+    pathMetrics,
   } = useSessionStore(
     useShallow((s) => ({
       sessionId: s.sessionId,
@@ -95,6 +128,7 @@ export default function SessionCard() {
       resumeHint: s.resumeHint,
       recvProgress: s.recvProgress,
       lastSendPaths: s.lastSendPaths,
+      pathMetrics: s.pathMetrics,
     })),
   );
   const [cancelling, setCancelling] = useState(false);
@@ -272,7 +306,8 @@ export default function SessionCard() {
         {state === "transferring" && recvProgress && (
           <RecvTransferBody
             recv={recvProgress}
-            pathText={pathType ? (PATH_LABEL[pathType] ?? pathType) : "接收中"}
+            pathText={pathBadge(pathMetrics, pathType, "接收中")}
+            infoLine={pathMetrics !== null ? pathInfoLine(pathMetrics) : null}
           />
         )}
 
@@ -300,9 +335,16 @@ export default function SessionCard() {
             </div>
             <div style={{ marginTop: "var(--space-10)" }}>
               <span className="af-badge af-badge-solid">
-                {pathType ? (PATH_LABEL[pathType] ?? pathType) : "选路中"}
+                {pathBadge(pathMetrics, pathType, "选路中")}
               </span>
             </div>
+            {/* K9 信息行（传输中）：帧在案即渲染（缺席不渲染）；S1 清除点=发起触发位，
+                本行随帧到达出现、随下次发起消失 */}
+            {pathMetrics !== null && (
+              <div className="af-annot" style={{ marginTop: "var(--space-6)" }}>
+                {pathInfoLine(pathMetrics)}
+              </div>
+            )}
           </div>
         )}
 
@@ -366,6 +408,13 @@ export default function SessionCard() {
                     ? "传输失败"
                     : "会话已过期"}
               </b>
+            )}
+            {/* K9 信息行（完成态）：S1 裁定终态臂不清 pathMetrics——本行保留至上会话
+                下次发起（清除点=发起触发位），完成卡路径耗时判读面不灭 */}
+            {pathMetrics !== null && (
+              <div className="af-annot" style={{ marginTop: "var(--space-6)" }}>
+                {pathInfoLine(pathMetrics)}
+              </div>
             )}
             {/* U-R-03 T3（F9）：接收完成卡「打开目录」——open_recv_dir 命令（explorer
                 拉起，壳内 recv 根目录源）；仅接收线（recvProgress 非空）与 Tauri 形态 */}
@@ -473,7 +522,15 @@ export default function SessionCard() {
    速率面在 C-2 载荷无源，禁折算伪造（G 纪律）——呈现总进度（Σ files 分片占比）+
    每文件行（file_id/分片计数/校验态，F14 Record 面）；载荷无文件名/字节面（G4），
    行标签用序号。 */
-function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: string }) {
+function RecvTransferBody({
+  recv,
+  pathText,
+  infoLine,
+}: {
+  recv: RecvProgress;
+  pathText: string;
+  infoLine: string | null;
+}) {
   // 总进度聚合（C-6）：Σ files 分片计数（总进度条唯一数据源；单文件位 file_id/
   // acked_in_file 顶层字段只反映「当前传输文件」，不再作总进度面）
   const entries = Object.entries(recv.files)
@@ -537,6 +594,12 @@ function RecvTransferBody({ recv, pathText }: { recv: RecvProgress; pathText: st
       <div style={{ marginTop: "var(--space-10)" }}>
         <span className="af-badge af-badge-solid">{pathText}</span>
       </div>
+      {/* K9 信息行（接收线传输中）：null 不渲染（缺席无信息行） */}
+      {infoLine !== null && (
+        <div className="af-annot" style={{ marginTop: "var(--space-6)" }}>
+          {infoLine}
+        </div>
+      )}
     </div>
   );
 }

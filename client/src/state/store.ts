@@ -145,6 +145,21 @@ export interface RecvProgress {
   files: Record<number, { acked_in_file: number; total_in_file: number; verified: boolean }>;
 }
 
+/* LAN 路径观测（K8）：path-established 帧的 UI 消费面。字段映射逐字（K7→K8）：
+   punch_ms→punchMs / fpx_ms→fpxMs / punch_timeouts→punchTimeouts，path/outcome/reason
+   原名直传，null 原样传 null。清除点=会话发起触发位（App.tsx sendStart 闸 invoke 前 /
+   AwaitingConsentDialog accept→answerStart 链，S1 裁定）——session-started 与终态臂均
+   不清：帧恒先于 session-started 到达（引擎 spawn 前 emit），彼处清=抹掉新鲜值；完成卡
+   信息行保留至上会话下次发起。 */
+export interface PathMetrics {
+  path: string;
+  outcome: string;
+  punchMs: number | null;
+  fpxMs: number | null;
+  punchTimeouts: number;
+  reason: string | null;
+}
+
 interface SessionStore {
   sessionId: string | null;
   state: SessionPhase;
@@ -180,6 +195,8 @@ interface SessionStore {
   //（A15：暂存清单无 session_id 关联且可被用户随时增删，禁作续传来源）。
   // null = 无快照（按钮不渲染，不留灰按钮）；会话终态 completed/failed/cancelled 清 null。
   lastSendPaths: string[] | null;
+  // LAN 路径观测位（K8，类型见 PathMetrics）：null=无帧（徽标现状回退、信息行不渲染）
+  pathMetrics: PathMetrics | null;
   set: (patch: Partial<Omit<SessionStore, "set">>) => void;
 }
 
@@ -203,6 +220,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   lastRetryAfter: null,
   lastLocalNetHint: false,
   lastEvent: null,
+  pathMetrics: null,
   set: (patch) => set(patch),
 }));
 

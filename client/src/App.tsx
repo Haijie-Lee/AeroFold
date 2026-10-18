@@ -125,6 +125,8 @@ function onSendEventPayload(p: SendEventPayload): void {
   const st = useSessionStore.getState();
   switch (p.type) {
     case "session-started":
+      // K10 会话锚行（T5 端到端耗时差分起点；RFC3339 时间戳由 diag 通道自带）
+      diagTrace("[session] started");
       ackedChunks.clear();
       st.set({
         state: "transferring",
@@ -186,6 +188,8 @@ function onSendEventPayload(p: SendEventPayload): void {
       } else {
         st.set({ state: "failed", lastReason: p.error_code, lastLocalNetHint: false }); // G4：变体名级错误码；hint 仅 sendStart catch 点置位（LAN-02 P1）
       }
+      // K10 会话锚行（T5 端到端耗时差分终点；result 取 report 载荷字段）
+      diagTrace(`[session] done result=${p.result}`);
       break;
     case "usage-report-failed":
       st.set({ lastEvent: { note: `relay-usage 上报失败（${p.session_short}）` } });
@@ -197,6 +201,27 @@ function onSendEventPayload(p: SendEventPayload): void {
       //（session-started/终态/取消已覆盖，零新清除位）
       st.set({ lastReason: p.reason, pathType: "relay" });
       break;
+    case "path-established": {
+      // K7→K8 映射逐字：punch_ms→punchMs / fpx_ms→fpxMs / punch_timeouts→punchTimeouts，
+      // path/outcome/reason 原名直传，null 原样传 null；此臂不清任何既有位（S1：本帧
+      // 先于 session-started 到达，非清除点）
+      st.set({
+        pathMetrics: {
+          path: p.path,
+          outcome: p.outcome,
+          punchMs: p.punch_ms,
+          fpxMs: p.fpx_ms,
+          punchTimeouts: p.punch_timeouts,
+          reason: p.reason,
+        },
+      });
+      // K10 行（T5 判据 grep "[path]"）：数值或 "-"，reason 非 null 尾随
+      diagTrace(
+        `[path] path=${p.path} outcome=${p.outcome} punch_ms=${p.punch_ms ?? "-"} fpx_ms=${p.fpx_ms ?? "-"} timeouts=${p.punch_timeouts}` +
+          (p.reason !== null ? ` reason=${p.reason}` : ""),
+      );
+      break;
+    }
     default:
       break; // file-done / served-from-cache / terminal-cleaned：C-3 表「—」，无 store 动作
   }
@@ -306,6 +331,9 @@ function SendBridge(): null {
         // session-started total_bytes 权威值为准，此处清单现值为最佳先验）
         const estBytes = files.reduce((n, f) => n + f.size, 0);
         if (!(await gateMeteredSend(estBytes))) return;
+        // K8（S1 裁定）：会话发起触发位清 pathMetrics（上会话完成卡信息行保留至此，
+        // 此处发起即清防串屏；计量闸后 invoke 前——取消窗内零副作用）
+        useSessionStore.getState().set({ pathMetrics: null });
         await sendStart({
           session_id: sessionId,
           ticket: relayOffer.ticket,
@@ -370,6 +398,8 @@ function onRecvEventPayload(p: RecvEventPayload): void {
   const st = useSessionStore.getState();
   switch (p.type) {
     case "session-started":
+      // K10 会话锚行（T5 端到端耗时差分起点；RFC3339 时间戳由 diag 通道自带）
+      diagTrace("[session] started");
       st.set({
         state: "transferring",
         recvProgress: {
@@ -476,6 +506,8 @@ function onRecvEventPayload(p: RecvEventPayload): void {
       } else {
         st.set({ state: "failed", lastReason: p.error_code, lastLocalNetHint: false });
       }
+      // K10 会话锚行（终态差分终点；result 取 report 载荷字段）
+      diagTrace(`[session] done result=${p.result}`);
       break;
     case "direct-fallback":
       // C8 降级叙事（T4 F，接收线 send 线同构）：prefer 回退发生——lastReason=变体名级
@@ -483,6 +515,27 @@ function onRecvEventPayload(p: RecvEventPayload): void {
       // 「中继兜底」徽标）；清除点与 lastReason 既有清除点同步
       st.set({ lastReason: p.reason, pathType: "relay" });
       break;
+    case "path-established": {
+      // K7→K8 映射逐字（send 线同构臂）：punch_ms→punchMs / fpx_ms→fpxMs /
+      // punch_timeouts→punchTimeouts，path/outcome/reason 原名直传，null 原样传 null；
+      // 此臂不清任何既有位（S1：本帧先于 session-started 到达，非清除点）
+      st.set({
+        pathMetrics: {
+          path: p.path,
+          outcome: p.outcome,
+          punchMs: p.punch_ms,
+          fpxMs: p.fpx_ms,
+          punchTimeouts: p.punch_timeouts,
+          reason: p.reason,
+        },
+      });
+      // K10 行（T5 判据 grep "[path]"）：数值或 "-"，reason 非 null 尾随
+      diagTrace(
+        `[path] path=${p.path} outcome=${p.outcome} punch_ms=${p.punch_ms ?? "-"} fpx_ms=${p.fpx_ms ?? "-"} timeouts=${p.punch_timeouts}` +
+          (p.reason !== null ? ` reason=${p.reason}` : ""),
+      );
+      break;
+    }
     default:
       break; // protocol-note：无 store 动作（C-2 F8 表「—」臂）
   }

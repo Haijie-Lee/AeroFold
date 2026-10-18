@@ -205,6 +205,9 @@ export default function AwaitingConsentDialog() {
           const { strict_direct: strict, prefer_direct } = await getSettings();
           // sessionId 先落：SessionCard 挂载判据（recv session-started 才置 transferring）
           useSessionStore.getState().set({ sessionId: req.session_id });
+          // K8（S1 裁定）：accept→answerStart 发起触发位清 pathMetrics（上会话完成卡
+          // 信息行保留至此；session-started 臂禁清——帧恒先于 session-started 到达）
+          useSessionStore.getState().set({ pathMetrics: null });
           await answerStart({
             session_id: offer.session_id,
             ticket: offer.ticket,
@@ -365,9 +368,7 @@ export default function AwaitingConsentDialog() {
               )}
               {/* KI-059③：accept 链自动重试进行时提示——渲染点=offerError 同锚展示行；
                   终败落错误行前已清 retryNote，同一时刻两行互斥不并显 */}
-              {retryNote && (
-                <div style={{ color: "var(--color-state-danger)" }}>{retryNote}</div>
-              )}
+              {retryNote && <div style={{ color: "var(--color-state-danger)" }}>{retryNote}</div>}
               {offerError && (
                 <div style={{ color: "var(--color-state-danger)" }}>
                   {/* KI-063②：码面过 CODE_TEXT 映射；RELAY_CONNECT_FAILED 按码判

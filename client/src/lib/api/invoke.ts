@@ -294,7 +294,16 @@ export type SendEventPayload =
     }
   | { type: "send-report"; result: "error"; error_code: string }
   | { type: "usage-report-failed"; session_short: string }
-  | { type: "direct-fallback"; reason: string };
+  | { type: "direct-fallback"; reason: string }
+  | {
+      type: "path-established";
+      path: "direct" | "relay";
+      outcome: "confirmed" | "partial" | "none";
+      punch_ms: number | null;
+      fpx_ms: number | null;
+      punch_timeouts: number;
+      reason: string | null;
+    };
 
 /** 订阅 send-event（Rust 壳 SendEvent 桥；终态 send-report 与 usage-report-failed
     同名事件，T3 状态机消费）。 */
@@ -452,7 +461,16 @@ export type RecvEventPayload =
   | { type: "session-done"; files_verified: number; bytes_total: number }
   | { type: "recv-report"; result: "ok"; files_verified: number; bytes_total: number }
   | { type: "recv-report"; result: "error"; error_code: string }
-  | { type: "direct-fallback"; reason: string };
+  | { type: "direct-fallback"; reason: string }
+  | {
+      type: "path-established";
+      path: "direct" | "relay";
+      outcome: "confirmed" | "partial" | "none";
+      punch_ms: number | null;
+      fpx_ms: number | null;
+      punch_timeouts: number;
+      reason: string | null;
+    };
 
 /** 订阅 recv-event（Rust 壳 RecvEvent 桥；终态 recv-report 同名事件，T3 状态机消费）。 */
 export function onRecvEvent(handler: (p: RecvEventPayload) => void): Promise<UnlistenFn> {
