@@ -19,6 +19,7 @@
 //! 达，串扰不可能发生）；桶生命周期随会话 drain 收口，规模以活跃 strict 会话数为上界。
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -169,12 +170,23 @@ pub const STRICT_HINT: &str = "可关闭严格模式以启用中继兜底";
 /// C8 降级叙事 reason（变体名级，G4：无 sid/无路径）——prefer 回退发生时引擎经事件
 /// 桥发帧的 lastReason 载荷值；TS CODE_TEXT 映射（copy.ts）按此精确字面命中。
 pub const REASON_DIRECT_UNAVAILABLE_RELAY: &str = "direct_unavailable_relay";
+/// K3 punch 失败细分 reason（T3）：值域单点定义（GC5——帧桥 send_engine/recv_answer
+/// 与 K8 diag 消费同串）。K4 帧七键闭集不变、只扩 reason 取值；None = 闭集外出口
+/// （race Io 首错/Confirmed 臂握手败等），帧面回落 direct_unavailable_relay。
+pub const REASON_NO_PEERS: &str = "no_peers";
+/// race 窗尽零观测源（Timeout 出口；含 dial-known 支全程失败——该支根因同为零观测）。
+pub const REASON_ZERO_OBSERVED: &str = "zero_observed";
+/// Partial 观测到但 dial/handshake 败（T5 B 单向建链段全部失败出口）。
+pub const REASON_PARTIAL_DIAL_FAILED: &str = "partial_dial_failed";
 
 /// C8 降级叙事帧构造（T4 F 单源：send_engine/recv_answer 回退臂同用——载荷恒
 /// type+reason 两键，GC4 键集闭；TS SendEventPayload/RecvEventPayload direct-fallback
-/// 变体镜像）。
-pub fn direct_fallback_payload() -> JsonValue {
-    serde_json::json!({ "type": "direct-fallback", "reason": REASON_DIRECT_UNAVAILABLE_RELAY })
+/// 变体镜像）。K3：reason 改由错误结构细分值携入，None（闭集外出口）回落既有变体名。
+pub fn direct_fallback_payload(reason: Option<&'static str>) -> JsonValue {
+    serde_json::json!({
+        "type": "direct-fallback",
+        "reason": reason.unwrap_or(REASON_DIRECT_UNAVAILABLE_RELAY)
+    })
 }
 
 /// 候选 type 闭集（server candidates/store.go 同字面）与 C-2 priority 钉值。
@@ -269,7 +281,10 @@ fn dropped_suffix(dropped: &BTreeMap<&'static str, u64>) -> String {
 /// GC-A 零变更要求默认路径原样续用既有连接）。
 pub enum Decision<C> {
     /// 非严格路径：中继句柄原样交还调用方（T4 run_send 消费，零探测/零上报）。
-    Relay(C),
+    /// T3 K3：二元组第二槽 = 回退触发错误的细分 reason（错误结构 reason 字段透传；
+    /// strict=false 短路臂恒 None）——帧桥 prefer 回退臂装配 direct-fallback /
+    /// path-established relay 帧 reason 时改读本槽（None 回落 direct_unavailable_relay）。
+    Relay(C, Option<&'static str>),
     /// 直连确立：QUIC 连接（Unpin 已证，T4 直接进 run_send；relay 已关闭）+ K1 观测面
     ///（punch/FPX 两段毫秒计时 + outcome）+ K5 映射租约（fix-1 随会话出壳——引擎
     /// 会话闭包持有至收尾显式 release；None = 无映射/闸关。Box = clippy
@@ -281,10 +296,10 @@ pub enum Decision<C> {
     ),
 }
 
-/// 严格直连失败（C-3 逐字三字段 + T4 F 可回退标记）：code ∈ 三分类码闭集；detail 载
-/// 机器可读源错（G4 口径：不含 token/完整身份面）；hint 恒 = STRICT_HINT；
-/// fallback_eligible = GC1 回退闭集标记——**构造处携带**（裁定 1：punch_timeout 在
-/// FPX 前后段同码，禁按错误码事后判别可回退性）。
+/// 严格直连失败（C-3 逐字三字段 + T4 F 可回退标记 + T3 K3 细分 reason）：code ∈
+/// 三分类码闭集；detail 载机器可读源错（G4 口径：不含 token/完整身份面）；hint 恒 =
+/// STRICT_HINT；fallback_eligible = GC1 回退闭集标记——**构造处携带**（裁定 1：
+/// punch_timeout 在 FPX 前后段同码，禁按错误码事后判别可回退性）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrictDirectError {
     pub code: &'static str,
@@ -295,6 +310,12 @@ pub struct StrictDirectError {
     /// 双端 relay 流复位同步——回退安全）；false = FPX write 起失败（闭集外：relay
     /// 流已消费 FPX 帧——prefer 亦报错不回退，句柄随栈 drop 关闭）。
     pub fallback_eligible: bool,
+    /// K3 细分 reason（T3）：K3 三值闭集载体——no_peers / zero_observed /
+    /// partial_dial_failed（[`REASON_NO_PEERS`] 等常量）；None = 闭集外出口（race Io
+    /// 首错、Confirmed 臂握手败等）。帧发射桥 prefer 回退臂读此字段装配 direct-fallback
+    /// 与 path-established relay 帧的 reason（缺省回落 REASON_DIRECT_UNAVAILABLE_RELAY）；
+    /// 随 `Decision::Relay(C, reason)` 二元组出壳（回退臂在场即有错误结构，槽位即桥）。
+    pub reason: Option<&'static str>,
 }
 
 fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
@@ -309,6 +330,22 @@ fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
         // candidates 上报/候选等待/race/identity）+ T5 B Partial 建链失败（GC1 v2
         // 第二支，裁定 3）；FPX 起的其余构造点走 err_after_fpx
         fallback_eligible: true,
+        // 缺省无细分：闭集外出口（udp_blocked 等帧面回落 direct_unavailable_relay）；
+        // K3 三出口经 err_reason 单点携带
+        reason: None,
+    }
+}
+
+/// K3 三出口构造器（T3）：细分 reason 单点携带——三值闭集见 [`REASON_NO_PEERS`]
+/// 等常量；fallback_eligible 语义同 [`err`]（构造处携带，禁事后判别）。
+fn err_reason(
+    code: &'static str,
+    reason: &'static str,
+    detail: impl Into<String>,
+) -> StrictDirectError {
+    StrictDirectError {
+        reason: Some(reason),
+        ..err(code, detail)
     }
 }
 
@@ -392,7 +429,7 @@ where
     C: AsyncRead + AsyncWrite + Unpin + Send,
 {
     if !strict {
-        return Ok(Decision::Relay(relay));
+        return Ok(Decision::Relay(relay, None));
     }
     // 步②前臵：UDP socket bind 0.0.0.0:0（C-2 逐字）；失败 = udp_blocked 判据。
     // seam：Some 时跳过自绑（注入 socket 已绑——候选/进程/QUIC 全链用它）。
@@ -418,7 +455,7 @@ where
         // Strict 模式 / 闭集外失败 → 三码 Err 不变（relay 随栈 drop 关闭，现状语义）。
         // T5 B 单向已落 run_strict 内（GC1 v2 第二支：Partial 建链失败构造携带
         // fallback_eligible=true）——本臂原样接管该失败类，禁重复造回退逻辑
-        Err(e) if prefer && e.fallback_eligible => Ok(Decision::Relay(relay)),
+        Err(e) if prefer && e.fallback_eligible => Ok(Decision::Relay(relay, e.reason)),
         Err(e) => Err(e),
     }
 }
@@ -468,7 +505,9 @@ where
             collected.extend(entry.cands);
         }
     }
-    let mut peers = filter_peers(std::mem::take(&mut collected));
+    // K4：collected 保 Cand 全集至 race（dial-known 支需 kind/priority 元数据——
+    // race 只吃 addr 面，clone 形与 GET 兜底 refilter 同串）
+    let mut peers = filter_peers(collected.clone());
     // D-2 GET 兜底（C4）：drain+并入后 peers 仍空 → GET 对端累计候选恰一次（等待窗
     // 内不轮询——WS 增量路径不动）。回填条目 contains 全值去重并入 collected（与
     // drain 合并同缓冲同口径），refilter 非空即直进 race（等待窗让位）；失败 = warn
@@ -507,16 +546,23 @@ where
             }
         }
         if peers.is_empty() {
-            return Err(err(
+            // K3 出口一：候选/兜底全空 → reason=no_peers（detail 旧串已随细分改写——
+            // T3 验证锚旧串归零）
+            return Err(err_reason(
                 CODE_PUNCH_TIMEOUT,
-                "no viable peer candidates after drain+wait",
+                REASON_NO_PEERS,
+                "no viable peer candidates (drain+wait+get-fallback empty)",
             ));
         }
     }
 
     // 步④：punch race（window 可注入；C-3 映射表：PunchError 变体 → punch_timeout，
     // detail 载 Display 源错）。T5 B 三态（C1/裁定 1）：Confirmed 既有路径；Partial =
-    // 单向观察源在场 → FPX 后进 B 单向建链（裁定 3）；Timeout → punch_timeout 原口径
+    // 单向观察源在场 → FPX 后进 B 单向建链（裁定 3）；Timeout → K3 细分 zero_observed
+    //（guest 且 peers 非空先进 K4 B+ dial-known 支，见 dial_known_after_timeout）。
+    // K4：race 消费 socket（Timeout 支不归还）——本地口先取（dial-known 重绑同口 =
+    // NAT 映射延续 + host observed-pin 兼容）
+    let punch_local_port = tokio_sock.local_addr().map(|a| a.port()).unwrap_or(0);
     let tag = demux_tag(&opts.sid);
     // K1 punch 计时段（Q1 两段并列之一）：race 起跑点起表——候选生成/等待窗不入表
     //（观测口径 = 打洞竞速本身），收束（match 出结果处）停表
@@ -528,13 +574,26 @@ where
                 confirmed_addr,
             }) => (socket, Some(confirmed_addr), Vec::new()),
             Ok(RaceOutcome::Partial { socket, observed }) => (socket, None, observed),
-            // 窗耗尽无合法观察源：punch_timeout 口径不变（fallback_eligible=true——
-            // FPX write 前失败点）
+            // 窗耗尽无合法观察源（K3 出口二）：guest 且 peers 非空 → K4 B+ dial-known
+            //（对已知候选拨号，映射腿/lan/srflx 序，单窗并发上限 2）；失败/host 侧
+            // 恒 err(zero_observed)，fallback_eligible=true（FPX write 前失败点口径）
             Ok(RaceOutcome::Timeout) => {
-                return Err(err(
+                let punch_ms = punch_started.elapsed().as_millis() as u64;
+                if opts.role == Role::Guest {
+                    return dial_known_after_timeout(
+                        relay,
+                        &collected,
+                        punch_local_port,
+                        punch_ms,
+                        portmap_lease,
+                    )
+                    .await;
+                }
+                return Err(err_reason(
                     CODE_PUNCH_TIMEOUT,
+                    REASON_ZERO_OBSERVED,
                     "punch race: window elapsed without observed source",
-                ))
+                ));
             }
             Err(e) => return Err(err(CODE_PUNCH_TIMEOUT, format!("punch race: {e}"))),
         };
@@ -664,8 +723,10 @@ where
         None => {
             let ep =
                 endpoint_from_socket(raced_sock, is_server, peer_fp, &identity).map_err(|e| {
-                    err(
+                    // K3 出口三：Partial 观测后建链段全失败面 → partial_dial_failed
+                    err_reason(
                         CODE_PUNCH_TIMEOUT,
+                        REASON_PARTIAL_DIAL_FAILED,
                         format!("partial punch link: quic endpoint: {e}"),
                     )
                 })?;
@@ -729,13 +790,15 @@ where
                     }
                 }
             };
-            // K6 后缀单点拼装（窗尽/失败收口；零 drop 恒空串）
+            // K6 后缀单点拼装（窗尽/失败收口；零 drop 恒空串）；K3 出口三：全失败面
+            // 携 partial_dial_failed（T5 B 单向建链段 = Partial 观测后 dial/handshake）
             let drops = dropped_suffix(&dropped);
             let conn = match conn {
                 Ok(c) => c,
                 Err(e) => {
-                    return Err(err(
+                    return Err(err_reason(
                         CODE_PUNCH_TIMEOUT,
+                        REASON_PARTIAL_DIAL_FAILED,
                         format!("partial punch link: {e}{drops}"),
                     ))
                 }
@@ -743,14 +806,16 @@ where
             match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await {
                 Ok(Ok(q)) => q,
                 Ok(Err(e)) => {
-                    return Err(err(
+                    return Err(err_reason(
                         CODE_PUNCH_TIMEOUT,
+                        REASON_PARTIAL_DIAL_FAILED,
                         format!("partial punch link: quic stream: {e}"),
                     ))
                 }
                 Err(_) => {
-                    return Err(err(
+                    return Err(err_reason(
                         CODE_PUNCH_TIMEOUT,
+                        REASON_PARTIAL_DIAL_FAILED,
                         "partial punch link: quic stream window elapsed",
                     ))
                 }
@@ -771,6 +836,218 @@ where
         },
         portmap_lease,
     ))
+}
+
+// ---------- T3 K4 B+：dial-known（观测拨号增强，guest Timeout 支） ----------
+
+/// dial-known 并发上限（K4 逐字：同时 2 个 dial；单元断言见
+/// dial_known_concurrency_cap）。
+const DIAL_KNOWN_CONCURRENCY: usize = 2;
+/// 同类型组内取前 2（K4/裁定①：同类型内按地址序去重后取前 2——三组合计上界 6）。
+const DIAL_KNOWN_PER_GROUP: usize = 2;
+
+/// guest race 窗耗尽（Timeout，含零观测）出口的 K4 B+ 支：对**已知候选** dial——
+/// 顺序 portmap 候选→lan→srflx（[`dial_known_candidates`]），并发上限 2
+///（[`dial_first_ok`]），dial 总窗 = HANDSHAKE_WINDOW 单窗（总窗内一次放完/截断，
+/// 禁多波次拖过 host serve 窗）。先完成 QUIC 握手者即用，余者 drop。
+///
+/// FPX 探针序（偏离 R3-F1 先写序的推导留痕）：本支**读探针先行**——guest Timeout
+/// 时对端宿命两分支：host Partial（host 在 race 出口已先写 FPX、正 12s 读待收）或
+/// host Timeout（host 永不写 FPX，prefer 档已回退 relay 数据面）。读探针在两分支
+/// 均不互等（Partial 帧已在管/在途；Timeout 无帧可等），R3-F1 防的「双端先读互等」
+/// 死锁结构性不可达；而先写序会把 39B FPX 帧写进对端已回退的数据流（ack 通道帧头
+/// 即崩，GC4 回退兜底破约）——K4「保留 GC4 回退兜底」只有读探针先行可满足，故本支
+/// 读先于写（契约「FPX 读超时/对端缺席出口一律 err」的失败面恰为读探针两失败形）。
+///
+/// 全部失败出口一律 `err`（fallback_eligible=true，K4：禁 err_after_fpx）+ reason =
+/// zero_observed（K3：该支根因 = 零观测窗尽；partial_dial_failed 按 K3 定义仅限
+/// Partial 观测面）。成功产物的 outcome = "confirmed"（QUIC 握手完成即双向实通——
+/// 观测面诚实口径；race 段毫秒照计入 punch_ms，Q1 两段并列口径不变）。
+///
+/// 拨号 socket 重绑同口（punch 本地口）：portmap 映射与对端 observed-pin 都锚原口，
+/// 同口重绑保两锚（NAT 映射对内转发 + host serve 臂 remote∈observed 放行）；重绑
+/// 失败降级临时口（诚实降级——dial 仍可单腿成立，仅 pin/映射兼容性让位）。
+#[allow(clippy::too_many_arguments)] // 支入口六参 = run_strict 现场产物移交，禁为 lint 凑结构体改面
+async fn dial_known_after_timeout<C>(
+    relay: &mut C,
+    peers: &[Cand],
+    punch_local_port: u16,
+    punch_ms: u64,
+    portmap_lease: Option<portmap::PortmapLease>,
+) -> Result<(QuicConn, DirectInfo, Option<portmap::PortmapLease>), StrictDirectError>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    // ① FPX 读探针（读先行推导见 fn 注）：读超时/对端缺席/非 FPX 帧 = 对端缺席档
+    //（K4：一律 err 禁 err_after_fpx）。读窗 = HANDSHAKE_WINDOW：host Partial 必须
+    // 曾与本端并发 race（skew < punch 窗），其 FPX 帧最迟于本端窗尽后 punch 窗+ε
+    // 在管——5s 窗覆盖全部可达拓扑；纯缺席档窗尽截断（单窗内不放多段）
+    let identity = Identity::generate()
+        .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("identity generate: {e}")))?;
+    let my_fp = identity.fingerprint();
+    let frame_len = fpx_encode(&my_fp).len();
+    let fpx_started = std::time::Instant::now();
+    let mut frame = vec![0u8; frame_len];
+    let peer_fp: [u8; 32] =
+        match tokio::time::timeout(HANDSHAKE_WINDOW, relay.read_exact(&mut frame)).await {
+            Ok(Ok(_)) => fpx_decode(&frame).map_err(|_| {
+                err_reason(
+                    CODE_PUNCH_TIMEOUT,
+                    REASON_ZERO_OBSERVED,
+                    "dial-known fpx probe: peer frame not fpx (peer already fell back)",
+                )
+            })?,
+            // 读超时（缺席档窗尽）/读错（对端 strict 掉线 EOF）同档：err 不禁回退
+            _ => {
+                return Err(err_reason(
+                    CODE_PUNCH_TIMEOUT,
+                    REASON_ZERO_OBSERVED,
+                    "dial-known fpx probe: peer absent or read timeout",
+                ))
+            }
+        };
+    // ② 写己帧补全互镜（host Partial 臂正读待收——对称序在该臂成立）
+    relay.write_all(&fpx_encode(&my_fp)).await.map_err(|e| {
+        err_reason(
+            CODE_PUNCH_TIMEOUT,
+            REASON_ZERO_OBSERVED,
+            format!("dial-known fpx write: {e}"),
+        )
+    })?;
+    let fpx_ms = fpx_started.elapsed().as_millis() as u64;
+
+    // ③ 拨号 socket 同口重绑（fn 注推导）
+    let dial_sock = std::net::UdpSocket::bind(("0.0.0.0", punch_local_port))
+        .or_else(|_| std::net::UdpSocket::bind("0.0.0.0:0"))
+        .map_err(|e| err(CODE_UDP_BLOCKED, format!("dial-known rebind: {e}")))?;
+    let ep = endpoint_from_socket(dial_sock, false, peer_fp, &identity).map_err(|e| {
+        err_reason(
+            CODE_PUNCH_TIMEOUT,
+            REASON_ZERO_OBSERVED,
+            format!("dial-known quic endpoint: {e}"),
+        )
+    })?;
+
+    // ④ 拨号池：候选序 + 并发上限 2 + 总窗单窗（一次放完/截断）；先成先取余者随弃
+    //（quinn Connecting Drop 不伤胜者连接——CONNECTION_CLOSE 独立发于被弃连接）
+    let known = dial_known_candidates(peers);
+    let ep_ref = &ep;
+    let dials: Vec<_> = known
+        .iter()
+        .filter_map(|c| {
+            let addr = SocketAddr::new(c.ip.parse().ok()?, c.port);
+            Some(async move {
+                // 捕 &ep 引用（FnMut 面禁 move——ep 单实例多 dial 共用，endpoint 语义同）
+                match ep_ref.connect(addr, SERVER_NAME) {
+                    // 单 dial 超时 = HANDSHAKE_WINDOW 现值（K4 逐字）——总窗同值兜底截断
+                    Ok(connecting) => tokio::time::timeout(HANDSHAKE_WINDOW, connecting)
+                        .await
+                        .ok()?
+                        .ok(),
+                    Err(_) => None,
+                }
+            })
+        })
+        .collect();
+    let conn = match tokio::time::timeout(
+        HANDSHAKE_WINDOW,
+        dial_first_ok(dials, DIAL_KNOWN_CONCURRENCY, HANDSHAKE_WINDOW),
+    )
+    .await
+    {
+        Ok(Some(conn)) => conn,
+        // 全灭/窗尽（K4 截断口径）：err + zero_observed + 可回退（GC4 兜底保留）
+        _ => {
+            return Err(err_reason(
+                CODE_PUNCH_TIMEOUT,
+                REASON_ZERO_OBSERVED,
+                "dial-known: all known dials failed or window elapsed",
+            ))
+        }
+    };
+    let qconn = match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, true)).await {
+        Ok(Ok(q)) => q,
+        Ok(Err(e)) => {
+            return Err(err_reason(
+                CODE_PUNCH_TIMEOUT,
+                REASON_ZERO_OBSERVED,
+                format!("dial-known quic stream: {e}"),
+            ))
+        }
+        Err(_) => {
+            return Err(err_reason(
+                CODE_PUNCH_TIMEOUT,
+                REASON_ZERO_OBSERVED,
+                "dial-known quic stream window elapsed",
+            ))
+        }
+    };
+    // ⑤ 成功收束：DirectInfo 装配同 run_strict 收束点口径（punch_ms = race 窗段，
+    // fpx_ms = 探针+补写段；outcome = confirmed——握手即双向实通证）
+    Ok((
+        qconn,
+        DirectInfo {
+            punch_ms,
+            fpx_ms,
+            outcome: "confirmed",
+        },
+        portmap_lease,
+    ))
+}
+
+/// K4 dial-known 候选序（裁定①识别法）：priority==PRIORITY_PORTMAP(120) 组最先、
+/// 再 type=lan 组、再 type=ipv4_srflx 组——K2 让映射候选骑 lan/srflx type，只能以
+/// priority 区分；同组内按 (ip,port) 字典序去重后取前 2。合法性闸与 filter_peers
+/// 同串（relay 拒/非 IPv4 拒/type 出闭集拒——两处判据禁漂移，race 面与 dial 面同源）。
+fn dial_known_candidates(peers: &[Cand]) -> Vec<Cand> {
+    let mut portmap_group: Vec<Cand> = Vec::new();
+    let mut lan_group: Vec<Cand> = Vec::new();
+    let mut srflx_group: Vec<Cand> = Vec::new();
+    for c in peers {
+        // 合法性闸（filter_peers 同串）：relay/非 IPv4/闭集外 kind 不可拨
+        if c.kind == KIND_RELAY
+            || !matches!(c.ip.parse::<IpAddr>(), Ok(IpAddr::V4(_)))
+            || (c.kind != KIND_LAN && c.kind != KIND_SRFLX)
+        {
+            continue;
+        }
+        if c.priority == PRIORITY_PORTMAP {
+            portmap_group.push(c.clone());
+        } else if c.kind == KIND_LAN {
+            lan_group.push(c.clone());
+        } else {
+            srflx_group.push(c.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for group in [&mut portmap_group, &mut lan_group, &mut srflx_group] {
+        // 地址序排序 + 相邻去重 = 同组内按地址序去重（K4 逐字）；前 2 截断
+        group.sort_by(|a, b| (&a.ip, a.port).cmp(&(&b.ip, b.port)));
+        group.dedup_by(|a, b| a.ip == b.ip && a.port == b.port);
+        out.extend(group.iter().take(DIAL_KNOWN_PER_GROUP).cloned());
+    }
+    out
+}
+
+/// K4 dial-known 拨号池：cap = 并发上限（buffer_unordered——同 cap 在飞），window =
+/// 总窗单窗（窗尽整体截断，禁多波次）；首个完成 QUIC 握手者即用，其余随流停转
+/// drop。泛型面 = 并发上限断言可注入计数 future（dial_known_concurrency_cap），
+/// 生产调用传 quinn Connecting 映射 future。
+async fn dial_first_ok<Fut, T>(dials: Vec<Fut>, cap: usize, window: Duration) -> Option<T>
+where
+    Fut: Future<Output = Option<T>>,
+{
+    use futures::StreamExt;
+    // Box::pin = 裸 async 块非 Unpin，Next 借用未来需钉住整流（futures pin_project 面）
+    let mut pool = Box::pin(
+        futures::stream::iter(dials)
+            .buffer_unordered(cap)
+            .filter_map(|r| async move { r }),
+    );
+    tokio::time::timeout(window, pool.next())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// std→tokio UDP 转换（from_std 前必须置非阻塞，controller.rs 同序——否则 panic）。
@@ -1564,11 +1841,13 @@ mod tests {
         )
         .await
         .expect("non-strict must be Ok(Relay)");
-        assert!(matches!(out, Decision::Relay(_)), "必须回交 relay 句柄");
+        assert!(matches!(out, Decision::Relay(_, _)), "必须回交 relay 句柄");
         // 句柄回交且连接仍可用：经回交句柄写、对端半读出（duplex 双向通）
-        let Decision::Relay(mut handle) = out else {
+        let Decision::Relay(mut handle, reason_slot) = out else {
             unreachable!("asserted above")
         };
+        // K3：非严格短路臂零错误结构 → 细分槽恒 None（帧面回落既有变体名）
+        assert_eq!(reason_slot, None);
         tokio::io::AsyncWriteExt::write_all(&mut handle, b"ping")
             .await
             .expect("returned relay handle must stay usable");
@@ -2058,10 +2337,13 @@ mod tests {
         )
         .await
         .expect("prefer mode must fall back to relay on race timeout");
-        let Decision::Relay(mut handle) = out else {
+        let Decision::Relay(mut handle, reason_slot) = out else {
             // QuicConn 无 Debug——let-else 而非 expect（⑪ 同手法）
             panic!("prefer mode race timeout must yield Decision::Relay");
         };
+        // K3：Timeout 出口细分 reason 随 Relay 槽位出壳（zero_observed——宿 role=Host，
+        // 无 K4 dial-known 支介入）
+        assert_eq!(reason_slot, Some(REASON_ZERO_OBSERVED));
         // 句柄可发首字节：经回交句柄写、对端半读出（duplex 双向通——闭集内回退的
         // 句柄直接作数据面，裁定 3「禁静默 drop」的实证面）
         tokio::io::AsyncWriteExt::write_all(&mut handle, b"0")
@@ -2215,9 +2497,11 @@ mod tests {
         )
         .await
         .expect("prefer must fall back");
-        let Decision::Relay(mut handle) = out else {
+        let Decision::Relay(mut handle, reason_slot) = out else {
             panic!("prefer mode race timeout must yield Decision::Relay");
         };
+        // K3：宿 role=Host Timeout 出口细分槽 = zero_observed（dial-known 支不介入）
+        assert_eq!(reason_slot, Some(REASON_ZERO_OBSERVED));
         // 失败判定已在 run_strict 内发生——回退动作 = 句柄直发首字节，零虚拟耗时
         let t = tokio::time::Instant::now();
         tokio::io::AsyncWriteExt::write_all(&mut handle, b"0")
@@ -2256,20 +2540,31 @@ mod tests {
             }
         }
         let bridge = std::sync::Arc::new(CaptureBridge(std::sync::Mutex::new(Vec::new())));
-        bridge.emit("send-event", direct_fallback_payload());
+        // K3：None = 闭集外出口回落既有变体名；Some = 细分值直穿（帧面单源核两形）
+        bridge.emit("send-event", direct_fallback_payload(None));
+        bridge.emit(
+            "send-event",
+            direct_fallback_payload(Some(REASON_ZERO_OBSERVED)),
+        );
         let got = bridge.0.lock().unwrap();
-        assert_eq!(got.len(), 1, "恰一帧");
-        assert_eq!(got[0].0, "send-event");
+        assert_eq!(got.len(), 2, "恰两帧（回落形+细分形）");
         assert_eq!(
             got[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY,
-            "reason 精确值 = 变体名级常量"
+            "None 回落 reason 精确值 = 变体名级常量"
         );
-        assert_eq!(got[0].1["type"], "direct-fallback");
         assert_eq!(
-            got[0].1.as_object().expect("payload object").len(),
-            2,
-            "G4 键集闭：恰 type+reason 两键（无 sid/无路径）"
+            got[1].1["reason"], REASON_ZERO_OBSERVED,
+            "Some 细分 reason 精确值直穿（K3 值域）"
         );
+        for (i, frame) in got.iter().enumerate() {
+            assert_eq!(frame.0, "send-event");
+            assert_eq!(frame.1["type"], "direct-fallback");
+            assert_eq!(
+                frame.1.as_object().expect("payload object").len(),
+                2,
+                "G4 键集闭（帧{i}）：恰 type+reason 两键（无 sid/无路径）"
+            );
+        }
     }
 
     // ---------- T5 B 单向建链（lan-direct 批 T5；C1/GC2 + 裁定 3·5·6） ----------
@@ -2287,6 +2582,14 @@ mod tests {
         Serve,
         /// 只做 FPX、建链面不动（Partial 建链失败路径——本端 serve/dial 必超时）
         Idle,
+        /// FPX **写先**（host Partial 臂 race 出口即写 FPX 的真实序——K4 dial-known
+        /// 读探针的对偶互镜）+ accept（dial-known 成功腿的接受端；轰击时长传零 =
+        /// 对本端方向零发送 = 单向丢包仿真，本端 race 必 Timeout）
+        ServeDialKnown,
+        /// FPX 写先互镜完成后建链面不动（dial-known 全灭档——本端拨号窗必整窗超时）
+        IdleDialKnown,
+        /// 对端彻底缺席：不写 FPX、弃 relay 半（dial-known 读探针 EOF/缺席出口）
+        Absent,
     }
 
     /// 单向 mock 对端（裁定 6 fixture 口径）：从自身 punch socket 以相反 role 轰击
@@ -2320,20 +2623,41 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             drop(bomb);
-            // ② FPX：读对端帧（本端先写序——R3-F1 双端对称）→ 回本端帧
+            // ② FPX：缺省读对端帧（本端先写序——R3-F1 双端对称）→ 回本端帧；dial-known
+            // 两变体写先（host Partial 臂 race 出口即写 FPX 的真实序——读探针对偶互镜，
+            // 序推导见 dial_known_after_timeout fn 注）；Absent 全跳（缺席 = 零 FPX 面）
+            let mock_id = Identity::generate().expect("mock identity");
             let frame_len = fpx_encode(&[0u8; 32]).len();
             let mut frame = vec![0u8; frame_len];
-            tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+            let peer_fp = if matches!(action, MockAction::Absent) {
+                [0u8; 32]
+            } else if matches!(
+                action,
+                MockAction::ServeDialKnown | MockAction::IdleDialKnown
+            ) {
+                tokio::io::AsyncWriteExt::write_all(
+                    &mut relay_half,
+                    &fpx_encode(&mock_id.fingerprint()),
+                )
                 .await
-                .expect("mock fpx read");
-            let peer_fp = fpx_decode(&frame).expect("mock fpx decode");
-            let mock_id = Identity::generate().expect("mock identity");
-            tokio::io::AsyncWriteExt::write_all(
-                &mut relay_half,
-                &fpx_encode(&mock_id.fingerprint()),
-            )
-            .await
-            .expect("mock fpx write");
+                .expect("mock fpx write-first");
+                tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+                    .await
+                    .expect("mock fpx read");
+                fpx_decode(&frame).expect("mock fpx decode")
+            } else {
+                tokio::io::AsyncReadExt::read_exact(&mut relay_half, &mut frame)
+                    .await
+                    .expect("mock fpx read");
+                let peer_fp = fpx_decode(&frame).expect("mock fpx decode");
+                tokio::io::AsyncWriteExt::write_all(
+                    &mut relay_half,
+                    &fpx_encode(&mock_id.fingerprint()),
+                )
+                .await
+                .expect("mock fpx write");
+                peer_fp
+            };
             // ③ QUIC 对端动作（与本端步⑥臂互镜；连接在场保持至测试收尾——QuicConn
             // drop 即断，测试断言前置）
             match action {
@@ -2346,6 +2670,23 @@ mod tests {
                         .await
                         .expect("mock handshake");
                     let _q = accept_or_open(conn, true).await.expect("mock open_bi");
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                MockAction::ServeDialKnown => {
+                    // dial-known 接受端 = Serve 臂同形（无 pin 面——pin 过滤是 run_strict
+                    // host 臂语义，mock 为纯对端；guest 拨 known 候选直握手）
+                    let ep =
+                        endpoint_from_socket(sock, true, peer_fp, &mock_id).expect("mock endpoint");
+                    let conn = tokio::time::timeout(Duration::from_secs(5), async {
+                        ep.accept()
+                            .await
+                            .expect("mock incoming")
+                            .await
+                            .expect("mock handshake")
+                    })
+                    .await
+                    .expect("mock accept guard");
+                    let _q = accept_or_open(conn, false).await.expect("mock accept_bi");
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
                 MockAction::Serve => {
@@ -2365,6 +2706,17 @@ mod tests {
                 }
                 MockAction::Idle => {
                     // 建链面不动：持有 relay 半防 premature close，连接永不建立
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                MockAction::IdleDialKnown => {
+                    // FPX 互镜已毕（写先）、建链面不动：socket 持活（dial 可达但永不
+                    // 应答）→ 本端拨号窗整窗超时
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                MockAction::Absent => {
+                    // 对端缺席：弃 relay 半（本端读探针 EOF/缺席）+ 弃 socket（dial 不可达）
+                    drop(relay_half);
+                    drop(sock);
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
             }
@@ -2648,6 +3000,375 @@ mod tests {
         assert!(
             e.fallback_eligible,
             "Partial 建链失败 = GC1 v2 闭集第二支（裁定 3）：标 true 即走 T4 分流"
+        );
+        assert!(
+            e.detail.contains("partial punch link"),
+            "失败点必须落在单向建链段: {}",
+            e.detail
+        );
+    }
+
+    // ---------- T3 K3/K4：reason 细分 + dial-known（B+） ----------
+
+    /// K4 具名测试 dial_known_oneway_loss：回环单向丢包仿真（最小 in-module 版——
+    /// 对端对 guest 方向零发送 = host→guest 丢包档，guest→对端方向回环实通）下 guest
+    /// race 窗耗尽 Timeout（零观测）→ FPX 读探针（对端写先互镜）→ 拨 known 候选成链
+    /// → Decision::Direct 且 remote ∈ known 候选。T1 归因拓扑（手机→PC 实通、PC→手机
+    /// 死）的 dial-known 对冲腿：对端 Partial 在场（写先 FPX + accept）正是该拓扑 host
+    /// 侧形态。对端 mock 不带 pin 面——remote∈known 即等价证据（T5 RF1 同口径）。
+    #[tokio::test]
+    async fn dial_known_oneway_loss() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t3-dk-oneway";
+        let tag = demux_tag(sid);
+        let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+        let guest_addr = guest_sock.local_addr().expect("guest addr");
+        let opts = one_way_opts("sess-t3-dk", &base, sid, Role::Guest);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // 单向丢包仿真：bombard=0（对 guest 零 PUNCH）+ 写先 FPX + Serve
+        let mock_addr = spawn_one_way_mock(
+            tag,
+            Role::Host,
+            guest_addr,
+            Duration::ZERO, // 对本端方向零发送（单向丢包档）——本端 race 必 Timeout
+            Box::into_pin(rb),
+            MockAction::ServeDialKnown,
+        );
+        let rx = take_rx("sess-t3-dk");
+        push_peer_candidates(
+            "sess-t3-dk",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            decide_connect_with_sock(
+                true,
+                true, // Prefer 档（K4 主场景）
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(1500), // race 窗毫秒级注入（T5 判例同款）
+                &crate::rest::http_client_test(),
+                Some(guest_sock),
+            ),
+        )
+        .await
+        .expect("dial-known must not hang")
+        .expect("dial-known must establish Decision::Direct");
+        let Decision::Direct(qconn, info, _) = out else {
+            panic!("dial-known must yield Decision::Direct（RF1：非 Relay）");
+        };
+        // 成链证据：remote = known 候选（mock 源）+ outcome = confirmed（握手即双向实通）
+        assert_eq!(
+            qconn.connection().remote_address(),
+            mock_addr,
+            "dial-known 对端 = known 候选（remote∈known 为等价证据）"
+        );
+        assert_eq!(info.outcome, "confirmed", "握手完成 = confirmed 观测口径");
+    }
+
+    /// K4 具名测试 dial_known_concurrency_cap：拨号池 ≤2 in-flight（==2 证明真并发
+    /// 非串行放大）+ 全灭档整池排干 + 先成先取（成功即返、悬挂者随弃不阻塞收束）。
+    /// 泛型池注入计数 future（生产面 quinn Connecting 映射 future 同型）。
+    #[tokio::test]
+    async fn dial_known_concurrency_cap() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc as StdArc;
+        // —— 全灭档：6 dial（三组各 2 的上界形）×cap2 = 3 波，max in-flight 恰 2 ——
+        let inflight = StdArc::new(AtomicUsize::new(0));
+        let max_seen = StdArc::new(AtomicUsize::new(0));
+        let dials: Vec<_> = (0..6)
+            .map(|_| {
+                let (inflight, max_seen) = (inflight.clone(), max_seen.clone());
+                async move {
+                    let cur = inflight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    inflight.fetch_sub(1, Ordering::SeqCst);
+                    None::<u8>
+                }
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let out = dial_first_ok(dials, DIAL_KNOWN_CONCURRENCY, Duration::from_secs(5)).await;
+        assert!(out.is_none(), "全灭档必须 None");
+        assert_eq!(
+            max_seen.load(Ordering::SeqCst),
+            DIAL_KNOWN_CONCURRENCY,
+            "并发上限恰 2（≤2 契约 + 真并发证——串行实现恒 1 即红）"
+        );
+        assert!(
+            t0.elapsed() >= Duration::from_millis(140),
+            "6 dial×cap2 = 3 波×50ms 下界（窗内排干非放大）, took {:?}",
+            t0.elapsed()
+        );
+        // —— 先成先取档：前两 dial 快败让位，第三 dial 成功即返——悬挂者随弃 ——
+        let dials: Vec<_> = (0..4)
+            .map(|i| async move {
+                match i {
+                    0 | 1 => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        None::<u8>
+                    }
+                    2 => {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        Some(7u8)
+                    }
+                    _ => {
+                        // 悬挂档：cap 槽位在 2/3 完成前未及此——若被启动即证 cap 泄漏
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        None
+                    }
+                }
+            })
+            .collect();
+        let t1 = std::time::Instant::now();
+        let out = dial_first_ok(dials, DIAL_KNOWN_CONCURRENCY, Duration::from_secs(5)).await;
+        assert_eq!(out, Some(7), "先成先取：成功 dial 即用");
+        assert!(
+            t1.elapsed() < Duration::from_secs(2),
+            "成功后即刻收束（悬挂者随弃不阻塞）, took {:?}",
+            t1.elapsed()
+        );
+    }
+
+    /// K3 具名测试 reason_no_peers：候选/兜底全空（drain 空 + GET 兜底返回空集）→
+    /// 等待窗耗尽 → Err 且 reason=no_peers（punch_timeout 码 + fallback_eligible 同口径）。
+    #[tokio::test]
+    async fn reason_no_peers() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        // GET 兜底返回空集 {}（fetch 解析为空 Vec——drain 空与兜底空双段全过）
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let rx = take_rx("sess-t3-np"); // 持 rx（零推送 = 通道存量空）
+        let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        let mut ra = Box::into_pin(ra);
+        let e = match tokio::time::timeout(
+            Duration::from_secs(10),
+            run_strict(
+                std::net::UdpSocket::bind("0.0.0.0:0").expect("punch bind"),
+                &mut ra,
+                strict_opts("sess-t3-np", &base),
+                rx,
+                Duration::from_millis(200), // 等待窗毫秒级注入
+                &crate::rest::http_client_test(),
+            ),
+        )
+        .await
+        .expect("no_peers must not hang")
+        {
+            Err(e) => e,
+            Ok(_) => panic!("empty peers must end in no_peers"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert_eq!(
+            e.reason,
+            Some(REASON_NO_PEERS),
+            "候选/兜底全空细分 = no_peers: {}",
+            e.detail
+        );
+        assert!(
+            e.fallback_eligible,
+            "no_peers = FPX write 前失败点：可回退语义不变（裁定 1）"
+        );
+    }
+
+    /// K3/K4 具名测试 reason_zero_observed：guest race 窗尽零观测 → dial-known 支失败
+    /// → Err 且 reason=zero_observed + **fallback_eligible=true**（K4 契约钉：dial-known
+    /// 支禁 err_after_fpx——GC4 回退兜底必须保留）。双相覆盖 K4 两个具名失败出口：
+    /// ①对端缺席（不写 FPX 弃半——探针 EOF 档）；②FPX 互镜过但建链缺席（写先互镜 +
+    /// socket 持活永不应答——拨号窗整窗超时档）。
+    #[tokio::test]
+    async fn reason_zero_observed() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        // 常驻应答器（spawn_ok）：双相各自一次 candidates POST——spawn_server 单发槽
+        // 位被相① 消耗后相② 报告必失联（实测判例）
+        let (base, _log) = crate::testutil::spawn_ok().await;
+        // —— 相①：对端缺席（探针 EOF 出口）——
+        {
+            let sid = "t3-dk-absent";
+            let tag = demux_tag(sid);
+            let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+            let guest_addr = guest_sock.local_addr().expect("guest addr");
+            let opts = one_way_opts("sess-t3-dk-absent", &base, sid, Role::Guest);
+            let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+            let mock_addr = spawn_one_way_mock(
+                tag,
+                Role::Host,
+                guest_addr,
+                Duration::ZERO,
+                Box::into_pin(rb),
+                MockAction::Absent,
+            );
+            let rx = take_rx("sess-t3-dk-absent");
+            push_peer_candidates(
+                "sess-t3-dk-absent",
+                cands_json(vec![cand(
+                    "lan",
+                    &mock_addr.ip().to_string(),
+                    mock_addr.port(),
+                )]),
+            )
+            .expect("push must succeed");
+            let mut ra = Box::into_pin(ra);
+            let e = match tokio::time::timeout(
+                Duration::from_secs(20),
+                run_strict(
+                    guest_sock,
+                    &mut ra,
+                    opts,
+                    rx,
+                    Duration::from_millis(1500), // race 窗注入 → 必 Timeout（零观测）
+                    &crate::rest::http_client_test(),
+                ),
+            )
+            .await
+            .expect("dial-known absence must not hang")
+            {
+                Err(e) => e,
+                Ok(_) => panic!("absent peer must not establish dial-known"),
+            };
+            assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+            assert_eq!(
+                e.reason,
+                Some(REASON_ZERO_OBSERVED),
+                "dial-known 支根因 = 零观测窗尽（K3 值域——非 partial）: {}",
+                e.detail
+            );
+            assert!(
+                e.fallback_eligible,
+                "K4 契约钉：dial-known 支失败出口禁 err_after_fpx——fallback_eligible=true 才有 GC4 兜底"
+            );
+            assert!(
+                e.detail.contains("dial-known"),
+                "失败点必须落在 dial-known 支: {}",
+                e.detail
+            );
+        }
+        // —— 相②：FPX 互镜过、建链缺席（拨号窗整窗超时出口，HANDSHAKE_WINDOW 实值）——
+        {
+            let sid = "t3-dk-idle";
+            let tag = demux_tag(sid);
+            let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+            let guest_addr = guest_sock.local_addr().expect("guest addr");
+            let opts = one_way_opts("sess-t3-dk-idle", &base, sid, Role::Guest);
+            let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+            let mock_addr = spawn_one_way_mock(
+                tag,
+                Role::Host,
+                guest_addr,
+                Duration::ZERO,
+                Box::into_pin(rb),
+                MockAction::IdleDialKnown,
+            );
+            let rx = take_rx("sess-t3-dk-idle");
+            push_peer_candidates(
+                "sess-t3-dk-idle",
+                cands_json(vec![cand(
+                    "lan",
+                    &mock_addr.ip().to_string(),
+                    mock_addr.port(),
+                )]),
+            )
+            .expect("push must succeed");
+            let mut ra = Box::into_pin(ra);
+            let e = match tokio::time::timeout(
+                Duration::from_secs(20),
+                run_strict(
+                    guest_sock,
+                    &mut ra,
+                    opts,
+                    rx,
+                    Duration::from_millis(1500),
+                    &crate::rest::http_client_test(),
+                ),
+            )
+            .await
+            .expect("dial-known idle must not hang")
+            {
+                Err(e) => e,
+                Ok(_) => panic!("idle peer must not establish dial-known"),
+            };
+            assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+            assert_eq!(
+                e.reason,
+                Some(REASON_ZERO_OBSERVED),
+                "拨号窗尽档细分同 = zero_observed: {}",
+                e.detail
+            );
+            assert!(e.fallback_eligible, "拨号窗尽档可回退语义同钉（K4）");
+        }
+    }
+
+    /// K3 具名测试 reason_partial_dial_failed：Partial 观测到（对端轰击跨 ≥2 轮）但
+    /// observed-dial 失败（对端 Idle 永不应答）→ Err 且 reason=partial_dial_failed
+    ///（K3 定义：Partial 观测到但 dial/handshake 败）+ fallback_eligible=true 不变。
+    #[tokio::test]
+    async fn reason_partial_dial_failed() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_server(vec![(200, "{}".to_string())]).await;
+        let sid = "t3-partial-reason";
+        let tag = demux_tag(sid);
+        let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+        let guest_addr = guest_sock.local_addr().expect("guest addr");
+        let opts = one_way_opts("sess-t3-partial", &base, sid, Role::Guest);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // 轰击 > race 窗（guest 得 Partial 观察源）+ FPX 互镜后 Idle（dial 永不应答）
+        let mock_addr = spawn_one_way_mock(
+            tag,
+            Role::Host,
+            guest_addr,
+            Duration::from_millis(2500),
+            Box::into_pin(rb),
+            MockAction::Idle,
+        );
+        let rx = take_rx("sess-t3-partial");
+        push_peer_candidates(
+            "sess-t3-partial",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let mut ra = Box::into_pin(ra);
+        let e = match tokio::time::timeout(
+            Duration::from_secs(20),
+            run_strict(
+                guest_sock,
+                &mut ra,
+                opts,
+                rx,
+                Duration::from_millis(1500),
+                &crate::rest::http_client_test(),
+            ),
+        )
+        .await
+        .expect("partial dial failure must not hang")
+        {
+            Err(e) => e,
+            Ok(_) => panic!("idle peer must not establish observed-dial"),
+        };
+        assert_eq!(e.code, CODE_PUNCH_TIMEOUT);
+        assert_eq!(
+            e.reason,
+            Some(REASON_PARTIAL_DIAL_FAILED),
+            "Partial 观测到但 dial 败细分 = partial_dial_failed: {}",
+            e.detail
+        );
+        assert!(
+            e.fallback_eligible,
+            "Partial 建链失败 = GC1 v2 第二支：可回退语义不变（裁定 3）"
         );
         assert!(
             e.detail.contains("partial punch link"),

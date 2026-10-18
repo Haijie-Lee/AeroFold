@@ -332,7 +332,7 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
         .expect("host task join");
     let qconn_host = match decision {
         Ok(Decision::Direct(q, _, _)) => q,
-        Ok(Decision::Relay(_)) => panic!("strict=true must never yield Decision::Relay"),
+        Ok(Decision::Relay(_, _)) => panic!("strict=true must never yield Decision::Relay"),
         Err(e) => panic!("decide_connect failed: {e}"),
     };
     let (qconn_guest, mut rb) = tokio::time::timeout(GUARD, guest_task)
@@ -778,10 +778,16 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
     }
 
     // ---- 段二：F 回退腿（T4-M2 指针义务——回退臂本体经真实装配路径执行） ----
-    // 双引擎 Prefer 档：候选 = 静默对端（pending 先推一份，先到引擎步③ drain 得之
-    // → race 3s 窗耗尽 punch_timeout；后到引擎空候选 → GET 兜底 + 等待窗耗尽同码）
+    // 双引擎 Prefer 档：候选 = 不可达地址（pending 先推一份，先到引擎步③ drain 得之
+    // → race 首错 Io 立即 punch_timeout；后到引擎空候选 → GET 兜底 + 等待窗耗尽同码）
     // ——两臂失败点全在 FPX write 前（fallback_eligible=true）→ Decision::Relay 句柄
     // 回交 → C8 emit（SEND/RECV 各恰一帧）→ 真 run_send/run_recv 经 relay 腿续跑。
+    // T3 K3/K4 改锚留痕：①候选由静默对端改不可达地址（0.0.0.0:1 Windows 判例，
+    // punch_candidates_error 同靶）——静默对端形在 guest 先 drain 时会进 K4 dial-known
+    // 支，其读探针会消费回退数据流字节前缀，GC-A 同连接续跑面结构性被破（推导留痕：
+    // drain 序跨引擎不定，任何 FPX 触碰都与本腿回退传输互斥）；不可达候选使双引擎
+    // 失败点恒 pre-FPX，腿义不变。②K3 细分后 drainer reason=None → 帧面回落
+    // direct_unavailable_relay，loser no_peers——drain 序不定，双桥 reason 断言改集合闭。
     {
         let sid = t8_sid("f");
         let session = format!("sess-t8f-{sid}");
@@ -792,9 +798,11 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
         let src = make_source(&src_dir, "t8fb.bin", total);
         let host_dir = t8_identity_dir("t8fh", &rest_base);
         let guest_dir = t8_identity_dir("t8fg", &rest_base);
-        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let silent_addr = silent.local_addr().unwrap();
-        push_peer_candidates(&session, t8_lan_cand(silent_addr)).unwrap();
+        push_peer_candidates(
+            &session,
+            t8_lan_cand("0.0.0.0:1".parse().expect("unroutable cand addr")),
+        )
+        .unwrap();
 
         let s_bridge = T8Bridge::default();
         let r_bridge = T8Bridge::default();
@@ -838,8 +846,10 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
 
         // C8 降级叙事双帧：SEND/RECV 各恰一帧（按 payload type 过滤——桥与引擎
         // BridgeSink 共享，run 任务的 session-started 等事件同桥到达序不定），reason
-        // = 变体名级常量 + G4 键集闭（恰 type+reason 两键，无 sid/无路径）
-        {
+        // 集合闭（T3 K3 改锚：drainer race-Io 无细分 → 回落 direct_unavailable_relay、
+        // loser GET 兜底空 → no_peers；drain 序不定故 per-bridge 二选一，集合恰二值）+
+        // G4 键集闭（恰 type+reason 两键，无 sid/无路径）
+        let (s_reason, r_reason) = {
             let ev = s_bridge.0.lock().unwrap();
             let fb: Vec<_> = ev
                 .iter()
@@ -850,26 +860,40 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
                 1,
                 "SEND 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}"
             );
-            assert_eq!(fb[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY);
             assert_eq!(
                 fb[0].1.as_object().unwrap().len(),
                 2,
                 "G4 键集闭：恰 type+reason 两键"
             );
-        }
+            (
+                fb[0].1["reason"].as_str().expect("reason str").to_string(),
+                {
+                    let ev = r_bridge.0.lock().unwrap();
+                    let fb: Vec<_> = ev
+                        .iter()
+                        .filter(|(e, p)| e == RECV_EVENT && p["type"] == "direct-fallback")
+                        .collect();
+                    assert_eq!(
+                        fb.len(),
+                        1,
+                        "RECV 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}"
+                    );
+                    assert_eq!(fb[0].1.as_object().unwrap().len(), 2, "G4 键集闭");
+                    fb[0].1["reason"].as_str().expect("reason str").to_string()
+                },
+            )
+        };
         {
-            let ev = r_bridge.0.lock().unwrap();
-            let fb: Vec<_> = ev
-                .iter()
-                .filter(|(e, p)| e == RECV_EVENT && p["type"] == "direct-fallback")
-                .collect();
+            let mut got = vec![s_reason, r_reason];
+            got.sort();
             assert_eq!(
-                fb.len(),
-                1,
-                "RECV 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}"
+                got,
+                vec![
+                    REASON_DIRECT_UNAVAILABLE_RELAY.to_string(),
+                    "no_peers".to_string()
+                ],
+                "K3 集合闭：drainer 回落变体名 + loser no_peers（drain 序不定）"
             );
-            assert_eq!(fb[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY);
-            assert_eq!(fb[0].1.as_object().unwrap().len(), 2, "G4 键集闭");
         }
 
         // 回退数据面：真 run_send/run_recv 经 relay 腿续跑（引擎内部 spawn——终态经桥）
@@ -1257,18 +1281,24 @@ fn t1_assert_direct_frame(v: &serde_json::Value, want_outcome: &str, ctx: &str) 
     assert!(v["reason"].is_null(), "{ctx} direct reason 必 null: {v}");
 }
 
-/// K4 relay 形逐字段断言：metrics 双 null；reason 按臂形核对。
-fn t1_assert_relay_frame(v: &serde_json::Value, want_reason: &str, ctx: &str) {
+/// K4 relay 形逐字段断言：metrics 双 null；reason 按臂形核对——空表=null（直通中继
+/// 臂），非空表=集合闭成员（T3 K3 细分后回退触发出口可携细分值，per-bridge 取值以
+/// 集合闭钉值域）。
+fn t1_assert_relay_frame(v: &serde_json::Value, want_reasons: &[&str], ctx: &str) {
     t1_assert_frame_keys(v);
     assert_eq!(v["path"], "relay", "{ctx}");
     assert_eq!(v["outcome"], "none", "{ctx}");
     assert!(v["punch_ms"].is_null(), "{ctx} relay punch_ms 必 null: {v}");
     assert!(v["fpx_ms"].is_null(), "{ctx} relay fpx_ms 必 null: {v}");
     assert!(v["punch_timeouts"].is_number(), "{ctx} 计数数值在场: {v}");
-    if want_reason.is_empty() {
+    if want_reasons.is_empty() {
         assert!(v["reason"].is_null(), "{ctx} reason 必 null: {v}");
     } else {
-        assert_eq!(v["reason"], want_reason, "{ctx}");
+        let got = v["reason"].as_str().expect("reason str");
+        assert!(
+            want_reasons.contains(&got),
+            "{ctx} reason ∈ 集合闭 {want_reasons:?}: {v}"
+        );
     }
 }
 
@@ -1403,9 +1433,14 @@ async fn path_established_frames_all_arms() {
         let src = make_source(&src_dir, "t1b.bin", total);
         let host_dir = t8_identity_dir("t1bh", &rest_base);
         let guest_dir = t8_identity_dir("t1bg", &rest_base);
-        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let silent_addr = silent.local_addr().unwrap();
-        push_peer_candidates(&session, t8_lan_cand(silent_addr)).unwrap();
+        // T3 K3/K4 改锚留痕（F 腿同款推导）：候选改不可达地址——静默对端形在 guest 先
+        // drain 时会进 K4 dial-known 支，读探针消费回退数据流前缀破 GC-A 续跑面；
+        // 不可达候选使双引擎失败点恒 pre-FPX（race 首错 Io / no_peers），腿义不变
+        push_peer_candidates(
+            &session,
+            t8_lan_cand("0.0.0.0:1".parse().expect("unroutable cand addr")),
+        )
+        .unwrap();
 
         let s_bridge = T8Bridge::default();
         let r_bridge = T8Bridge::default();
@@ -1446,11 +1481,21 @@ async fn path_established_frames_all_arms() {
             .expect("leg2 answer guard")
             .expect("answer join")
             .expect("answer_start prefer must fall back");
-        // 双桥各恰一帧 relay/direct_unavailable_relay（K4 relay 形逐字段）
+        // 双桥各恰一帧 relay（K4 relay 形逐字段）；reason 集合闭（T3 K3 改锚：
+        // drainer race-Io 无细分 → 回落 direct_unavailable_relay、loser no_peers，
+        // drain 序不定故 per-bridge 二选一）
         let s_frame = t1_only_path_frame(&s_bridge, SEND_EVENT, "腿②SEND");
-        t1_assert_relay_frame(&s_frame, REASON_DIRECT_UNAVAILABLE_RELAY, "腿②SEND");
+        t1_assert_relay_frame(
+            &s_frame,
+            &[REASON_DIRECT_UNAVAILABLE_RELAY, "no_peers"],
+            "腿②SEND",
+        );
         let r_frame = t1_only_path_frame(&r_bridge, RECV_EVENT, "腿②RECV");
-        t1_assert_relay_frame(&r_frame, REASON_DIRECT_UNAVAILABLE_RELAY, "腿②RECV");
+        t1_assert_relay_frame(
+            &r_frame,
+            &[REASON_DIRECT_UNAVAILABLE_RELAY, "no_peers"],
+            "腿②RECV",
+        );
         // 回退数据面续跑证（relay 腿真跑）
         let report = t8_wait_payload(&s_bridge, "send-report", GUARD).await;
         assert_eq!(report["result"], "ok", "腿② send-report ok: {report}");
@@ -1514,9 +1559,9 @@ async fn path_established_frames_all_arms() {
             .expect("answer join")
             .expect("answer_start relayonly must succeed");
         let s_frame = t1_only_path_frame(&s_bridge, SEND_EVENT, "腿③SEND");
-        t1_assert_relay_frame(&s_frame, "", "腿③SEND");
+        t1_assert_relay_frame(&s_frame, &[], "腿③SEND");
         let r_frame = t1_only_path_frame(&r_bridge, RECV_EVENT, "腿③RECV");
-        t1_assert_relay_frame(&r_frame, "", "腿③RECV");
+        t1_assert_relay_frame(&r_frame, &[], "腿③RECV");
         let report = t8_wait_payload(&s_bridge, "send-report", GUARD).await;
         assert_eq!(report["result"], "ok", "腿③ send-report ok: {report}");
 
