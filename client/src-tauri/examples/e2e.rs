@@ -18,7 +18,9 @@
 //!
 //! 终报 = stdout 单行 JSON：`{"result":"ok|error|blocked-env","mode":"relay|strict|
 //! loop|cross","files":u32,"bytes_total":u64,"duration_millis":u64,"mbps":f64,
-//! "errors":["错误码/变体名"]}`。errors 只取错误码/错误变体名（Io 的 Display 嵌绝对
+//! "errors":["错误码/变体名"],"path":"direct|relay|null","punch_ms":u64|null,
+//! "fpx_ms":u64|null,"punch_timeouts":u64}`。K11 四键仅 selfloop 终报装配实际值，
+//! 其余腿如实 null/0。errors 只取错误码/错误变体名（Io 的 Display 嵌绝对
 //! 路径，禁全文）。blocked-env = register/auth/pair 阶段网络层失败形状（connect
 //! refused/tls handshake/timeout——KI-018b 采样口径）。
 //! G4：日志 sid/ticket 一律 %.8s（ticket 全程不落日志）；key plaintext 仅 receiver
@@ -59,7 +61,8 @@ use aerofold_ui_lib::identity;
 use aerofold_ui_lib::presence::{EventSink, PresenceCore, PresenceInfo, HEARTBEAT_PROD};
 use aerofold_ui_lib::rest::{http_client, RestClient, RestError};
 use aerofold_ui_lib::strict_direct::{
-    decide_connect_with_sock, push_peer_candidates, take_rx, Cand, Decision, StrictOpts,
+    decide_connect_with_sock, punch_timeout_count, push_peer_candidates, take_rx, Cand, Decision,
+    DirectInfo, StrictOpts,
 };
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +107,14 @@ struct Report {
     skipped: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resumed: Option<bool>,
+    // K11 四键（LAN 可观测终报，逐字键名）：键恒在场——path/punch_ms/fpx_ms 未知档
+    // serde 出 null（T4/T5 判据=键在场），punch_timeouts 值源=strict_direct 全局计数
+    // （GC5 单源）；实际值装配仅在 selfloop 两模式终报（plan T3 步 2），loop/cross 腿
+    // 的 path 观测面在 UI K9/K10，此处如实 null。
+    path: Option<&'static str>,
+    punch_ms: Option<u64>,
+    fpx_ms: Option<u64>,
+    punch_timeouts: u64,
 }
 
 /// 吞吐口径：bytes×8 bit / 1024² = Mbit，除以秒（窗为 0 时按 1ms 计防除零）。
@@ -170,7 +181,7 @@ impl Run {
     }
     fn fail(&self, blocked: bool, code: String) -> Report {
         // Run 只收当下计数、无 want 口径——失败路径恒走非 assert 档，retransmit 记 0
-        fail_report(
+        let mut rep = fail_report(
             self.mode,
             blocked,
             code,
@@ -178,7 +189,11 @@ impl Run {
             self.files,
             self.bytes,
             0,
-        )
+        );
+        // K11 值源纪律：punch_timeouts 读全局计数如实累计（GC4 进程级、未打洞档恒 0），
+        // step! 中途失败（含 strict punch_timeout）也键在场且值不归零
+        rep.punch_timeouts = punch_timeout_count();
+        rep
     }
 }
 
@@ -437,6 +452,9 @@ fn relay_send_config() -> SendConfig {
     }
 }
 
+// K11 四键使 Report 过 clippy large_err 阈值（128B）——失败终报按值流转是本件既有
+// 编排形状（step!/Run::fail 同型），Box<Report> 化属纯 churn，局部放行。
+#[allow(clippy::result_large_err)]
 fn require_out(cli: &Cli, mode: &'static str) -> Result<PathBuf, Report> {
     cli.out
         .clone()
@@ -444,6 +462,7 @@ fn require_out(cli: &Cli, mode: &'static str) -> Result<PathBuf, Report> {
         .ok_or_else(|| fail_report(mode, false, "VALIDATION_FAILED".to_string(), 0, 0, 0, 0))
 }
 
+#[allow(clippy::result_large_err)] // 同 require_out：Err=Report 按值流转既有形状
 fn require_mode(cli: &Cli, mode: &'static str) -> Result<bool, Report> {
     match cli.mode.as_str() {
         "relay" => Ok(false),
@@ -787,7 +806,7 @@ async fn strict_leg(
     relay: RelayConn,
     opts: StrictOpts,
     client: reqwest::Client,
-) -> Result<QuicConn, StageErr> {
+) -> Result<(QuicConn, DirectInfo), StageErr> {
     // 本会话候选腿先取（帧走通道缓冲/pending 桶双面，入场顺序无关）
     let rx = take_rx(&opts.session_id);
     match decide_connect_with_sock(
@@ -802,7 +821,8 @@ async fn strict_leg(
     )
     .await
     {
-        Ok(Decision::Direct(q, _)) => Ok(q),
+        // K1 观测面随产物出壳（T1 双参产物）：DirectInfo 供 selfloop 终报 K11 装配
+        Ok(Decision::Direct(q, info)) => Ok((q, info)),
         // strict=true 恒返 Direct（decide_connect_with_sock 契约；防御臂不产出错误码）
         Ok(Decision::Relay(_)) => Err((false, "STRICT_DECIDE_RELAY".to_string())),
         Err(e) => Err((false, e.code.to_string())),
@@ -1034,6 +1054,8 @@ async fn cmd_selfloop(cli: Cli) -> Report {
     );
 
     let t0;
+    // K11 strict 腿观测槽：Direct 臂产出 (punch_ms, fpx_ms)；relay 档恒 None
+    let mut direct_obs: Option<(u64, u64)> = None;
     let (send_res, recv_res) = if strict {
         // strict：候选互喂先挂（对端 decide 步②上报后 GET 即可见）→ 双腿 relay 控制
         // 信道（guest 先 attach=responder，host 后连=initiator，live_smoke 判例同序）
@@ -1088,8 +1110,12 @@ async fn cmd_selfloop(cli: Cli) -> Report {
             probe_port: None,
         };
         let guest_leg = tokio::spawn(strict_leg(guest_ctrl, guest_opts, client.clone()));
-        let host_q = step!(run, strict_leg(host_ctrl, host_opts, client.clone()).await);
-        let guest_q = step!(run, guest_leg.await.expect("guest leg join"));
+        // host 腿 DirectInfo 入 direct_obs（K11 装配源；观测口径同发送侧，T5 取时同侧）。
+        // guest 腿与 host 同连接对镜像，终报不重复出账。
+        let (host_q, host_info) =
+            step!(run, strict_leg(host_ctrl, host_opts, client.clone()).await);
+        direct_obs = Some((host_info.punch_ms, host_info.fpx_ms));
+        let (guest_q, _guest_info) = step!(run, guest_leg.await.expect("guest leg join"));
         drop(feed_h);
         drop(feed_g);
         t0 = Instant::now();
@@ -1178,7 +1204,10 @@ async fn cmd_selfloop(cli: Cli) -> Report {
         let _ = std::fs::remove_dir_all(&host.dir);
     }
     let _ = std::fs::remove_dir_all(&guest.dir);
-    if errors.is_empty() {
+    // K11 两模式终报装配（plan T3 步 2）：strict 按 Decision 实际结果如实填（Direct 臂
+    // →"direct"+双 metrics；strict 腿败走 step! 早退不经此处）；relay 档 direct_obs 恒
+    // None→path="relay"、metrics null（K4 语义 relay 必 None）。punch_timeouts=全局计数。
+    let mut report = if errors.is_empty() {
         ok_report(mode, run.files, run.bytes, retransmit, dur)
     } else {
         Report {
@@ -1192,7 +1221,18 @@ async fn cmd_selfloop(cli: Cli) -> Report {
             errors,
             ..Default::default()
         }
+    };
+    report.path = Some(if direct_obs.is_some() {
+        "direct"
+    } else {
+        "relay"
+    });
+    if let Some((p, f)) = direct_obs {
+        report.punch_ms = Some(p);
+        report.fpx_ms = Some(f);
     }
+    report.punch_timeouts = punch_timeout_count();
+    report
 }
 
 /// `sender`：跨机 host 腿（key = receiver 侧带外所得 plaintext，C-1 交接契约：pair
@@ -1298,7 +1338,8 @@ async fn cmd_sender(cli: Cli) -> Report {
             stun_servers: host_offer.stun_servers.clone(),
             probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
-        let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
+        // cross 腿 K11 不装配（plan T3 步 2 仅 selfloop；path 观测面在 UI K9/K10）
+        let (q, _info) = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         drop(feed);
         t0 = Instant::now();
         run_send(
@@ -1433,7 +1474,8 @@ async fn cmd_sender_resume(cli: Cli) -> Report {
             stun_servers: offer.stun_servers.clone(),
             probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
-        let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
+        // cross 腿 K11 不装配（plan T3 步 2 仅 selfloop；path 观测面在 UI K9/K10）
+        let (q, _info) = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         t0 = Instant::now();
         run_send(
             q,
@@ -1620,7 +1662,8 @@ async fn cmd_receiver(cli: Cli) -> Report {
             stun_servers: guest_offer.stun_servers.clone(),
             probe_port: None, // 回环腿无产品应答器（C10 公告位缺席）
         };
-        let q = step!(run, strict_leg(ctrl, opts, client.clone()).await);
+        // cross 腿 K11 不装配（plan T3 步 2 仅 selfloop；path 观测面在 UI K9/K10）
+        let (q, _info) = step!(run, strict_leg(ctrl, opts, client.clone()).await);
         drop(feed);
         t0 = Instant::now();
         run_recv(
