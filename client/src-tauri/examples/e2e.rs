@@ -19,8 +19,9 @@
 //! 终报 = stdout 单行 JSON：`{"result":"ok|error|blocked-env","mode":"relay|strict|
 //! loop|cross","files":u32,"bytes_total":u64,"duration_millis":u64,"mbps":f64,
 //! "errors":["错误码/变体名"],"path":"direct|relay|null","punch_ms":u64|null,
-//! "fpx_ms":u64|null,"punch_timeouts":u64}`。K11 四键仅 selfloop 终报装配实际值，
-//! 其余腿如实 null/0。errors 只取错误码/错误变体名（Io 的 Display 嵌绝对
+//! "fpx_ms":u64|null,"punch_timeouts":u64}`。punch_timeouts 值源=终报打印点统一读
+//! strict_direct 全局计数（全腿含 cross 一致）；path/punch_ms/fpx_ms 仅 selfloop
+//! 装配实际值，其余腿如实 null。errors 只取错误码/错误变体名（Io 的 Display 嵌绝对
 //! 路径，禁全文）。blocked-env = register/auth/pair 阶段网络层失败形状（connect
 //! refused/tls handshake/timeout——KI-018b 采样口径）。
 //! G4：日志 sid/ticket 一律 %.8s（ticket 全程不落日志）；key plaintext 仅 receiver
@@ -109,8 +110,9 @@ struct Report {
     resumed: Option<bool>,
     // K11 四键（LAN 可观测终报，逐字键名）：键恒在场——path/punch_ms/fpx_ms 未知档
     // serde 出 null（T4/T5 判据=键在场），punch_timeouts 值源=strict_direct 全局计数
-    // （GC5 单源）；实际值装配仅在 selfloop 两模式终报（plan T3 步 2），loop/cross 腿
-    // 的 path 观测面在 UI K9/K10，此处如实 null。
+    // （GC5 单源，终报打印点统一读数、全腿含 cross 一致）；path/punch_ms/fpx_ms
+    // 实际值装配仅在 selfloop 两模式终报（plan T3 步 2），loop/cross 腿的 path
+    // 观测面在 UI K9/K10，此处如实 null。
     path: Option<&'static str>,
     punch_ms: Option<u64>,
     fpx_ms: Option<u64>,
@@ -1750,7 +1752,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let report = match cli.cmd.as_str() {
+    let mut report = match cli.cmd.as_str() {
         "loop" => cmd_loop(cli).await,
         "selfloop" => cmd_selfloop(cli).await,
         "sender" => cmd_sender(cli).await,
@@ -1761,6 +1763,10 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    // punch_timeouts 终值在唯一打印点统一读 K3 全局计数（final-review deferred③）：
+    // ok_report 路径（cross 成功腿）此前为 Default 恒 0，未来加重试/双腿流即静默少报；
+    // 与 Run::fail/selfloop 既有读数同源幂等（cmd 返回后至打印前无新增打洞活动）
+    report.punch_timeouts = punch_timeout_count();
     // 终报唯一 stdout 出口：单行 JSON（schema 见 C-1）
     println!(
         "{}",
