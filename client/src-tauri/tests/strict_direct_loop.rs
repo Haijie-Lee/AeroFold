@@ -46,7 +46,7 @@ use aerofold_ui_lib::send_engine::{start_send, SEND_EVENT};
 use aerofold_ui_lib::strict_direct::{
     decide_connect, decide_connect_with_sock, push_peer_candidates, take_rx, Decision, StrictOpts,
     CODE_NAT_SYMMETRIC_BILATERAL, CODE_PUNCH_TIMEOUT, CODE_UDP_BLOCKED,
-    REASON_DIRECT_UNAVAILABLE_RELAY, STRICT_HINT,
+    REASON_DIRECT_UNAVAILABLE_RELAY, REASON_NO_PEERS, REASON_ZERO_OBSERVED, STRICT_HINT,
 };
 use aerofold_ui_lib::testutil::spawn_ok;
 use aerofold_wire::transfer::{
@@ -332,7 +332,9 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
         .expect("host task join");
     let qconn_host = match decision {
         Ok(Decision::Direct(q, _, _)) => q,
-        Ok(Decision::Relay(_, _)) => panic!("strict=true must never yield Decision::Relay"),
+        Ok(Decision::Relay(_, _)) | Ok(Decision::RelayReplay(_, _)) => {
+            panic!("strict=true must never yield Decision::Relay")
+        }
         Err(e) => panic!("decide_connect failed: {e}"),
     };
     let (qconn_guest, mut rb) = tokio::time::timeout(GUARD, guest_task)
@@ -890,7 +892,7 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
                 got,
                 vec![
                     REASON_DIRECT_UNAVAILABLE_RELAY.to_string(),
-                    "no_peers".to_string()
+                    REASON_NO_PEERS.to_string()
                 ],
                 "K3 集合闭：drainer 回落变体名 + loser no_peers（drain 序不定）"
             );
@@ -1487,13 +1489,13 @@ async fn path_established_frames_all_arms() {
         let s_frame = t1_only_path_frame(&s_bridge, SEND_EVENT, "腿②SEND");
         t1_assert_relay_frame(
             &s_frame,
-            &[REASON_DIRECT_UNAVAILABLE_RELAY, "no_peers"],
+            &[REASON_DIRECT_UNAVAILABLE_RELAY, REASON_NO_PEERS],
             "腿②SEND",
         );
         let r_frame = t1_only_path_frame(&r_bridge, RECV_EVENT, "腿②RECV");
         t1_assert_relay_frame(
             &r_frame,
-            &[REASON_DIRECT_UNAVAILABLE_RELAY, "no_peers"],
+            &[REASON_DIRECT_UNAVAILABLE_RELAY, REASON_NO_PEERS],
             "腿②RECV",
         );
         // 回退数据面续跑证（relay 腿真跑）
@@ -1786,4 +1788,56 @@ async fn path_established_frames_all_arms() {
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&cache_root);
     }
+}
+
+/// F3（Ruling-7）：zero_observed 引擎级帧面闭环——host 侧 prefer + 静默候选 →
+/// race 生产窗 3s 耗尽 Timeout（host 不进 dial-known=无 F1 风险面，单引擎 drain
+/// 序确定）→ 回退 → SEND 桥 direct-fallback 帧与 path-established relay 帧 reason
+/// 恒 zero_observed（decide 层/payload 层各自单测之外的组装链覆盖——错误结构细分
+/// 值与帧面装配的引擎级一致性）。
+#[tokio::test(flavor = "multi_thread")]
+async fn prefer_fallback_reason_zero_observed_frames() {
+    let (rest_base, _rest_log) = spawn_ok().await;
+    let relay = FakeRelay::start_piped().await;
+    let sid = t8_sid("z1");
+    let session = format!("sess-t3z-{sid}");
+    let src_dir = temp_dir("t3z-src");
+    let cache_root = temp_dir("t3z-cache");
+    let src = make_source(&src_dir, "t3z.bin", 13);
+    let host_dir = t8_identity_dir("t3z", &rest_base);
+    // 静默候选（真实绑定只吞不应，t8 段二判例同款——race 必 Timeout 非 Io）
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    push_peer_candidates(&session, t8_lan_cand(silent_addr)).unwrap();
+    let s_bridge = T8Bridge::default();
+    let engine = tokio::spawn(start_send(
+        Arc::new(s_bridge.clone()),
+        t8_dir_of(host_dir.clone()),
+        session,
+        t8_ticket(&sid, "host"),
+        vec![t8_relay_url(&relay)],
+        sid.clone(),
+        None,
+        vec![src.to_string_lossy().into_owned()],
+        cache_root.clone(),
+        false, // Prefer 档（回退主场景）
+        true,
+        Vec::new(),
+    ));
+    // companion 腿并发（piped FakeRelay 配对前置——首腿挂起等次腿，t8 判例；腿即
+    // 弃零消费，失败构造点全在 race 面）
+    let (fb, ()) = tokio::join!(
+        async { t8_wait_payload(&s_bridge, "direct-fallback", GUARD).await },
+        t8_companion_leg(&relay, &sid, "guest"),
+    );
+    assert_eq!(
+        fb["reason"], REASON_ZERO_OBSERVED,
+        "host Timeout 细分随 C8 帧直穿: {fb}"
+    );
+    let frame = t1_only_path_frame(&s_bridge, SEND_EVENT, "F3");
+    t1_assert_relay_frame(&frame, &[REASON_ZERO_OBSERVED], "F3");
+    // 帧面已闭环；run_send 位图等待无对端可收——abort 收束（断言先于终态）
+    engine.abort();
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&cache_root);
 }

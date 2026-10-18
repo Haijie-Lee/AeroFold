@@ -21,9 +21,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
+
+use aerofold_transport::TransportConn;
 
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket, QuicConn};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE, HANDSHAKE_WINDOW};
@@ -276,6 +280,77 @@ fn dropped_suffix(dropped: &BTreeMap<&'static str, u64>) -> String {
     format!(" (dropped: {list})")
 }
 
+/// 字节回放包裹器（T3 fix F1，Ruling-7）：探针消费过的字节在任何回退出口以本载体
+/// 交还数据流——AsyncRead 先吐 prefix 再透传 inner（逐字节等价回放，帧第 0 字节
+/// 完整可解），AsyncWrite/Flush/Shutdown 全透传。禁回退后裸读残流（prefer 互阻
+/// 拓扑帧失步回归的钦定最小修复；plan K4-r1 补条款）。
+pub struct PrefixedConn<C> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: C,
+}
+
+impl<C> PrefixedConn<C> {
+    /// prefix = 探针已消费字节（按消费序原样回放）；inner = 底层流。
+    pub fn new(prefix: Vec<u8>, inner: C) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl<C: AsyncRead + AsyncWrite + Unpin + Send> AsyncRead for PrefixedConn<C> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        // 全字段 Unpin（C: Unpin）——get_mut 后分段：prefix 未吐尽先回放，吐尽透传
+        let this = self.get_mut();
+        if this.pos < this.prefix.len() {
+            let n = buf.remaining().min(this.prefix.len() - this.pos);
+            buf.put_slice(&this.prefix[this.pos..this.pos + n]);
+            this.pos += n;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<C: AsyncRead + AsyncWrite + Unpin + Send> AsyncWrite for PrefixedConn<C> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+impl<C: TransportConn + Unpin + Send> TransportConn for PrefixedConn<C> {
+    fn stats(&self) -> aerofold_transport::ConnStats {
+        self.inner.stats()
+    }
+}
+
+impl PrefixedConn<aerofold_transport_relay::RelayConn> {
+    /// ctrl 优先通道归一转发（SendConn::Relay 槽 F1 统一形装配面）：control_writer 为
+    /// RelayConn 固有法非 trait 面——本转发即槽型归一的唯一触碰点（crates 零改动）。
+    pub(crate) fn control_writer(&self) -> Option<aerofold_transport_relay::ControlWriter> {
+        self.inner.control_writer()
+    }
+}
+
 /// 严格直连决策产物（C-2/F2 Decision 枚举；Relay 变体携带句柄回交——所有权形态：
 /// decide_connect 按值消费 relay，strict=false 与失败路径都必须交代句柄去向，
 /// GC-A 零变更要求默认路径原样续用既有连接）。
@@ -285,6 +360,10 @@ pub enum Decision<C> {
     /// strict=false 短路臂恒 None）——帧桥 prefer 回退臂装配 direct-fallback /
     /// path-established relay 帧 reason 时改读本槽（None 回落 direct_unavailable_relay）。
     Relay(C, Option<&'static str>),
+    /// T3 fix F1（Ruling-7）：dial-known 探针消费过字节的回退出口专用载体——
+    /// PrefixedConn 先回放探针吞掉的前缀再透传底层流（run_recv/run_send 消费面帧
+    /// 同步保持，GC4 回退传输继续可用）。reason 语义同 Relay 槽。
+    RelayReplay(PrefixedConn<C>, Option<&'static str>),
     /// 直连确立：QUIC 连接（Unpin 已证，T4 直接进 run_send；relay 已关闭）+ K1 观测面
     ///（punch/FPX 两段毫秒计时 + outcome）+ K5 映射租约（fix-1 随会话出壳——引擎
     /// 会话闭包持有至收尾显式 release；None = 无映射/闸关。Box = clippy
@@ -316,6 +395,11 @@ pub struct StrictDirectError {
     /// 与 path-established relay 帧的 reason（缺省回落 REASON_DIRECT_UNAVAILABLE_RELAY）；
     /// 随 `Decision::Relay(C, reason)` 二元组出壳（回退臂在场即有错误结构，槽位即桥）。
     pub reason: Option<&'static str>,
+    /// F1（Ruling-7）探针消费字节回放载荷：dial-known 支读探针在 relay 流上消费过的
+    /// 字节按消费序原样随错误上浮——decide_connect_with_sock 回退臂据此以
+    /// [`PrefixedConn`] 回放载体回交（Decision::RelayReplay），空 = 零消费裸回交。
+    /// 字节为流原文（G4 面无 token/身份语义）。
+    pub replay: Vec<u8>,
 }
 
 fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
@@ -333,6 +417,9 @@ fn err(code: &'static str, detail: impl Into<String>) -> StrictDirectError {
         // 缺省无细分：闭集外出口（udp_blocked 等帧面回落 direct_unavailable_relay）；
         // K3 三出口经 err_reason 单点携带
         reason: None,
+        // F1（Ruling-7）：探针消费字节回放载荷——dial-known 支失败出口单点装配
+        //（见 dial_known_after_timeout），缺省空 = 零消费（裸回交）
+        replay: Vec::new(),
     }
 }
 
@@ -454,8 +541,20 @@ where
         // 前零字节消费）→ relay 句柄回交调用方续作数据面（裁定 3：禁静默 drop）；
         // Strict 模式 / 闭集外失败 → 三码 Err 不变（relay 随栈 drop 关闭，现状语义）。
         // T5 B 单向已落 run_strict 内（GC1 v2 第二支：Partial 建链失败构造携带
-        // fallback_eligible=true）——本臂原样接管该失败类，禁重复造回退逻辑
-        Err(e) if prefer && e.fallback_eligible => Ok(Decision::Relay(relay, e.reason)),
+        // fallback_eligible=true）——本臂原样接管该失败类，禁重复造回退逻辑。
+        // F1（Ruling-7）：探针消费过字节（e.replay 非空）→ PrefixedConn 回放载体回交
+        //（Decision::RelayReplay）——回放后数据流字节序复原，run_recv/run_send 帧同
+        // 步保持；零消费出口维持裸回交（GC-A 语义原样）
+        Err(e) if prefer && e.fallback_eligible => {
+            if e.replay.is_empty() {
+                Ok(Decision::Relay(relay, e.reason))
+            } else {
+                Ok(Decision::RelayReplay(
+                    PrefixedConn::new(e.replay, relay),
+                    e.reason,
+                ))
+            }
+        }
         Err(e) => Err(e),
     }
 }
@@ -881,52 +980,84 @@ where
     // ① FPX 读探针（读先行推导见 fn 注）：读超时/对端缺席/非 FPX 帧 = 对端缺席档
     //（K4：一律 err 禁 err_after_fpx）。读窗 = HANDSHAKE_WINDOW：host Partial 必须
     // 曾与本端并发 race（skew < punch 窗），其 FPX 帧最迟于本端窗尽后 punch 窗+ε
-    // 在管——5s 窗覆盖全部可达拓扑；纯缺席档窗尽截断（单窗内不放多段）
+    // 在管——5s 窗覆盖全部可达拓扑；纯缺席档窗尽截断（单窗内不放多段）。
+    // F1（Ruling-7）：手动 read 循环精确计量消费字节（read_exact 被 timeout 掐断时
+    // 已读字节去向不可考——逐字节回放要求精确）；consumed 随支内全部失败出口以
+    // `fail` 单点装配进 StrictDirectError.replay（含探针成功后段——39B 对端帧字节
+    // 已消费，回放载体语义完整）
     let identity = Identity::generate()
         .map_err(|e| err(CODE_PUNCH_TIMEOUT, format!("identity generate: {e}")))?;
     let my_fp = identity.fingerprint();
     let frame_len = fpx_encode(&my_fp).len();
     let fpx_started = std::time::Instant::now();
-    let mut frame = vec![0u8; frame_len];
-    let peer_fp: [u8; 32] =
-        match tokio::time::timeout(HANDSHAKE_WINDOW, relay.read_exact(&mut frame)).await {
-            Ok(Ok(_)) => fpx_decode(&frame).map_err(|_| {
-                err_reason(
-                    CODE_PUNCH_TIMEOUT,
-                    REASON_ZERO_OBSERVED,
-                    "dial-known fpx probe: peer frame not fpx (peer already fell back)",
-                )
-            })?,
-            // 读超时（缺席档窗尽）/读错（对端 strict 掉线 EOF）同档：err 不禁回退
-            _ => {
-                return Err(err_reason(
-                    CODE_PUNCH_TIMEOUT,
-                    REASON_ZERO_OBSERVED,
-                    "dial-known fpx probe: peer absent or read timeout",
-                ))
+    // 支内统一失败构造：探针消费字节随错误携带（F1 回放载体——decision 回退臂据
+    // replay 非空走 RelayReplay/PrefixedConn）
+    let fail = |detail: String, consumed: &[u8]| {
+        let mut e = err_reason(CODE_PUNCH_TIMEOUT, REASON_ZERO_OBSERVED, detail);
+        e.replay = consumed.to_vec();
+        e
+    };
+    let mut consumed: Vec<u8> = Vec::new();
+    let probe_deadline = tokio::time::Instant::now() + HANDSHAKE_WINDOW;
+    let mut scratch = [0u8; 64];
+    loop {
+        if consumed.len() == frame_len {
+            break;
+        }
+        // 读窗上界 = 帧长余量（禁过读——超出 frame_len 的字节必须留在流内由回放
+        // 载体续传，read_exact 语义在此不可用即此因）
+        let want = frame_len - consumed.len();
+        match tokio::time::timeout_at(probe_deadline, relay.read(&mut scratch[..want])).await {
+            Ok(Ok(0)) => {
+                // EOF：对端 strict 掉线/连接亡——已读部分照实回放
+                return Err(fail(
+                    "dial-known fpx probe: peer absent (stream closed)".into(),
+                    &consumed,
+                ));
             }
-        };
+            Ok(Ok(n)) => {
+                consumed.extend_from_slice(&scratch[..n]);
+                continue;
+            }
+            Ok(Err(e)) => {
+                return Err(fail(format!("dial-known fpx probe: read: {e}"), &consumed));
+            }
+            // 窗尽（含部分读超时）：K4 缺席档——consumed 可能 <39（部分读），逐字节回放
+            Err(_) => {
+                return Err(fail(
+                    "dial-known fpx probe: peer absent or read timeout".into(),
+                    &consumed,
+                ));
+            }
+        }
+    }
+    let peer_fp: [u8; 32] = match fpx_decode(&consumed) {
+        Ok(fp) => fp,
+        // not-fpx = 对端已回退且在写数据帧（F1 目标拓扑）——字节必须回放
+        Err(_) => {
+            return Err(fail(
+                "dial-known fpx probe: peer frame not fpx (peer already fell back)".into(),
+                &consumed,
+            ))
+        }
+    };
     // ② 写己帧补全互镜（host Partial 臂正读待收——对称序在该臂成立）
-    relay.write_all(&fpx_encode(&my_fp)).await.map_err(|e| {
-        err_reason(
-            CODE_PUNCH_TIMEOUT,
-            REASON_ZERO_OBSERVED,
-            format!("dial-known fpx write: {e}"),
-        )
-    })?;
+    relay
+        .write_all(&fpx_encode(&my_fp))
+        .await
+        .map_err(|e| fail(format!("dial-known fpx write: {e}"), &consumed))?;
     let fpx_ms = fpx_started.elapsed().as_millis() as u64;
 
     // ③ 拨号 socket 同口重绑（fn 注推导）
     let dial_sock = std::net::UdpSocket::bind(("0.0.0.0", punch_local_port))
         .or_else(|_| std::net::UdpSocket::bind("0.0.0.0:0"))
-        .map_err(|e| err(CODE_UDP_BLOCKED, format!("dial-known rebind: {e}")))?;
-    let ep = endpoint_from_socket(dial_sock, false, peer_fp, &identity).map_err(|e| {
-        err_reason(
-            CODE_PUNCH_TIMEOUT,
-            REASON_ZERO_OBSERVED,
-            format!("dial-known quic endpoint: {e}"),
-        )
-    })?;
+        .map_err(|e| {
+            let mut e = err(CODE_UDP_BLOCKED, format!("dial-known rebind: {e}"));
+            e.replay = consumed.clone();
+            e
+        })?;
+    let ep = endpoint_from_socket(dial_sock, false, peer_fp, &identity)
+        .map_err(|e| fail(format!("dial-known quic endpoint: {e}"), &consumed))?;
 
     // ④ 拨号池：候选序 + 并发上限 2 + 总窗单窗（一次放完/截断）；先成先取余者随弃
     //（quinn Connecting Drop 不伤胜者连接——CONNECTION_CLOSE 独立发于被弃连接）
@@ -958,27 +1089,19 @@ where
         Ok(Some(conn)) => conn,
         // 全灭/窗尽（K4 截断口径）：err + zero_observed + 可回退（GC4 兜底保留）
         _ => {
-            return Err(err_reason(
-                CODE_PUNCH_TIMEOUT,
-                REASON_ZERO_OBSERVED,
-                "dial-known: all known dials failed or window elapsed",
+            return Err(fail(
+                "dial-known: all known dials failed or window elapsed".into(),
+                &consumed,
             ))
         }
     };
     let qconn = match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, true)).await {
         Ok(Ok(q)) => q,
-        Ok(Err(e)) => {
-            return Err(err_reason(
-                CODE_PUNCH_TIMEOUT,
-                REASON_ZERO_OBSERVED,
-                format!("dial-known quic stream: {e}"),
-            ))
-        }
+        Ok(Err(e)) => return Err(fail(format!("dial-known quic stream: {e}"), &consumed)),
         Err(_) => {
-            return Err(err_reason(
-                CODE_PUNCH_TIMEOUT,
-                REASON_ZERO_OBSERVED,
-                "dial-known quic stream window elapsed",
+            return Err(fail(
+                "dial-known quic stream window elapsed".into(),
+                &consumed,
             ))
         }
     };
@@ -3374,6 +3497,103 @@ mod tests {
             e.detail.contains("partial punch link"),
             "失败点必须落在单向建链段: {}",
             e.detail
+        );
+    }
+
+    /// F1 回归判据（Ruling-7）：prefer 互阻拓扑——guest 探针吞掉对端回退后先写的
+    /// 数据流前缀（39B 非 FPX 帧）→ not-fpx 出口回退 → Decision::RelayReplay 载体
+    /// **字节级等式**：回放连接 read_to_end 全量 == 探针前缀 + 对端续写尾（先吐前缀
+    /// 再透传）——即 host 先写的帧从第 0 字节完整可解（run_recv read_frame 5B 头
+    /// 不缺位，帧失步回归被 PrefixedConn 回放消除）。
+    #[tokio::test]
+    async fn probe_replay_prefix_byte_equality() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_ok().await;
+        let sid = "t3f1-replay";
+        let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+        let opts = one_way_opts("sess-t3f1", &base, sid, Role::Guest);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // 静默候选（真实绑定只吞不应 → race Timeout 非 Io——guest 进 dial-known 探针）
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent bind");
+        let silent_addr = silent.local_addr().expect("silent addr");
+        let rx = take_rx("sess-t3f1");
+        push_peer_candidates(
+            "sess-t3f1",
+            cands_json(vec![cand(
+                "lan",
+                &silent_addr.ip().to_string(),
+                silent_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        // 对端回退面脚本：t0 写 39B 非 FPX 帧形前缀（帧头 [len:u32 BE][type:u8]——
+        // run_recv read_frame 解析形，探针必 not-fpx）→ 800ms 后续写尾帧 → 2.5s 后
+        // 弃半（EOF 收束 read_to_end）
+        let prefix: Vec<u8> = {
+            let mut p = vec![0u8; 39];
+            p[0..5].copy_from_slice(&[0x00, 0x00, 0x00, 0x27, 0x01]); // len=39 + 帧型字节（非 FPX 魔数）
+            p
+        };
+        let tail: Vec<u8> = b"peer-fallback-data-frames-after-guest-probe-misfire".to_vec();
+        // 双克隆断后：spawn 闭包持写面副本，主断言面持原件（等式基准不受 move 影响）
+        let mut rb = Box::into_pin(rb);
+        let (spawn_prefix, spawn_tail) = (prefix.clone(), tail.clone());
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            rb.as_mut()
+                .write_all(&spawn_prefix)
+                .await
+                .expect("peer prefix write");
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            rb.as_mut()
+                .write_all(&spawn_tail)
+                .await
+                .expect("peer tail write");
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+        });
+        let out = tokio::time::timeout(
+            Duration::from_secs(15),
+            decide_connect_with_sock(
+                true,
+                true, // Prefer 档——F1 回退主场景
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(400), // race 窗毫秒级注入 → 必 Timeout（零观测）
+                &crate::rest::http_client_test(),
+                Some(guest_sock),
+            ),
+        )
+        .await
+        .expect("replay fallback must not hang")
+        .expect("prefer fallback with replay must be Ok");
+        // 回退载体必为 RelayReplay（探针消费非零）且细分 reason 同步携带
+        let Decision::RelayReplay(conn, reason_slot) = out else {
+            panic!("probe-consumed fallback must yield Decision::RelayReplay（F1 载体）");
+        };
+        assert_eq!(
+            reason_slot,
+            Some(REASON_ZERO_OBSERVED),
+            "探针 not-fpx 出口细分 = zero_observed（K4 支语义）"
+        );
+        // 字节级等式断言（F1 判据本形）：回放连接全流 == 探针前缀 + 对端续写尾
+        let mut got = Vec::new();
+        let mut conn = conn;
+        tokio::io::AsyncReadExt::read_to_end(&mut conn, &mut got)
+            .await
+            .expect("replay conn read_to_end");
+        let mut want = prefix.clone();
+        want.extend_from_slice(&tail);
+        assert_eq!(
+            got, want,
+            "PrefixedConn 回放全流逐字节等式（先吐前缀再透传）"
+        );
+        // 帧同步断言：首 5B = 对端先写帧头原样（run_recv read_frame 第 0 字节起可解）
+        assert_eq!(
+            &got[..5],
+            &prefix[..5],
+            "回放流首帧头逐字节复原（帧失步消除）"
         );
     }
 

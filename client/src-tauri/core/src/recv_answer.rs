@@ -304,8 +304,10 @@ pub fn test_register_session(session_id: &str) -> oneshot::Receiver<()> {
 /// 此枚举统一进 spawn。逐臂代理 AsyncRead/AsyncWrite，两型均 Unpin + Send（RelayConn
 /// 具体类型面已证 / QuicConn Unpin 已证——send_engine SendConn 同判）；枚举仅承载，
 /// 零协议逻辑（GC3）。
+/// T3 fix F1（Ruling-7）：Relay 槽统一为 PrefixedConn<RelayConn> 形——探针回放载体
+/// （RelayReplay 产物）与裸回交归一装配（空前缀层逐字节透明透传，GC-A 等价）。
 enum RecvConn {
-    Relay(RelayConn),
+    Relay(strict_direct::PrefixedConn<RelayConn>),
     Quic(QuicConn),
 }
 
@@ -507,7 +509,8 @@ pub async fn answer_start(
             // T4 F（C3/GC9）：Prefer 档 Relay 臂 = GC1 闭集内失败句柄回交 = 回退成功——
             // 装 Relay 归一枚续用既有 run_recv relay 腿（收尾语义自动=relay 腿）；回退
             // 发生即发 C8 降级叙事帧（裁定 4：lastReason 变体名级，G4 无 sid/无路径）。
-            // T3 K3：reason 改读 Decision::Relay 细分槽（None 闭集外出口回落既有变体名）
+            // T3 K3：reason 改读 Decision::Relay 细分槽（None 闭集外出口回落既有变体名）。
+            // F1：裸回交出口装空前缀层（GC-A 透明等价——Slot 统一形）
             Ok(Decision::Relay(relay_conn, reason_slot)) if prefer_direct && !strict => {
                 bridge.emit(
                     RECV_EVENT,
@@ -519,11 +522,25 @@ pub async fn answer_start(
                 ))) {
                     bridge.emit(RECV_EVENT, v);
                 }
+                RecvConn::Relay(strict_direct::PrefixedConn::new(Vec::new(), relay_conn))
+            }
+            // F1（Ruling-7）：探针回放载体臂——PrefixedConn 先吐探针消费前缀再透传，
+            // run_recv 消费面帧同步保持（回退数据流字节序复原——F1 回归判据面）。帧面同裸臂。
+            Ok(Decision::RelayReplay(relay_conn, reason_slot)) if prefer_direct && !strict => {
+                bridge.emit(
+                    RECV_EVENT,
+                    strict_direct::direct_fallback_payload(reason_slot),
+                );
+                if let Ok(v) = serde_json::to_value(path_established_relay(Some(
+                    reason_slot.unwrap_or(strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY),
+                ))) {
+                    bridge.emit(RECV_EVENT, v);
+                }
                 RecvConn::Relay(relay_conn)
             }
             // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口，
             // FR-8.8 防御不撤；裁定 3 逐字）
-            Ok(Decision::Relay(_, _)) => {
+            Ok(Decision::Relay(_, _)) | Ok(Decision::RelayReplay(_, _)) => {
                 return Err(CmdError::internal("strict decide returned relay"));
             }
             // 三分类码原样出壳：answer_start 命令即 Err（前端弹窗面 catch 消费）。
@@ -539,7 +556,8 @@ pub async fn answer_start(
         if let Ok(v) = serde_json::to_value(path_established_relay(None)) {
             bridge.emit(RECV_EVENT, v);
         }
-        RecvConn::Relay(relay_conn)
+        // F1：裸中继装空前缀层（Slot 统一形——逐字节透明透传，GC-A 等价）
+        RecvConn::Relay(strict_direct::PrefixedConn::new(Vec::new(), relay_conn))
     };
 
     // 先在册后 spawn：answer_start 返回即 running（send_engine R-3 时序判据同款）
