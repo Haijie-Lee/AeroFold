@@ -1032,7 +1032,15 @@ where
         }
     }
     let peer_fp: [u8; 32] = match fpx_decode(&consumed) {
-        Ok(fp) => fp,
+        Ok(fp) => {
+            // N1（Ruling-8）语义分界：FPX 互镜完成 = 39B 已入账控制面流量（双方流位
+            // 均在 post-FPX 边界）——立即清空 consumed，出口⑤-⑨自然携空 replay 走裸
+            // Relay 分流（幽灵回放会使 run_recv 首读 [FPX][HELLO] → AFFP1 头
+            // len≈1.09GB → FrameTooLarge 回退传输腐化）；误吞的数据面字节（decode
+            // 前失败出口）照旧回放
+            consumed.clear();
+            fp
+        }
         // not-fpx = 对端已回退且在写数据帧（F1 目标拓扑）——字节必须回放
         Err(_) => {
             return Err(fail(
@@ -3594,6 +3602,70 @@ mod tests {
             &got[..5],
             &prefix[..5],
             "回放流首帧头逐字节复原（帧失步消除）"
+        );
+    }
+
+    /// N1 回归（Ruling-8）：probe-success 幽灵回放反语义锁——FPX 互镜成功（IdleDialKnown
+    /// 写先互镜）+ 拨号全灭出口经 `decide_connect_with_sock(prefer=true)` 产物必为**裸
+    /// `Decision::Relay`（replay 空）非 RelayReplay**：互镜完成的 39B 已入账控制面流量
+    /// 禁回放（幽灵回放会使 run_recv 首读 [FPX][HELLO] → AFFP1 头 len≈1.09GB →
+    /// FrameTooLarge）。与 `probe_replay_prefix_byte_equality`（not-fpx 出口必须回放）
+    /// 构成对偶双测——两个分支各有牙。
+    #[tokio::test]
+    async fn probe_success_fpx_no_ghost_replay() {
+        let _guard = ROUTE_LOCK.lock().await;
+        reset_routing();
+        let (base, _log) = crate::testutil::spawn_ok().await;
+        let sid = "t3n1-noreplay";
+        let tag = demux_tag(sid);
+        let guest_sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("guest punch bind");
+        let guest_addr = guest_sock.local_addr().expect("guest addr");
+        let opts = one_way_opts("sess-t3n1", &base, sid, Role::Guest);
+        let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
+        // IdleDialKnown：FPX 写先互镜成功 + socket 持活永不应答（拨号窗整窗超时出口）
+        let mock_addr = spawn_one_way_mock(
+            tag,
+            Role::Host,
+            guest_addr,
+            Duration::ZERO,
+            Box::into_pin(rb),
+            MockAction::IdleDialKnown,
+        );
+        let rx = take_rx("sess-t3n1");
+        push_peer_candidates(
+            "sess-t3n1",
+            cands_json(vec![cand(
+                "lan",
+                &mock_addr.ip().to_string(),
+                mock_addr.port(),
+            )]),
+        )
+        .expect("push must succeed");
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            decide_connect_with_sock(
+                true,
+                true, // Prefer 档——N1 出口在回退分流面
+                Box::into_pin(ra),
+                opts,
+                rx,
+                Duration::from_millis(1500), // race 窗注入 → 必 Timeout（零观测）
+                &crate::rest::http_client_test(),
+                Some(guest_sock),
+            ),
+        )
+        .await
+        .expect("probe-success fallback must not hang")
+        .expect("prefer fallback must be Ok");
+        // N1 断言本形：裸 Relay（replay 空）+ zero_observed 细分——模式结构性排除
+        // RelayReplay（幽灵回放回归即在此 panic）
+        let Decision::Relay(_handle, reason_slot) = out else {
+            panic!("probe-success fallback must be bare Decision::Relay（幽灵回放回归）");
+        };
+        assert_eq!(
+            reason_slot,
+            Some(REASON_ZERO_OBSERVED),
+            "拨号全灭出口细分语义不变（K4 支 zero_observed）"
         );
     }
 

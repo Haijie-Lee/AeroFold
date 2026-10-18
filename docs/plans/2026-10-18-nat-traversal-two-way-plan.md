@@ -56,7 +56,7 @@
 | K8 | diag 消费格式 | 沿观测批 K10 行格式（`[path] path=… outcome=… punch_ms=… fpx_ms=… timeouts=… reason=…` 与 `[session]` 锚行、K1 新增 `[portmap]` 行同通道）——**K10 在本 plan 语境=观测批 `.caliber/exec/2026-10-18-lan-path-observability/realnet-verify.md` 所载 diag 契约**，reason 字段值即 K3 值域 | T3（沿用） | T6 判读 |
 | K9 | e2e 终报键集 | 沿观测批 K11 四键（`path`/`punch_ms`/`fpx_ms`/`punch_timeouts`）+既有键集不变——**K11 在本 plan 语境=观测批 e2e JSON 契约** | T4（沿用） | T4 自验 |
 | K7 | 回环仿真腿 | 三新腿型入既有回环 harness：①mock IGD 应答器（SSDP+SOAP 最小面）②单向丢包仿真（A→B 丢、B→A 通）③候选缺席腿（peers 空走 GET 兜底后仍空）；e2e 终报 JSON 键集不变（K11 四键+既有键） | T4 | T4 自验、CI |
-| K4-r1（Ruling-7 补条款，2026-10-18 T3 fix round 1） | FPX 探针字节消费安全 | 探针消费过的字节在任何回退出口必须以字节回放载体交还数据流（`PrefixedConn` 语义：AsyncRead 先吐前缀再透传），禁回退后裸读残流——起因=prefer 互阻拓扑帧失步回归（审查门 F1：host 窗尽即回退写 HELLO，guest 探针吞 39B 前缀→回退→run_recv 帧失步） | T3 `strict_direct.rs::PrefixedConn`+`Decision::RelayReplay` | T3 引擎 SendConn/RecvConn 回退装配、T3 回归测试 `probe_replay_prefix_byte_equality`、T4 |
+| K4-r1（Ruling-7 补条款，2026-10-18 T3 fix round 1；**Ruling-8 修订，2026-10-18 fix round 2，起因=N1 probe-success 幽灵回放**：互镜后回放致 run_recv 首读 [FPX][HELLO]→AFFP1 头 len≈1.09GB→FrameTooLarge） | FPX 探针字节消费安全 | **仅未完成控制交换的消费字节（decode 前失败出口：部分读超时/EOF/not-fpx）**以字节回放载体交还数据流（`PrefixedConn` 语义：AsyncRead 先吐前缀再透传），禁回退后裸读残流；**FPX 互镜完成后消费已入账（39B 控制面流量，双方流位均在 post-FPX 边界），禁回放**——原起因=prefer 互阻拓扑帧失步回归（审查门 F1：host 窗尽即回退写 HELLO，guest 探针吞 39B 前缀→回退→run_recv 帧失步） | T3 `strict_direct.rs::PrefixedConn`+`Decision::RelayReplay` | T3 引擎 SendConn/RecvConn 回退装配、对偶双测 `probe_replay_prefix_byte_equality`（decode 前出口必回放）+`probe_success_fpx_no_ghost_replay`（互镜后出口禁回放）、T4 |
 
 ## 五、任务块
 
