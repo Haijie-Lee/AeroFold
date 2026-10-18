@@ -33,7 +33,7 @@ use aerofold_transport::ConnectOpts;
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
-use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
+use aerofold_transport_quic::punch::{demux_tag, race, RaceOutcome, Role};
 use aerofold_transport_relay::{connect_with_params, Params};
 use aerofold_ui_lib::commands::{register_device_core, session_get_core};
 use aerofold_ui_lib::presence::{EventSink, PresenceCore, PresenceInfo, HEARTBEAT_PROD};
@@ -807,7 +807,10 @@ async fn strict_direct_live() {
         let raced = match race(gsock, tag, Role::Guest, &peers, PUNCH_WINDOW_LIVE).await {
             // T5 B 三态迁移（裁定 1）：live 冒烟只走确认路径——Partial（单向观察源
             // 在场）/Timeout 未确认即 panic，分类口径同 Err 臂（公开面同步）
-            Ok(RaceOutcome::Confirmed { socket, confirmed_addr }) => (socket, confirmed_addr),
+            Ok(RaceOutcome::Confirmed {
+                socket,
+                confirmed_addr,
+            }) => (socket, confirmed_addr),
             Ok(outcome) => {
                 panic!("⑦ guest race 未确认: {outcome:?}（C-3 映射分类码=punch_timeout）")
             }

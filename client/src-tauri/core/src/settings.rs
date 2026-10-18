@@ -418,11 +418,10 @@ mod tests {
         )
         .unwrap();
         let s = load_from(&dir);
-        assert_eq!(s.strict_direct, true, "strict 档精确值 true");
-        assert_eq!(s.prefer_direct, true, "prefer 独立存档精确值 true");
-        assert_eq!(
-            !s.strict_direct && s.prefer_direct,
-            false,
+        assert!(s.strict_direct, "strict 档精确值 true");
+        assert!(s.prefer_direct, "prefer 独立存档精确值 true");
+        assert!(
+            !(!s.strict_direct && s.prefer_direct),
             "strict∧prefer 同真 → 机会回退条件为假 = strict 赢（GC1）"
         );
         fs::remove_dir_all(&dir).ok();
@@ -438,11 +437,10 @@ mod tests {
         )
         .unwrap();
         let s = load_from(&dir);
-        assert_eq!(s.strict_direct, false, "strict 精确值 false");
-        assert_eq!(s.prefer_direct, false, "prefer 精确值 false");
-        assert_eq!(
-            s.strict_direct || s.prefer_direct,
-            false,
+        assert!(!s.strict_direct, "strict 精确值 false");
+        assert!(!s.prefer_direct, "prefer 精确值 false");
+        assert!(
+            !(s.strict_direct || s.prefer_direct),
             "全 false → 无直连解析面 = 纯中继"
         );
         fs::remove_dir_all(&dir).ok();
@@ -456,8 +454,8 @@ mod tests {
         let dir = temp_dir("prefer-missing");
         fs::write(dir.join(SETTINGS_FILE), r#"{"strict_direct":true}"#).unwrap();
         let s = load_from(&dir);
-        assert_eq!(
-            s.prefer_direct, true,
+        assert!(
+            s.prefer_direct,
             "缺 prefer_direct 字段必须补 true（Ruling-5 默认能走就走）"
         );
         // 键名回写核：改值落盘后 JSON 键必须逐字 prefer_direct（防改名/别名漂移）

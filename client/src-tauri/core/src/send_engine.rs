@@ -1489,8 +1489,7 @@ mod tests {
             .map(|_| ()) // RelayConn 无 Debug 派生——unwrap_err 前折叠 Ok 侧（同上判例）
             .unwrap_err();
         assert_eq!(
-            err,
-            "relay connect failed on all 0 endpoints: ",
+            err, "relay connect failed on all 0 endpoints: ",
             "尾错格式逐字不变（契约 C-C）"
         );
     }

@@ -38,7 +38,7 @@ use aerofold_recv::{run_recv, RecvConfig, RecvEvent, RecvEventSink, RecvReport};
 use aerofold_send::{
     build_manifest, run_send, EventSink, MirrorCache, SendConfig, SendEvent, SendReport,
 };
-use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
+use aerofold_transport_quic::punch::{demux_tag, race, RaceOutcome, Role};
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
 use aerofold_ui_lib::recv_answer;
 use aerofold_ui_lib::strict_direct::{

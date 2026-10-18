@@ -27,7 +27,7 @@ use std::time::Duration;
 use aerofold_transport_quic::conn::{accept_or_open, endpoint_from_socket, QuicConn};
 use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE, HANDSHAKE_WINDOW};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
-use aerofold_transport_quic::punch::{demux_tag, race, Role, RaceOutcome};
+use aerofold_transport_quic::punch::{demux_tag, race, RaceOutcome, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -350,7 +350,14 @@ where
     C: AsyncRead + AsyncWrite + Unpin + Send,
 {
     decide_connect_with_sock(
-        strict, prefer, relay, opts, peer_cands_rx, punch_window, http, None,
+        strict,
+        prefer,
+        relay,
+        opts,
+        peer_cands_rx,
+        punch_window,
+        http,
+        None,
     )
     .await
 }
@@ -490,9 +497,10 @@ where
     let punch_started = std::time::Instant::now();
     let (raced_sock, confirmed_addr, partial_observed) =
         match race(tokio_sock, tag, opts.role, &peers, punch_window).await {
-            Ok(RaceOutcome::Confirmed { socket, confirmed_addr }) => {
-                (socket, Some(confirmed_addr), Vec::new())
-            }
+            Ok(RaceOutcome::Confirmed {
+                socket,
+                confirmed_addr,
+            }) => (socket, Some(confirmed_addr), Vec::new()),
             Ok(RaceOutcome::Partial { socket, observed }) => (socket, None, observed),
             // 窗耗尽无合法观察源：punch_timeout 口径不变（fallback_eligible=true——
             // FPX write 前失败点）
@@ -611,10 +619,16 @@ where
             match tokio::time::timeout(HANDSHAKE_WINDOW, accept_or_open(conn, !is_server)).await {
                 Ok(Ok(q)) => q,
                 Ok(Err(e)) => {
-                    return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, format!("quic stream: {e}")))
+                    return Err(err_after_fpx(
+                        CODE_PUNCH_TIMEOUT,
+                        format!("quic stream: {e}"),
+                    ))
                 }
                 Err(_) => {
-                    return Err(err_after_fpx(CODE_PUNCH_TIMEOUT, "quic stream window elapsed"))
+                    return Err(err_after_fpx(
+                        CODE_PUNCH_TIMEOUT,
+                        "quic stream window elapsed",
+                    ))
                 }
             }
         }
@@ -622,9 +636,13 @@ where
         // 顺序不动）；失败构造走 err（fallback_eligible=true，GC1 v2 第二支）——
         // prefer 模式经 T4 臂回交 relay 句柄，strict 模式三码 Err 不变
         None => {
-            let ep = endpoint_from_socket(raced_sock, is_server, peer_fp, &identity).map_err(
-                |e| err(CODE_PUNCH_TIMEOUT, format!("partial punch link: quic endpoint: {e}")),
-            )?;
+            let ep =
+                endpoint_from_socket(raced_sock, is_server, peer_fp, &identity).map_err(|e| {
+                    err(
+                        CODE_PUNCH_TIMEOUT,
+                        format!("partial punch link: quic endpoint: {e}"),
+                    )
+                })?;
             // KI-073（K6）：同 Confirmed 臂——host serve 循环弃因计数，guest 臂零计数
             let mut dropped: BTreeMap<&'static str, u64> = BTreeMap::new();
             // 两臂统一产 io::Error 口径（host 超时=窗耗尽、guest 全灭/窗耗尽同域——
@@ -1648,8 +1666,14 @@ mod tests {
             cands[1].priority, PRIORITY_SRFLX_DEGRADED,
             "port-only 差异：srflx 降值精确值 105（C5 载体）"
         );
-        assert_eq!(cands[1].ip, "203.0.113.7", "srflx IP = 反射映射（首样本）原值");
-        assert_eq!(cands[1].port, 40001, "srflx port = 首样本映射原值（现状钉）");
+        assert_eq!(
+            cands[1].ip, "203.0.113.7",
+            "srflx IP = 反射映射（首样本）原值"
+        );
+        assert_eq!(
+            cands[1].port, 40001,
+            "srflx port = 首样本映射原值（现状钉）"
+        );
     }
 
     /// ⑲ D-3 IP 维正例（GC1 回归钉）：两 mock 反射 IP 不同（port 恒同——隔离 IP
@@ -1682,7 +1706,10 @@ mod tests {
             .expect("单映射不得触发 NAT 判据");
         assert_eq!(cands.len(), 2, "lan + srflx 恰两项");
         assert_eq!(cands[1].kind, "ipv4_srflx");
-        assert_eq!(cands[1].priority, 110, "单映射不降值：srflx 满值（PRIORITY_SRFLX）");
+        assert_eq!(
+            cands[1].priority, 110,
+            "单映射不降值：srflx 满值（PRIORITY_SRFLX）"
+        );
     }
 
     // ---------- D-2：候选 GET 兜底（C4，lan-direct 批 T2） ----------
@@ -1711,11 +1738,9 @@ mod tests {
             ]
         });
         // 响应序 = run_strict HTTP 序：①POST 上报 200 {} → ②GET 兜底 200 Q9
-        let (base, log) = crate::testutil::spawn_server(vec![
-            (200, "{}".to_string()),
-            (200, q9.to_string()),
-        ])
-        .await;
+        let (base, log) =
+            crate::testutil::spawn_server(vec![(200, "{}".to_string()), (200, q9.to_string())])
+                .await;
         let rx = take_rx("sess-get-fb");
         let (ra, _rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
         let http = crate::rest::http_client_test();
@@ -2098,7 +2123,9 @@ mod tests {
         .expect("push must succeed");
         let (ra, rb) = aerofold_transport_quic::testutil::memory_relay_pair(8192);
         let mut rb = Box::into_pin(rb);
-        let http = reqwest::Client::builder().build().expect("no-timeout client");
+        let http = reqwest::Client::builder()
+            .build()
+            .expect("no-timeout client");
         const WINDOW: Duration = Duration::from_millis(300);
         tokio::time::pause();
         let v0 = tokio::time::Instant::now();
@@ -2207,7 +2234,11 @@ mod tests {
         let bomb = tokio::net::UdpSocket::from_std(bomb).expect("mock tokio bomb");
         tokio::spawn(async move {
             // ① 单向形态：只发 PUNCH（role 相反）不收不回 ACK
-            let frame = encode_packet(&PunchPacket { tag, role: mock_role, nonce: 1 });
+            let frame = encode_packet(&PunchPacket {
+                tag,
+                role: mock_role,
+                nonce: 1,
+            });
             let t0 = std::time::Instant::now();
             while t0.elapsed() < bombard {
                 let _ = bomb.send_to(&frame, target).await;
@@ -2243,8 +2274,8 @@ mod tests {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
                 MockAction::Serve => {
-                    let ep = endpoint_from_socket(sock, true, peer_fp, &mock_id)
-                        .expect("mock endpoint");
+                    let ep =
+                        endpoint_from_socket(sock, true, peer_fp, &mock_id).expect("mock endpoint");
                     let conn = tokio::time::timeout(Duration::from_secs(5), async {
                         ep.accept()
                             .await
@@ -2600,7 +2631,11 @@ mod tests {
             let bomb = mock_sock.try_clone().expect("mock clone");
             bomb.set_nonblocking(true).expect("mock nonblocking");
             let bomb = tokio::net::UdpSocket::from_std(bomb).expect("mock tokio bomb");
-            let frame = encode_packet(&PunchPacket { tag, role: Role::Guest, nonce: 1 });
+            let frame = encode_packet(&PunchPacket {
+                tag,
+                role: Role::Guest,
+                nonce: 1,
+            });
             let t0 = std::time::Instant::now();
             while t0.elapsed() < Duration::from_millis(800) {
                 let _ = bomb.send_to(&frame, host_addr).await;
@@ -2647,21 +2682,22 @@ mod tests {
                 handshake_done: false,
                 dropped: false,
             };
-            let connecting = ep.connect(host_addr, SERVER_NAME).expect("rogue connect call");
-            match tokio::time::timeout(Duration::from_secs(3), connecting).await {
-                Ok(Ok(conn)) => {
-                    report.handshake_done = true;
-                    // host 必拒：drop（句柄归零 → quinn implicit_close）→
-                    // close_reason 收敛（2s 界；host 误收异源则连接存活 → 红）
-                    for _ in 0..40 {
-                        if conn.close_reason().is_some() {
-                            report.dropped = true;
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+            let connecting = ep
+                .connect(host_addr, SERVER_NAME)
+                .expect("rogue connect call");
+            // single_match 惯用形（clippy 机械改写，语义冻结）：握手失败/超时落
+            // if-let 外 = 报告 handshake_done=false 兜假绿，原 catch-all 臂等价
+            if let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(3), connecting).await {
+                report.handshake_done = true;
+                // host 必拒：drop（句柄归零 → quinn implicit_close）→
+                // close_reason 收敛（2s 界；host 误收异源则连接存活 → 红）
+                for _ in 0..40 {
+                    if conn.close_reason().is_some() {
+                        report.dropped = true;
+                        break;
                     }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                Ok(Err(_)) | Err(_) => {} // 握手失败/超时：报告 handshake_done=false 兜假绿
             }
             // 报告先行（主断言面消费）、放行门后至（mock 随后 dial 补正向腿）——
             // 顺序不可换：GREEN 面主断言要的证据已齐，mock 只负责 Direct 产物

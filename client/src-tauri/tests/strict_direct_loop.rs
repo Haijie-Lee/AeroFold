@@ -36,7 +36,7 @@ use aerofold_transport_quic::controller::{fpx_decode, fpx_encode, FPX_DEADLINE};
 use aerofold_transport_quic::identity::{Identity, SERVER_NAME};
 use aerofold_transport_quic::punch::{
     decode, demux_tag, encode_ack as encode_punch_ack, encode_packet, race, PunchAck, PunchPacket,
-    Role, RaceOutcome, Wire,
+    RaceOutcome, Role, Wire,
 };
 use aerofold_transport_quic::testutil::{memory_relay_pair, prebound_punch_pair};
 use aerofold_transport_relay::{connect_with_params, fake_relay::FakeRelay, Params};
@@ -44,17 +44,17 @@ use aerofold_ui_lib::identity;
 use aerofold_ui_lib::recv_answer::{answer_start, RECV_EVENT};
 use aerofold_ui_lib::send_engine::{start_send, SEND_EVENT};
 use aerofold_ui_lib::strict_direct::{
-    decide_connect, decide_connect_with_sock, push_peer_candidates, take_rx,
-    CODE_NAT_SYMMETRIC_BILATERAL, CODE_PUNCH_TIMEOUT, CODE_UDP_BLOCKED, Decision,
-    REASON_DIRECT_UNAVAILABLE_RELAY, StrictOpts, STRICT_HINT,
+    decide_connect, decide_connect_with_sock, push_peer_candidates, take_rx, Decision, StrictOpts,
+    CODE_NAT_SYMMETRIC_BILATERAL, CODE_PUNCH_TIMEOUT, CODE_UDP_BLOCKED,
+    REASON_DIRECT_UNAVAILABLE_RELAY, STRICT_HINT,
 };
 use aerofold_ui_lib::testutil::spawn_ok;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use aerofold_wire::transfer::{
     decode_chunk, decode_done, decode_hello, encode_ack, encode_bitmap, encode_verify, AckBatch,
     Bitmap, FrameType, Verify,
 };
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CHUNK_SZ: u32 = 1_048_576;
@@ -292,7 +292,11 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
             .await
             .expect("guest race must confirm");
         // T5 B 三态迁移（裁定 1）：loopback 双向确认 → 必 Confirmed 变体（公开面同步）
-        let RaceOutcome::Confirmed { socket: raced_sock, confirmed_addr } = raced else {
+        let RaceOutcome::Confirmed {
+            socket: raced_sock,
+            confirmed_addr,
+        } = raced
+        else {
             panic!("guest race must confirm");
         };
         // ④ FPX 指纹交换经 relay guest 腿（先写本端 39B 再读对端 39B——R3-F1 同序；
@@ -497,6 +501,7 @@ fn t8_sid(tag: &str) -> String {
 
 /// 身份目录注入：identity.json（device_id 空 = load Corrupt 判据，非空三字段后落盘）
 /// + server_override（AN-10 override 链 = effective_server_base_in_dir 的测试通道，
+///
 /// 目录局部态——env set_var 并行互踩禁用）。
 fn t8_identity_dir(tag: &str, rest_base: &str) -> PathBuf {
     let dir = temp_dir(tag);
@@ -581,10 +586,7 @@ fn t8_lan_cand(addr: SocketAddr) -> serde_json::Value {
 
 /// 轮询 REST 日志取本会话 candidates 上报的 punch 实绑端口（生产 = 对端自 candidates
 /// 帧发现；测试 = REST 日志对偶发现——发现通道消费侧反置，端口承重语义同一）。
-async fn t8_wait_punch_port(
-    rest_log: &aerofold_ui_lib::testutil::Log,
-    session: &str,
-) -> u16 {
+async fn t8_wait_punch_port(rest_log: &aerofold_ui_lib::testutil::Log, session: &str) -> u16 {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let rec = rest_log.lock().unwrap().clone();
@@ -678,7 +680,7 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
                 None,
                 vec![src.to_string_lossy().into_owned()],
                 temp_dir("t8a-cache"),
-                true,  // Strict 档（fail-hard，FR-8.8）
+                true, // Strict 档（fail-hard，FR-8.8）
                 false,
                 vec!["0.0.0.0:1".to_string()],
             ),
@@ -687,7 +689,10 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
         let err = res.expect_err("udp_blocked must fail hard through start_send");
         assert_eq!(err.code, CODE_UDP_BLOCKED);
         assert!(err.message.contains("stun send"), "detail 载源错: {err:?}");
-        assert!(err.message.contains(STRICT_HINT), "hint 并入 message: {err:?}");
+        assert!(
+            err.message.contains(STRICT_HINT),
+            "hint 并入 message: {err:?}"
+        );
     }
 
     // ② nat_symmetric_bilateral：双 mock STUN 反射 IP 不一致（⑧ 判据同构）→
@@ -840,7 +845,11 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
                 .iter()
                 .filter(|(e, p)| e == SEND_EVENT && p["type"] == "direct-fallback")
                 .collect();
-            assert_eq!(fb.len(), 1, "SEND 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}");
+            assert_eq!(
+                fb.len(),
+                1,
+                "SEND 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}"
+            );
             assert_eq!(fb[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY);
             assert_eq!(
                 fb[0].1.as_object().unwrap().len(),
@@ -854,7 +863,11 @@ async fn loop_ring_strict_fallback_and_oneway_legs() {
                 .iter()
                 .filter(|(e, p)| e == RECV_EVENT && p["type"] == "direct-fallback")
                 .collect();
-            assert_eq!(fb.len(), 1, "RECV 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}");
+            assert_eq!(
+                fb.len(),
+                1,
+                "RECV 恰一帧 direct-fallback（回退臂单源 emit）: {fb:?}"
+            );
             assert_eq!(fb[0].1["reason"], REASON_DIRECT_UNAVAILABLE_RELAY);
             assert_eq!(fb[0].1.as_object().unwrap().len(), 2, "G4 键集闭");
         }
@@ -1039,7 +1052,10 @@ async fn confirmed_host_rejects_non_confirmed_source() {
     let peer_addr = peer_sock.local_addr().unwrap();
     let rogue_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let rogue_addr = rogue_sock.local_addr().unwrap();
-    assert_ne!(rogue_addr, peer_addr, "测试自洽：rogue 与 confirmed 源必须异址");
+    assert_ne!(
+        rogue_addr, peer_addr,
+        "测试自洽：rogue 与 confirmed 源必须异址"
+    );
     let (ra, rb) = memory_relay_pair(8192);
     // host_fp 转发道：peer FPX 读得 host 指纹 → 转交 rogue（rogue 无 relay 面，
     // 唯此途得知 pin 值——非 confirmed 源完成 pin 握手的构造关键）
@@ -1088,12 +1104,9 @@ async fn confirmed_host_rejects_non_confirmed_source() {
         let host_fp = fpx_decode(&frame).expect("peer fpx decode");
         let _ = fp_tx.send(host_fp);
         let peer_id = Identity::generate().unwrap();
-        tokio::io::AsyncWriteExt::write_all(
-            &mut relay_half,
-            &fpx_encode(&peer_id.fingerprint()),
-        )
-        .await
-        .expect("peer fpx write");
+        tokio::io::AsyncWriteExt::write_all(&mut relay_half, &fpx_encode(&peer_id.fingerprint()))
+            .await
+            .expect("peer fpx write");
         rogue_gate_rx.await.expect("rogue gate must open");
         let ep = endpoint_from_socket(peer_sock, false, host_fp, &peer_id).expect("peer endpoint");
         let conn = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1117,19 +1130,19 @@ async fn confirmed_host_rejects_non_confirmed_source() {
         let ep = endpoint_from_socket(rogue_sock, false, host_fp, &rogue_id).expect("rogue ep");
         let mut handshake_done = false;
         let mut dropped = false;
-        let connecting = ep.connect(host_addr, SERVER_NAME).expect("rogue connect call");
-        match tokio::time::timeout(Duration::from_secs(3), connecting).await {
-            Ok(Ok(conn)) => {
-                handshake_done = true;
-                for _ in 0..40 {
-                    if conn.close_reason().is_some() {
-                        dropped = true;
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+        let connecting = ep
+            .connect(host_addr, SERVER_NAME)
+            .expect("rogue connect call");
+        // single_match 惯用形（clippy 机械改写，语义冻结）：握手失败/超时 flag 保 false 兜假绿
+        if let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(3), connecting).await {
+            handshake_done = true;
+            for _ in 0..40 {
+                if conn.close_reason().is_some() {
+                    dropped = true;
+                    break;
                 }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            Ok(Err(_)) | Err(_) => {} // 握手失败/超时：flag 保 false 兜假绿
         }
         // 报告先行（主断言面消费）、放行门后至（mock 随后 dial 补正向腿）
         let _ = report_tx.send((handshake_done, dropped));
