@@ -13,7 +13,7 @@
 1. **workspace 测试**（引擎+协议面，cwd=**仓库根**——client/src-tauri 是独立双成员 [workspace]（壳+core，AN-05 起），cd 进去 `--workspace` 只测壳/core 测试、crates 测试零覆盖，彩排 F1）：
    `cargo test --workspace` → 期望 `test result: ok` 全包（当前基线 crates **284 绿 / 22 targets**〔2026-10-17 lan-direct-path-opt 批实测；旧值 279 为滞后〕；零命中陷阱：核对包名行非 `0 passed`）。
 2. **src-tauri 三闸**（cwd=**client/src-tauri**）：
-   `cargo fmt --check -p aerofold-ui -p aerofold-core && cargo clippy --all-targets -- -D warnings && cargo test` → 三连 exit 0（基线 **201 绿**〔2026-10-18 lan-path-observability 批实测：core 185+其余 16 共 9 result 行；旧值 197 为 2026-10-17 批滞后（core 182+其余 15）〕；fmt 必须 `-p` 双包显式选——`--all` 会爬根 workspace 吞 crates 既往面。计数口径陷阱：管道过滤 grep 测试名含 "error" 的行会占 head 名额截掉尾部 result 行致总数少算——count 用 `grep -c "^test result:"`+全量日志，勿 head 截断）。附加 core 闸：`grep -rn "tauri::\|AppHandle\|use tauri" ../core/src/ | wc -l` → `0`（aerofold-core 零平台符号，AN-05 GC-N3）。
+   `cargo fmt --check -p aerofold-ui -p aerofold-core && cargo clippy --all-targets -- -D warnings && cargo test` → 三连 exit 0（基线 **221 绿**〔2026-10-19 nat-traversal-two-way 终审实测：core 202+其余 19（ui_lib 4+answer_interop 4+live_smoke 3+probe_interop 1+strict_direct_loop 7）共 9 result 行，9 result rows 口径不变；旧值 201 为 2026-10-18 lan-path-observability 批滞后（core 185+其余 16）〕；fmt 必须 `-p` 双包显式选——`--all` 会爬根 workspace 吞 crates 既往面。计数口径陷阱：管道过滤 grep 测试名含 "error" 的行会占 head 名额截掉尾部 result 行致总数少算——count 用 `grep -c "^test result:"`+全量日志，勿 head 截断）。附加 core 闸：`grep -rn "tauri::\|AppHandle\|use tauri" ../core/src/ | wc -l` → `0`（aerofold-core 零平台符号，AN-05 GC-N3）。
 3. **e2e 记忆对**（引擎正确性，cwd=**client/src-tauri**）：
    `cargo run --example e2e loop --out /tmp/e2e-out` → 终报单行 JSON `"result":"ok"`。
 4. **AC 验收面**（cwd=**仓库根**）：
