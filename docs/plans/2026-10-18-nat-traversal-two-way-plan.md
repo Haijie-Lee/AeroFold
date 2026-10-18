@@ -123,7 +123,7 @@ Interfaces：Consumes=K3/K4/K7；Produces=测试资产+e2e 证据。
 1. 桌面：`cd client && npm run tauri build`（产物 aerofold-ui.exe；`df -h /f` ≥10G 先行，GC9）；安装+启动。
 2. Android：构建+安装（命令逐步=`docs/runbooks/android-build-deploy.md`〔该件含 tauri android universal APK 出包链，NDK 28.1 锚〕；`MSYS_NO_PATHCONV=1` 前缀 adb〔an02 事实 12〕；universal APK 双 ABI）。
 3. 版本断言：两端指纹记录（exe 尺寸/mtime、APK sha256、versionCode/lastUpdateTime）供 T6 步 0。
-Interfaces：Consumes=T2-T4 产物、观测批 T4 指纹法（`.caliber/exec/2026-10-18-lan-path-observability/task-4-report.md`，跨批引用带前缀）；Produces=部署指纹表（task 报告内）。diag 路径锚（彩排 ④-2）：桌面=`%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log`；Android=`/data/data/com.aerofold.app/aerofold-debug.log`（app_data_dir 数据根，an02 事实 5）。
+Interfaces：Consumes=T2-T4 产物、观测批 T4 指纹法（`.caliber/exec/2026-10-18-lan-path-observability/task-4-report.md`，跨批引用带前缀）；Produces=部署指纹表（task 报告内）。diag 路径锚（彩排 ④-2；**2026-10-19 执行期勘误〔Ruling-9〕**：两端外层均为**目录**内含同名文件，grep/读取须走内层全路径）：桌面=`%LOCALAPPDATA%/com.aerofold.app/aerofold-debug.log/aerofold-debug.log`（外层为目录）；Android=`/data/data/com.aerofold.app/aerofold-debug.log/aerofold-debug.log`（app_data_dir 数据根下外层为目录，an02 事实 5；T5 坑②实证）。
 验证期望：桌面 exe 存在且尺寸 >0（`stat -c %s` 值入报告）；`adb shell dumpsys package com.aerofold.app | grep versionCode` 输出入报告；两端启动后判据=diag 文件 mtime 更新且 `grep -c "\[ws\]" <diag>` ≥1（启动即产 [ws] 行，无会话亦成立）。
 
 ### T6 真机验证矩阵（含观测批 12 行补测，TODO 消化）
