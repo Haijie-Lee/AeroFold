@@ -802,7 +802,7 @@ async fn strict_leg(
     )
     .await
     {
-        Ok(Decision::Direct(q)) => Ok(q),
+        Ok(Decision::Direct(q, _)) => Ok(q),
         // strict=true 恒返 Direct（decide_connect_with_sock 契约；防御臂不产出错误码）
         Ok(Decision::Relay(_)) => Err((false, "STRICT_DECIDE_RELAY".to_string())),
         Err(e) => Err((false, e.code.to_string())),

@@ -855,7 +855,7 @@ async fn strict_direct_live() {
         .expect("host task guard")
         .expect("host task join");
     let mut qconn_host = match decision {
-        Ok(Decision::Direct(q)) => q,
+        Ok(Decision::Direct(q, _)) => q,
         Ok(Decision::Relay(_)) => panic!("strict=true must never yield Decision::Relay"),
         Err(e) => panic!(
             "⑧ decide_connect 失败（分类留痕 code={} detail={} hint={}）",

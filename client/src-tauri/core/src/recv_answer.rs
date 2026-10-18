@@ -86,6 +86,18 @@ pub enum RecvSafePayload {
         result: &'static str,
         error_code: String,
     },
+    /// path-established 观测帧（K4 逐字；GC1 七键闭集，send_engine SafePayload 同形
+    /// 镜像）：direct 臂 metrics 双值必在、relay 臂双 null；reason 仅 relay 臂可带
+    /// 变体名（G4：无 sid/无路径/无 io 全文——构造点只有下方 K5 helper）。
+    #[serde(rename = "path-established")]
+    PathEstablished {
+        path: &'static str,
+        outcome: &'static str,
+        punch_ms: Option<u64>,
+        fpx_ms: Option<u64>,
+        punch_timeouts: u64,
+        reason: Option<String>,
+    },
 }
 
 impl From<RecvEvent> for RecvSafePayload {
@@ -144,6 +156,34 @@ fn report_payload(r: Result<RecvReport, RecvError>) -> RecvSafePayload {
             result: "error",
             error_code: recv_error_code(&e).to_string(),
         },
+    }
+}
+
+// ---- K5 path-established 构造 helper（send_engine 同款镜像；punch_timeouts 由
+// helper 内部读 strict_direct::punch_timeout_count 全局——GC5 单源） ----
+
+/// ①Direct 臂观测帧（K5 逐字签名，返回 RecvSafePayload）：path="direct"，
+/// metrics = DirectInfo 双值。
+fn path_established_direct(info: &strict_direct::DirectInfo) -> RecvSafePayload {
+    RecvSafePayload::PathEstablished {
+        path: "direct",
+        outcome: info.outcome,
+        punch_ms: Some(info.punch_ms),
+        fpx_ms: Some(info.fpx_ms),
+        punch_timeouts: strict_direct::punch_timeout_count(),
+        reason: None,
+    }
+}
+
+/// ②③relay 臂观测帧（K5 逐字签名）：metrics 双 null；reason = 臂形叙事变体。
+fn path_established_relay(reason: Option<&str>) -> RecvSafePayload {
+    RecvSafePayload::PathEstablished {
+        path: "relay",
+        outcome: "none",
+        punch_ms: None,
+        fpx_ms: None,
+        punch_timeouts: strict_direct::punch_timeout_count(),
+        reason: reason.map(|s| s.to_string()),
     }
 }
 
@@ -451,12 +491,25 @@ pub async fn answer_start(
         .await
         {
             // 直连确立：relay 已在七步流内 drop 关闭（数据面已切 QUIC）
-            Ok(Decision::Direct(qconn)) => RecvConn::Quic(qconn),
+            Ok(Decision::Direct(qconn, info)) => {
+                // K5 ①：Direct 臂观测帧（每会话每方向恰一帧；序列化失败同吞——
+                // RecvBridgeSink 判例，观测面禁拖垮装配路径）
+                if let Ok(v) = serde_json::to_value(path_established_direct(&info)) {
+                    bridge.emit(RECV_EVENT, v);
+                }
+                RecvConn::Quic(qconn)
+            }
             // T4 F（C3/GC9）：Prefer 档 Relay 臂 = GC1 闭集内失败句柄回交 = 回退成功——
             // 装 Relay 归一枚续用既有 run_recv relay 腿（收尾语义自动=relay 腿）；回退
             // 发生即发 C8 降级叙事帧（裁定 4：lastReason 变体名级，G4 无 sid/无路径）
             Ok(Decision::Relay(relay_conn)) if prefer_direct && !strict => {
                 bridge.emit(RECV_EVENT, strict_direct::direct_fallback_payload());
+                // K5 ②：prefer 回退臂观测帧（reason = C8 同源变体名；GC3：C8 帧照旧另发）
+                if let Ok(v) = serde_json::to_value(path_established_relay(Some(
+                    strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY,
+                ))) {
+                    bridge.emit(RECV_EVENT, v);
+                }
                 RecvConn::Relay(relay_conn)
             }
             // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口，
@@ -469,12 +522,15 @@ pub async fn answer_start(
             Err(e) => return Err(strict_cmd_error(e)),
         }
     } else {
-        RecvConn::Relay(
-            // 非 strict 臂同 F-I1：建连全败同样专用码出壳（两臂同语义，前端按码重试）
-            connect_first_available(&relay_urls, &ticket, rate_hint)
-                .await
-                .map_err(relay_connect_err)?,
-        )
+        // 非 strict 臂同 F-I1：建连全败同样专用码出壳（两臂同语义，前端按码重试）
+        let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
+            .await
+            .map_err(relay_connect_err)?;
+        // K5 ③：直通中继臂观测帧（既有叙事无变体 → reason None；错误路径零帧）
+        if let Ok(v) = serde_json::to_value(path_established_relay(None)) {
+            bridge.emit(RECV_EVENT, v);
+        }
+        RecvConn::Relay(relay_conn)
     };
 
     // 先在册后 spawn：answer_start 返回即 running（send_engine R-3 时序判据同款）
@@ -582,6 +638,16 @@ mod tests {
             retransmits_seen: 1,
         })));
         payloads.push(report_payload(Err(RecvError::VerifyFailed { file_id: 1 })));
+        // K4 观测帧两形入枚举回归面（T1 步 6，send_engine 同款镜像）：构造点只有
+        // K5 helper，此处同形直构样本锁「未来加字段不越 G4 线」
+        payloads.push(path_established_direct(&strict_direct::DirectInfo {
+            punch_ms: 12,
+            fpx_ms: 3,
+            outcome: "partial",
+        }));
+        payloads.push(path_established_relay(Some(
+            strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY,
+        )));
         for p in &payloads {
             let j = serde_json::to_string(p).unwrap();
             assert!(!j.contains(FAKE_TICKET), "ticket 泄露: {j}");

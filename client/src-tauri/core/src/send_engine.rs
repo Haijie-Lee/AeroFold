@@ -100,6 +100,19 @@ pub enum SafePayload {
         result: &'static str,
         error_code: String,
     },
+    /// path-established 观测帧（K4 逐字；GC1 七键闭集 type/path/outcome/punch_ms/
+    /// fpx_ms/punch_timeouts/reason 禁增键）：direct 臂 metrics 双值必在、relay 臂双
+    /// null；reason 仅 relay 臂可带变体名（G4：无 sid/无路径/无 io 全文——构造点只
+    /// 有下方 K5 helper，回归面 = `safe_payload_never_leaks_secrets` 枚举同步扩）。
+    #[serde(rename = "path-established")]
+    PathEstablished {
+        path: &'static str,
+        outcome: &'static str,
+        punch_ms: Option<u64>,
+        fpx_ms: Option<u64>,
+        punch_timeouts: u64,
+        reason: Option<String>,
+    },
 }
 
 impl From<SendEvent> for SafePayload {
@@ -182,6 +195,35 @@ fn report_payload(r: Result<SendReport, SendError>) -> SafePayload {
             result: "error",
             error_code: send_error_code(&e).to_string(),
         },
+    }
+}
+
+// ---- K5 path-established 构造 helper（三臂统一；punch_timeouts 由 helper 内部读
+// strict_direct::punch_timeout_count 全局——GC5 单源，前端禁自行推断/伪造） ----
+
+/// ①Direct 臂观测帧（K5 逐字签名）：path="direct"，metrics = DirectInfo 双值，
+/// outcome ∈ {"confirmed","partial"}（direct 必带值——K4 契约）。
+fn path_established_direct(info: &strict_direct::DirectInfo) -> SafePayload {
+    SafePayload::PathEstablished {
+        path: "direct",
+        outcome: info.outcome,
+        punch_ms: Some(info.punch_ms),
+        fpx_ms: Some(info.fpx_ms),
+        punch_timeouts: strict_direct::punch_timeout_count(),
+        reason: None,
+    }
+}
+
+/// ②③relay 臂观测帧（K5 逐字签名）：metrics 双 null（K4 契约）；reason = 臂形叙事
+/// 变体——prefer 回退臂传 REASON_DIRECT_UNAVAILABLE_RELAY、直通中继臂传 None。
+fn path_established_relay(reason: Option<&str>) -> SafePayload {
+    SafePayload::PathEstablished {
+        path: "relay",
+        outcome: "none",
+        punch_ms: None,
+        fpx_ms: None,
+        punch_timeouts: strict_direct::punch_timeout_count(),
+        reason: reason.map(|s| s.to_string()),
     }
 }
 
@@ -493,13 +535,27 @@ pub async fn start_send(
         .await
         {
             // 直连确立：relay 已在 decide_connect 内 drop 关闭（数据面已切 QUIC）
-            Ok(Decision::Direct(qconn)) => SendConn::Quic(qconn),
+            Ok(Decision::Direct(qconn, info)) => {
+                // K5 ①：Direct 臂观测帧（每会话每方向恰一帧；序列化失败同吞——
+                // RecvBridgeSink 判例，观测面禁拖垮装配路径）
+                if let Ok(v) = serde_json::to_value(path_established_direct(&info)) {
+                    bridge.emit(SEND_EVENT, v);
+                }
+                SendConn::Quic(qconn)
+            }
             // T4 F（C3/GC9）：Prefer 档 Relay 臂 = GC1 闭集内失败句柄回交 = 回退成功——
             // 装 Relay 归一枚续用既有 run_send relay 腿（收尾语义自动=relay 腿：
             // wr.shutdown 排干+持连宽限，无需新码）；回退发生即发 C8 降级叙事帧
             //（裁定 4：lastReason 变体名级，G4 无 sid/无路径）
             Ok(Decision::Relay(relay_conn)) if prefer_direct && !strict => {
                 bridge.emit(SEND_EVENT, strict_direct::direct_fallback_payload());
+                // K5 ②：prefer 回退臂观测帧（reason = C8 同源变体名；GC3：C8 帧照旧
+                // 另发——path-established 是叠加观测帧非替换）
+                if let Ok(v) = serde_json::to_value(path_established_relay(Some(
+                    strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY,
+                ))) {
+                    bridge.emit(SEND_EVENT, v);
+                }
                 SendConn::Relay(relay_conn)
             }
             // strict=true 恒不返 Relay（类型系统未收敛此不变量——防御面 internal 收口，
@@ -512,13 +568,17 @@ pub async fn start_send(
             Err(e) => return Err(strict_cmd_error(e)),
         }
     } else {
-        SendConn::Relay(
-            connect_first_available(&relay_urls, &ticket, rate_hint)
-                .await
-                // KI-063②（契约 C-E）：非 strict 臂专用码——全端点重试仍建连失败前端
-                // 才能换「网络受限」文案；strict 臂控制信道仍 CmdError::internal 不动
-                .map_err(|e| CmdError::coded("RELAY_CONNECT_FAILED", e))?,
-        )
+        let relay_conn = connect_first_available(&relay_urls, &ticket, rate_hint)
+            .await
+            // KI-063②（契约 C-E）：非 strict 臂专用码——全端点重试仍建连失败前端
+            // 才能换「网络受限」文案；strict 臂控制信道仍 CmdError::internal 不动
+            .map_err(|e| CmdError::coded("RELAY_CONNECT_FAILED", e))?;
+        // K5 ③：直通中继臂观测帧（既有叙事无变体 → reason None；错误路径零帧——
+        // 建连失败早退不发射，恰一性由臂形结构保证）
+        if let Ok(v) = serde_json::to_value(path_established_relay(None)) {
+            bridge.emit(SEND_EVENT, v);
+        }
+        SendConn::Relay(relay_conn)
     };
 
     // T2 件③ ctrl 优先通道接线（relay 腿）：Option 直传禁 unwrap——None 时引擎兜底
@@ -894,6 +954,16 @@ mod tests {
             file_id: 0,
             chunk_index: 4,
         })));
+        // K4 观测帧两形入枚举回归面（T1 步 6）：字段全为闭集字面/数值/变体名——
+        // 构造点只有 K5 helper，此处同形直构样本锁「未来加字段不越 G4 线」
+        payloads.push(path_established_direct(&strict_direct::DirectInfo {
+            punch_ms: 12,
+            fpx_ms: 3,
+            outcome: "confirmed",
+        }));
+        payloads.push(path_established_relay(Some(
+            strict_direct::REASON_DIRECT_UNAVAILABLE_RELAY,
+        )));
         for p in &payloads {
             let j = serde_json::to_string(p).unwrap();
             assert!(!j.contains(FAKE_TICKET), "ticket 泄露: {j}");
