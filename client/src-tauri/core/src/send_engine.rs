@@ -487,6 +487,10 @@ pub async fn start_send(
     // prefer_direct=true（Prefer 档）→ 同一七步流，GC1 闭集内失败句柄回交 = 回中继腿
     // （机会式回退）；双 false（RelayOnly 档）→ 既有 relay 路径逐字（GC-A：
     // connect_first_available 调用零改动，唯一机械差异 = 产物装 SendConn::Relay 归一枚）
+    // K5 映射租约（T2 fix-1）：随 Decision::Direct 出壳，与此会话 spawn 闭包同存亡
+    //——收尾点显式 release（下方闭包收口行），Drop 仅异常退出兜底；Relay 腿恒 None
+    //（prefer 回退时租约已随 run_strict Err 路径 Drop 兜底删除）
+    let mut portmap_lease: Option<Box<crate::portmap::PortmapLease>> = None;
     let conn: SendConn = if strict || prefer_direct {
         // 控制信道 relay 连接：Strict 档建连全败恒 internal（现状不动）；Prefer 档 =
         // 非 strict 臂语义（KI-063② 契约 C-E）RELAY_CONNECT_FAILED——前端「网络受限」
@@ -535,12 +539,13 @@ pub async fn start_send(
         .await
         {
             // 直连确立：relay 已在 decide_connect 内 drop 关闭（数据面已切 QUIC）
-            Ok(Decision::Direct(qconn, info)) => {
+            Ok(Decision::Direct(qconn, info, lease)) => {
                 // K5 ①：Direct 臂观测帧（每会话每方向恰一帧；序列化失败同吞——
                 // RecvBridgeSink 判例，观测面禁拖垮装配路径）
                 if let Ok(v) = serde_json::to_value(path_established_direct(&info)) {
                     bridge.emit(SEND_EVENT, v);
                 }
+                portmap_lease = lease; // K5 fix-1：租约随会话出壳（收尾显式 release）
                 SendConn::Quic(qconn)
             }
             // T4 F（C3/GC9）：Prefer 档 Relay 臂 = GC1 闭集内失败句柄回交 = 回退成功——
@@ -647,6 +652,11 @@ pub async fn start_send(
                     report_relay_usage(&bridge, &dir_of, &session_id, bytes).await;
                 }
             }
+        }
+        // K5 会话收尾收口行（fix-1）：cancel/终态两臂共达此行（recv_answer checkup
+        // shutdown 判例同形）——映射租约显式 release；take 置 None 后 Drop 不重复删除
+        if let Some(l) = portmap_lease.take() {
+            l.release().await;
         }
     });
     Ok(())

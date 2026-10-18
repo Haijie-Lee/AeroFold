@@ -331,7 +331,7 @@ async fn strict_direct_loop_punch_fpx_quic_run_send_full_ring() {
         .expect("host task guard")
         .expect("host task join");
     let qconn_host = match decision {
-        Ok(Decision::Direct(q, _)) => q,
+        Ok(Decision::Direct(q, _, _)) => q,
         Ok(Decision::Relay(_)) => panic!("strict=true must never yield Decision::Relay"),
         Err(e) => panic!("decide_connect failed: {e}"),
     };
@@ -1196,7 +1196,7 @@ async fn confirmed_host_rejects_non_confirmed_source() {
         "非 confirmed_addr 源连接必须被 host 丢弃（close_reason 收敛——误收即红）"
     );
     // 裁定 4 断言面同构：非 confirmed 源不进 Direct 产物——remote = confirmed 源
-    let Decision::Direct(qconn, _) = out else {
+    let Decision::Direct(qconn, _, _) = out else {
         panic!("confirmed source must yield Decision::Direct（rogue 被拒后正向腿成立）");
     };
     assert_eq!(

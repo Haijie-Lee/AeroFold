@@ -824,7 +824,7 @@ async fn strict_leg(
     .await
     {
         // K1 观测面随产物出壳（T1 双参产物）：DirectInfo 供 selfloop 终报 K11 装配
-        Ok(Decision::Direct(q, info)) => Ok((q, info)),
+        Ok(Decision::Direct(q, info, _)) => Ok((q, info)),
         // strict=true 恒返 Direct（decide_connect_with_sock 契约；防御臂不产出错误码）
         Ok(Decision::Relay(_)) => Err((false, "STRICT_DECIDE_RELAY".to_string())),
         Err(e) => Err((false, e.code.to_string())),

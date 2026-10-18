@@ -279,7 +279,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
         .expect("host task guard")
         .expect("host task join");
     let qconn_host = match decision {
-        Ok(Decision::Direct(q, _)) => q,
+        Ok(Decision::Direct(q, _, _)) => q,
         Ok(Decision::Relay(_)) => panic!("strict=true must never yield Decision::Relay"),
         Err(e) => panic!("host decide failed: {e}"),
     };
@@ -288,7 +288,7 @@ async fn host_guest_engines_full_ring_punch_fpx_quic_run_send_run_recv() {
         .expect("guest task guard")
         .expect("guest task join");
     let qconn_guest = match decision {
-        Ok(Decision::Direct(q, _)) => q,
+        Ok(Decision::Direct(q, _, _)) => q,
         Ok(Decision::Relay(_)) => panic!("strict=true must never yield Decision::Relay"),
         Err(e) => panic!("guest decide failed: {e}"),
     };

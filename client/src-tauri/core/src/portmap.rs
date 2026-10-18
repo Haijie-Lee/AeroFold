@@ -15,8 +15,10 @@
 //! 被 OS 源过滤吞异源回包（应答器非 1900 端口的单播回包会被内核丢弃）。
 //!
 //! 测试注记：单元测试经 `acquire_chain` seam 注入回环 mock 目标（零组播、零外网
-//! 依赖）；[`acquire_portmap`] 在壳内单测二进制（cfg(test)）短路禁触真网——
-//! run_strict 链路测试与宿主路由器环境解耦（hermeticity），真机链路归 T6 活体验证。
+//! 依赖）；[`acquire_portmap`] 设双层 hermeticity 闸禁触真网——(a) 壳内单测二进制
+//!（cfg(test)）恒禁；(b) 其余进程须显式 `AEROFOLD_PORTMAP=1`（生产 app 启动首行
+//! 置开 = 映射轨默认可用；src-tauri 集成测试/harness 不置 = 零组播零拨网关）。
+//! 真机链路归 T6 活体验证。
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -77,7 +79,7 @@ enum DeleteCtx {
     /// PCP：MAP 请求 lifetime=0（同 nonce）（RFC 6887 §11）。
     Pcp {
         gw: SocketAddr,
-        nonce: u32,
+        nonce: [u8; 12],
         internal_port: u16,
     },
 }
@@ -107,9 +109,9 @@ impl AbsentReason {
 /// K1 契约签名：acquire 映射租约（内部降级链 IGD→NAT-PMP→PCP→None，全部失败
 /// 返 None + warn 一行；acquire 结果必落一行诊断，K10 同通道 = stderr）。
 pub async fn acquire_portmap(local_port: u16, budget: Duration) -> Option<PortmapLease> {
-    // 壳内单测二进制禁触真网（模块头 hermeticity 注记）；portmap 自身单测经
-    // acquire_chain seam 走回环 mock，不经本闸
-    if cfg!(test) {
+    // hermeticity 闸（T2 fix-4）：portmap 自身单测经 acquire_chain seam 走回环 mock，
+    // 不经本闸
+    if !portmap_enabled() {
         return None;
     }
     let deadline = Instant::now() + budget;
@@ -134,6 +136,18 @@ pub async fn acquire_portmap(local_port: u16, budget: Duration) -> Option<Portma
     };
     eprintln!("[portmap] absent reason={}", reason.as_str());
     None
+}
+
+/// 显式启用读数（唯一 env 读点；生产 run() 置开）。防回归断言面 =
+/// portmap_env_gate_requires_explicit_opt_in。
+fn portmap_env_gate_open() -> bool {
+    std::env::var_os("AEROFOLD_PORTMAP").is_some()
+}
+
+/// 闸总判：单测二进制（cfg(test)）恒禁——env 误置也不放行；其余进程显式置
+/// AEROFOLD_PORTMAP=1 才开（测试/harness 进程默认关 = hermeticity）。
+fn portmap_enabled() -> bool {
+    !cfg!(test) && portmap_env_gate_open()
 }
 
 /// 降级链编排（seam：ssdp_target/gateway 可注入——单测回环 mock 面；生产侧由
@@ -410,10 +424,10 @@ async fn igd_delete(
     }
 }
 
-/// NAT-PMP 腿（RFC 6886）：先公网地址轮（opcode 0）再 UDP 映射轮（opcode 2）。
-/// 注：映射应答不带外 IP，无地址轮则 mapped 无从构造——brief 所记「opcode=1 +
-/// protocol 字段」为 PCP MAP 线形（NAT-PMP 线形无 protocol 字段），本腿按 RFC 取
-/// opcode 2 = Map UDP（偏差留痕报告/commit message）。
+/// NAT-PMP 腿（RFC 6886）：先公网地址轮（opcode 0）再 UDP 映射轮（opcode 1）。
+/// 注：映射应答不带外 IP，无地址轮则 mapped 无从构造——opcode 语义 = §3.2 一手
+/// 核验「0=地址 1=Map UDP 2=Map TCP」（T2 fix-2 审查裁定：上轮 2=UDP 系纠反）；
+/// brief 所记「protocol 字段=17」为 PCP MAP 形混入（NAT-PMP 无该字段）。
 async fn natpmp_acquire(gw: SocketAddr, local_port: u16, dl: Instant) -> Option<PortmapLease> {
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     let addr = pmp_round(&sock, gw, &pmp_addr_request(), 128, dl).await?;
@@ -425,7 +439,7 @@ async fn natpmp_acquire(gw: SocketAddr, local_port: u16, dl: Instant) -> Option<
         return None;
     }
     let req = pmp_map_request(local_port, local_port, LEASE_SECS);
-    let resp = pmp_round(&sock, gw, &req, 130, dl).await?;
+    let resp = pmp_round(&sock, gw, &req, 129, dl).await?;
     if resp.len() < 16 {
         return None;
     }
@@ -457,7 +471,7 @@ fn pmp_addr_request() -> [u8; 2] {
 /// NAT-PMP UDP 映射请求（RFC 6886 §3.2：12B）。
 fn pmp_map_request(internal: u16, external_suggest: u16, lifetime: u32) -> [u8; 12] {
     let mut m = [0u8; 12];
-    m[1] = 2; // opcode = Map UDP（0=地址 1=TCP 2=UDP）
+    m[1] = 1; // opcode = Map UDP（RFC 6886 §3.2：0=地址 1=UDP 2=TCP；fix-2 审查裁定）
     m[4..6].copy_from_slice(&internal.to_be_bytes());
     m[6..8].copy_from_slice(&external_suggest.to_be_bytes());
     m[8..12].copy_from_slice(&lifetime.to_be_bytes());
@@ -494,35 +508,39 @@ async fn pmp_round(
     None
 }
 
-/// PCP 腿（RFC 6887）：MAP opcode=1、protocol=17（UDP，brief 措辞对应线形）。
+/// PCP 腿（RFC 6887）：MAP opcode=1、protocol=17（UDP）；帧形 = §11.1 Figure 9/10
+/// 一手核验（T2 fix-3 审查裁定）：24B 公共头 + 36B MAP 载荷 = 60B，Mapping Nonce
+/// 96 bits @24-35、protocol@36、internal port@40-41、assigned ext port@42-43、
+/// ext IP@44-59。
 async fn pcp_acquire(gw: SocketAddr, local_port: u16, dl: Instant) -> Option<PortmapLease> {
     use rand::RngCore;
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     // 客户端地址字段须与本端出口 IP 一致（服务端校验源地址一致性，§8.1）
     let client = lan_ip_towards(gw)?;
-    let mut nb = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut nb);
-    let nonce = u32::from_be_bytes(nb);
-    let req = pcp_map_request(local_port, local_port, LEASE_SECS, nonce, client);
-    let resp = pcp_round(&sock, gw, &req, nonce, dl).await?;
-    if resp.len() < 52 {
+    // Nonce 96 bits：前 4B 随机 + 后 8B 零填（§11.1 零是合法 nonce；回带校验按全 12B）
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce[..4]);
+    let req = pcp_map_request(local_port, local_port, LEASE_SECS, &nonce, client);
+    let resp = pcp_round(&sock, gw, &req, &nonce, dl).await?;
+    if resp.len() < 60 {
         return None;
     }
-    let assigned = u16::from_be_bytes([resp[34], resp[35]]);
+    let assigned = u16::from_be_bytes([resp[42], resp[43]]);
     let lifetime = u32::from_be_bytes([resp[4], resp[5], resp[6], resp[7]]);
     if assigned == 0 || lifetime == 0 {
         return None;
     }
-    // 分配外 IP = 指派地址（IPv4 映射形；纯 v6 视图对本端 v4 punch socket 无用 → 失败）
+    // 分配外 IP = 指派地址 @44-59（IPv4 映射形；纯 v6 视图对本端 v4 punch socket
+    // 无用 → 失败）
     let seg = [
-        u16::from_be_bytes([resp[36], resp[37]]),
-        u16::from_be_bytes([resp[38], resp[39]]),
-        u16::from_be_bytes([resp[40], resp[41]]),
-        u16::from_be_bytes([resp[42], resp[43]]),
         u16::from_be_bytes([resp[44], resp[45]]),
         u16::from_be_bytes([resp[46], resp[47]]),
         u16::from_be_bytes([resp[48], resp[49]]),
         u16::from_be_bytes([resp[50], resp[51]]),
+        u16::from_be_bytes([resp[52], resp[53]]),
+        u16::from_be_bytes([resp[54], resp[55]]),
+        u16::from_be_bytes([resp[56], resp[57]]),
+        u16::from_be_bytes([resp[58], resp[59]]),
     ];
     let ext_ip = if seg[..5].iter().all(|&s| s == 0) && seg[5] == 0xffff {
         IpAddr::V4(Ipv4Addr::new(
@@ -545,15 +563,15 @@ async fn pcp_acquire(gw: SocketAddr, local_port: u16, dl: Instant) -> Option<Por
     })
 }
 
-/// PCP MAP 请求（RFC 6887 §11：24B 头 + 28B MAP 载荷 = 52B）。
+/// PCP MAP 请求（RFC 6887 §11.1 Figure 9：24B 公共头 + 36B MAP 载荷 = 60B）。
 fn pcp_map_request(
     internal: u16,
     external_suggest: u16,
     lifetime: u32,
-    nonce: u32,
+    nonce: &[u8; 12],
     client: IpAddr,
-) -> [u8; 52] {
-    let mut m = [0u8; 52];
+) -> [u8; 60] {
+    let mut m = [0u8; 60];
     m[0] = 2; // version
     m[1] = 1; // opcode = MAP
     m[4..8].copy_from_slice(&lifetime.to_be_bytes());
@@ -562,20 +580,20 @@ fn pcp_map_request(
         IpAddr::V6(v6) => v6,
     };
     m[8..24].copy_from_slice(&client_v6.octets());
-    m[24..28].copy_from_slice(&nonce.to_be_bytes());
-    m[28] = 17; // protocol = UDP（IANA 17）
-    m[32..34].copy_from_slice(&internal.to_be_bytes());
-    m[34..36].copy_from_slice(&external_suggest.to_be_bytes());
-    // m[36..52] 建议外 IP :: = 服务端指派（已清零）
+    m[24..36].copy_from_slice(nonce); // Mapping Nonce 96 bits
+    m[36] = 17; // protocol = UDP（IANA 17）
+    m[40..42].copy_from_slice(&internal.to_be_bytes());
+    m[42..44].copy_from_slice(&external_suggest.to_be_bytes());
+    // m[44..60] 建议外 IP :: = 服务端指派（已清零）
     m
 }
 
-/// PCP 单轮交换：同源 + version=2 + opcode=MAP|128 + result=0 + nonce 回带。
+/// PCP 单轮交换：同源 + version=2 + opcode=MAP|128 + result=0 + 12B nonce 全量回带。
 async fn pcp_round(
     sock: &UdpSocket,
     gw: SocketAddr,
-    req: &[u8; 52],
-    nonce: u32,
+    req: &[u8; 60],
+    nonce: &[u8; 12],
     dl: Instant,
 ) -> Option<Vec<u8>> {
     sock.send_to(req, gw).await.ok()?;
@@ -584,11 +602,11 @@ async fn pcp_round(
         match tokio::time::timeout(remaining(dl), sock.recv_from(&mut buf)).await {
             Ok(Ok((n, src)))
                 if src == gw
-                    && n >= 52
+                    && n >= 60
                     && buf[0] == 2
                     && buf[1] == 129
                     && buf[3] == 0
-                    && u32::from_be_bytes([buf[24], buf[25], buf[26], buf[27]]) == nonce =>
+                    && buf[24..36] == *nonce =>
             {
                 return Some(buf[..n].to_vec());
             }
@@ -675,10 +693,13 @@ impl Drop for PortmapLease {
         let Some(ctx) = self.delete.take() else {
             return;
         };
-        // K5：Drop = fire-and-forget 删除（进程异常退出路径）；无 runtime 时跳过仅 warn
+        // K5：Drop = fire-and-forget 删除（进程异常退出路径）；无 runtime 时跳过仅
+        // warn；runtime 关闭期 spawn 会 panic——catch 兜底（防抖，Note① fix-1）
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
-                handle.spawn(release_delete(ctx));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle.spawn(release_delete(ctx))
+                }));
             }
             Err(_) => eprintln!("[portmap] delete skipped (no runtime)"),
         }
@@ -727,7 +748,7 @@ async fn release_delete(ctx: DeleteCtx) {
                 eprintln!("[portmap] delete warn: pcp socket bind failed");
                 return;
             };
-            let req = pcp_map_request(internal_port, internal_port, 0, nonce, client);
+            let req = pcp_map_request(internal_port, internal_port, 0, &nonce, client);
             if sock.send_to(&req, gw).await.is_err() {
                 eprintln!("[portmap] delete warn: pcp delete send failed");
             }
@@ -897,11 +918,15 @@ mod tests {
         addr
     }
 
-    /// NAT-PMP mock：地址轮（opcode 0 → 128）回 TEST-NET-3 IP；映射轮（opcode 2 → 130）
-    /// 回显请求端口、lifetime 钉 3600。
-    async fn spawn_mock_natpmp() -> SocketAddr {
+    /// NAT-PMP mock：地址轮（opcode 0 → 128）回 TEST-NET-3 IP；映射轮（**opcode 1 →
+    /// 129**，RFC 6886 §3.2 fix-2 裁定值）回显请求端口、lifetime 钉 3600。实收 opcode
+    /// 逐条入日志（fix-2 防镜像 bug 断言面：验协议，不验代码自己）；opcode 2 = Map
+    /// TCP 语义 → 拒答不回（客户端若发出 2，映射轮必超时红）。
+    async fn spawn_mock_natpmp() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
         let sock = UdpSocket::bind("127.0.0.1:0").await.expect("mock pmp bind");
         let addr = sock.local_addr().expect("mock pmp local addr");
+        let log: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_task = log.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 64];
             loop {
@@ -911,6 +936,7 @@ mod tests {
                 if n < 2 || buf[0] != 0 {
                     continue;
                 }
+                log_task.lock().expect("pmp log poisoned").push(buf[1]);
                 let mut resp = [0u8; 16];
                 let internal = u16::from_be_bytes([buf[4], buf[5]]);
                 match buf[1] {
@@ -918,19 +944,61 @@ mod tests {
                     0 => {
                         resp[..12].copy_from_slice(&[0, 128, 0, 0, 0, 0, 0, 0, 203, 0, 113, 7]);
                     }
-                    // 映射轮请求 12B（§3.2）
-                    2 if n >= 12 => {
-                        resp[1] = 130;
+                    // 映射轮请求 12B（§3.2，opcode=1 = Map UDP）
+                    1 if n >= 12 => {
+                        resp[1] = 129; // 应答 opcode = 请求 | 128
                         resp[8..10].copy_from_slice(&internal.to_be_bytes());
                         resp[10..12].copy_from_slice(&internal.to_be_bytes());
                         resp[12..16].copy_from_slice(&LEASE_SECS.to_be_bytes());
                     }
+                    // 2 = Map TCP：UDP mock 按 TCP 语义拒答（不回包）
                     _ => continue,
                 }
                 let _ = sock.send_to(&resp, src).await;
             }
         });
-        addr
+        (addr, log)
+    }
+
+    /// PCP mock（fix-3）：校验帧形才应答——60B / version=2 / opcode=MAP /
+    /// protocol=17@36 / internal port@40-41 / nonce 12B@24-35 回带；应答按 Figure 10
+    /// 形（60B，assigned ext port@42-43 = internal，ext IP@44-59 = ::ffff:203.0.113.8）。
+    /// 实收帧长入日志（52B 旧帧形 = 错位实现 → 无应答必红）。version≠2（NAT-PMP v0
+    /// 请求）不理——portmap_fallback_pcp 借此天然覆盖 NAT-PMP 超时降级 PCP 链。
+    async fn spawn_mock_pcp() -> (SocketAddr, Arc<Mutex<Vec<usize>>>) {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("mock pcp bind");
+        let addr = sock.local_addr().expect("mock pcp local addr");
+        let log: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_task = log.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 128];
+            loop {
+                let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                    return;
+                };
+                log_task.lock().expect("pcp log poisoned").push(n);
+                // 帧形闸：60B + v2 + MAP + protocol=17（UDP）——任一不符不理
+                if n != 60 || buf[0] != 2 || buf[1] != 1 || buf[36] != 17 {
+                    continue;
+                }
+                let internal = u16::from_be_bytes([buf[40], buf[41]]);
+                let mut resp = [0u8; 60];
+                resp[0] = 2;
+                resp[1] = 129; // opcode = MAP | 128（R 位）
+                resp[3] = 0; // result code = 0（成功）
+                resp[4..8].copy_from_slice(&LEASE_SECS.to_be_bytes());
+                resp[24..36].copy_from_slice(&buf[24..36]); // nonce 回带（12B）
+                resp[36] = 17;
+                resp[40..42].copy_from_slice(&internal.to_be_bytes());
+                resp[42..44].copy_from_slice(&internal.to_be_bytes()); // assigned = 请求值
+                                                                       // resp[44..60] = ::ffff:203.0.113.8（IPv4-mapped TEST-NET-3）
+                resp[54] = 0xff;
+                resp[55] = 0xff;
+                resp[56..60].copy_from_slice(&[203, 0, 113, 8]);
+                let _ = sock.send_to(&resp, src).await;
+            }
+        });
+        (addr, log)
     }
 
     async fn test_http_client() -> reqwest::Client {
@@ -990,7 +1058,7 @@ mod tests {
     #[tokio::test]
     async fn portmap_fallback_natpmp() {
         let igd_silent = spawn_silent().await;
-        let gw = spawn_mock_natpmp().await;
+        let (gw, pmp_log) = spawn_mock_natpmp().await;
         let http = test_http_client().await;
         let lease = acquire_chain(
             44445,
@@ -1007,7 +1075,126 @@ mod tests {
             "NAT-PMP 腿 mapped = 地址轮 IP:映射轮端口"
         );
         assert_eq!(lease.lease_secs, LEASE_SECS);
+        // fix-2 防镜像 bug：mock 实收 opcode 断言——验协议（RFC 6886 §3.2 一手原文
+        // 「1 - Map UDP / 2 - Map TCP」），不验代码自己
+        let opcodes = pmp_log.lock().expect("pmp log poisoned").clone();
+        assert!(
+            opcodes.contains(&0),
+            "公网地址轮 opcode=0 必发: {opcodes:?}"
+        );
+        assert!(
+            opcodes.contains(&1),
+            "UDP 映射轮 opcode=1 必发（RFC 6886 §3.2）: {opcodes:?}"
+        );
+        assert!(
+            !opcodes.contains(&2),
+            "禁发 opcode=2（=Map TCP——协议错即映射轮无应答必红）: {opcodes:?}"
+        );
         lease.release().await;
+    }
+
+    /// 降级链末级（fix-3）：IGD 静默 + NAT-PMP 静默（v0 请求被 PCP mock 的 v2 帧形
+    /// 闸拒答 → 400ms 窗闭降级）→ PCP MAP 成功；mock 校验帧形（60B/version/opcode/
+    /// protocol@36/端口@40-41/nonce@24-35）才应答——帧形错位即全程无应答必红。
+    #[tokio::test]
+    async fn portmap_fallback_pcp() {
+        let igd_silent = spawn_silent().await;
+        // 网关单端点 = PCP mock：NAT-PMP 与 PCP 同端口（RFC 双协议共用 5351 语义）
+        let (gw, pcp_log) = spawn_mock_pcp().await;
+        let http = test_http_client().await;
+        let lease = acquire_chain(
+            44449,
+            Instant::now() + Duration::from_secs(10),
+            igd_silent,
+            Some(gw),
+            &http,
+        )
+        .await
+        .expect("pcp leg must produce lease");
+        assert_eq!(
+            lease.mapped,
+            SocketAddr::from(([203, 0, 113, 8], 44449)),
+            "PCP 腿 mapped = 指派外 IP(v4-mapped 还原):指派端口(=internal)"
+        );
+        assert_eq!(lease.lease_secs, LEASE_SECS, "租约 = 应答 lifetime 字段");
+        let frames = pcp_log.lock().expect("pcp log poisoned").clone();
+        assert!(
+            frames.contains(&60),
+            "mock 必实收 60B 合规帧（Figure 9 帧形）: {frames:?}"
+        );
+        assert!(
+            !frames.contains(&52),
+            "禁发 52B 旧帧形（nonce 4B 错位实现防回归）: {frames:?}"
+        );
+        lease.release().await;
+    }
+
+    /// K5 会话收尾（fix-1）：会话闭包收口行调用形态（send_engine/recv_answer 同形
+    /// `if let Some(l) = lease.take() { l.release().await }`）→ mock 在收尾点收到
+    /// DeletePortMapping；release 后 take 置 None，Drop 兜底不重复删除（恰一帧）。
+    #[tokio::test]
+    async fn portmap_release_on_session_end() {
+        let (http_addr, log) = spawn_mock_igd_http().await;
+        let location = format!("http://{http_addr}/desc.xml");
+        let ssdp = spawn_mock_ssdp(&location).await;
+        let http = test_http_client().await;
+        // 引擎侧持有形态 = Option（Direct 臂装入；Relay/无映射臂 None）
+        let mut session_lease: Option<PortmapLease> = acquire_chain(
+            44450,
+            Instant::now() + Duration::from_secs(5),
+            ssdp,
+            None,
+            &http,
+        )
+        .await
+        .ok();
+        assert!(session_lease.is_some(), "lease 随会话出壳");
+        // —— 会话收尾收口行（引擎闭包同形）——
+        if let Some(l) = session_lease.take() {
+            l.release().await;
+        }
+        // release 是同步 await：删除应答落账后恰一帧（Drop 双发 = 泄漏二次删除，红）
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let deletes = loop {
+            let n = {
+                log.lock()
+                    .expect("soap log poisoned")
+                    .iter()
+                    .filter(|b| b.contains("DeletePortMapping"))
+                    .count()
+            };
+            if n > 0 {
+                break n;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "会话收尾 DeletePortMapping 必须在 3s 内抵达 mock"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(deletes, 1, "收尾释放恰一删除帧——Drop 兜底不得重复");
+        // session_lease 已 take=None：此处 scope 结束 Drop 为 no-op（不产生第二帧）
+    }
+
+    /// 防回归（fix-4 hermeticity 闸）：env 须显式置 AEROFOLD_PORTMAP 才开；单测
+    /// 二进制 cfg(test) 恒禁——env 误置也不放行（core 单测 + ui 集成测试全 hermetic
+    /// 的闸层不变量）。
+    #[test]
+    fn portmap_env_gate_requires_explicit_opt_in() {
+        // AEROFOLD_PORTMAP 全仓唯一读点 = portmap_env_gate_open——并行测试零竞争
+        std::env::remove_var("AEROFOLD_PORTMAP");
+        assert!(!portmap_env_gate_open(), "未显式置开 = 闸关");
+        assert!(
+            !portmap_enabled(),
+            "单测二进制 cfg(test) 恒禁（闸总判第一优先级）"
+        );
+        std::env::set_var("AEROFOLD_PORTMAP", "1");
+        assert!(portmap_env_gate_open(), "显式置开后 env 读数开");
+        assert!(
+            !portmap_enabled(),
+            "cfg(test) 优先于 env：单测二进制 env 已置仍不放行"
+        );
+        std::env::remove_var("AEROFOLD_PORTMAP");
     }
 
     /// 全败：IGD 静默 + 网关静默（NAT-PMP/PCP 双轮超时）→ None；完成即零 panic。

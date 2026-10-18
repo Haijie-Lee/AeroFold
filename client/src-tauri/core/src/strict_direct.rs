@@ -223,7 +223,7 @@ pub struct StrictOpts {
 }
 
 /// 直连观测面（K1 逐字签名；GC5 单源：四量只从引擎决策点产出）。run_strict 收束点
-/// 装配，随 Decision::Direct 双参出壳——Q1 裁定「两段计时并列」（punch race 窗一段、
+/// 装配，随 Decision::Direct 三参出壳——Q1 裁定「两段计时并列」（punch race 窗一段、
 /// FPX 写出→读收束一段，QUIC 握手段不入任何一表）；outcome ∈ {"confirmed","partial"}。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirectInfo {
@@ -271,8 +271,14 @@ pub enum Decision<C> {
     /// 非严格路径：中继句柄原样交还调用方（T4 run_send 消费，零探测/零上报）。
     Relay(C),
     /// 直连确立：QUIC 连接（Unpin 已证，T4 直接进 run_send；relay 已关闭）+ K1 观测面
-    ///（punch/FPX 两段毫秒计时 + outcome）。
-    Direct(QuicConn, DirectInfo),
+    ///（punch/FPX 两段毫秒计时 + outcome）+ K5 映射租约（fix-1 随会话出壳——引擎
+    /// 会话闭包持有至收尾显式 release；None = 无映射/闸关。Box = clippy
+    /// large_enum_variant：租约携带 DeleteCtx（Url+String）280B 级，装箱指针化）。
+    Direct(
+        QuicConn,
+        DirectInfo,
+        Option<Box<crate::portmap::PortmapLease>>,
+    ),
 }
 
 /// 严格直连失败（C-3 逐字三字段 + T4 F 可回退标记）：code ∈ 三分类码闭集；detail 载
@@ -401,11 +407,11 @@ where
     let mut relay = relay;
     match run_strict(sock, &mut relay, opts, peer_cands_rx, punch_window, http).await {
         // K2 收束点唯一：Direct 变体构造点 = 本臂（DirectInfo 随七步流产物同出）
-        Ok((qconn, info)) => {
+        Ok((qconn, info, lease)) => {
             // 直连确立：relay 控制信道在此收口关闭（C-2 ⑥「数据面已直连」——原
             // run_strict 步⑥收束 drop 位，借用化后所有权留在本层，收口语义不变）
             drop(relay);
-            Ok(Decision::Direct(qconn, info))
+            Ok(Decision::Direct(qconn, info, lease.map(Box::new)))
         }
         // T4 F（C3/GC1）：Prefer 模式闭集内失败（fallback_eligible=true = FPX write
         // 前零字节消费）→ relay 句柄回交调用方续作数据面（裁定 3：禁静默 drop）；
@@ -428,7 +434,7 @@ pub(crate) async fn run_strict<C>(
     mut peer_cands_rx: UnboundedReceiver<CandEntry>,
     punch_window: Duration,
     http: &reqwest::Client,
-) -> Result<(QuicConn, DirectInfo), StrictDirectError>
+) -> Result<(QuicConn, DirectInfo, Option<portmap::PortmapLease>), StrictDirectError>
 where
     C: AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -446,9 +452,10 @@ where
     };
     if let Some(lease) = &portmap_lease {
         // K2：映射候选 type/priority 单点在 portmap_candidate；合入复用 merge_unique
-        // 全值去重。lease 存活至 run_strict 收束——窗口覆盖候选上报 + punch 竞速 +
-        // QUIC 握手（全需映射转发的时段）；收束 Drop 即发 best-effort DeletePortMapping
-        //（显式 release 会话收尾接线与 renew = 后续任务，K5 挂起④）
+        // 全值去重。租约生命周期（fix-1）：随 Decision::Direct 出壳交引擎会话闭包
+        //（覆盖候选上报+punch 竞速+QUIC 握手至会话收尾），收尾点显式 release；本函数
+        // Err 路径（含 Prefer 回退臂）租约随栈 drop = Drop 兜底删除（回退/失败会话
+        // 无映射需求，删除语义正确）
         merge_unique(&mut cands, vec![portmap_candidate(lease.mapped)]);
     }
     report_candidates(http, &opts, &cands).await?;
@@ -752,7 +759,9 @@ where
     };
     // 步⑥收束：数据面已直连。relay 所有权在调用方 [`decide_connect_with_sock`]（借用
     // 化后本函数零 drop）——控制信道关闭随 Ok 返回后调用方收口（C-2 ⑥ 语义不变）；
-    // K1 观测面随产物同出（GC5 单源：装配点 = Direct 成功收束点唯一）
+    // K1 观测面随产物同出（GC5 单源：装配点 = Direct 成功收束点唯一）；映射租约随
+    // Decision::Direct 出壳（fix-1：引擎会话闭包持有至收尾显式 release，Drop 仅异常
+    // 兜底——K5 会话级生命周期，禁 run_strict 局部 drop 中途删针孔）
     Ok((
         qconn,
         DirectInfo {
@@ -760,6 +769,7 @@ where
             fpx_ms,
             outcome,
         },
+        portmap_lease,
     ))
 }
 
@@ -2426,7 +2436,7 @@ mod tests {
         .expect("host one-way must not hang")
         .expect("one-way host must establish Decision::Direct");
         // RF1 ①：产物必 Direct
-        let Decision::Direct(qconn, _info) = out else {
+        let Decision::Direct(qconn, _info, _) = out else {
             panic!("one-way host must yield Decision::Direct（RF1：非 Relay）");
         };
         // RF1 ②③：QUIC remote ∈ observed 集（observed 恰 = [mock 源]）；路径标签闭集
@@ -2486,7 +2496,7 @@ mod tests {
         .await
         .expect("guest one-way must not hang")
         .expect("one-way guest must establish Decision::Direct");
-        let Decision::Direct(qconn, _info) = out else {
+        let Decision::Direct(qconn, _info, _) = out else {
             panic!("one-way guest must yield Decision::Direct（RF1：非 Relay）");
         };
         // RF1 ②③：dial 的对端 ∈ observed 集（observed 恰 = [mock 源]）；闭集字面值
@@ -2564,7 +2574,7 @@ mod tests {
         .await
         .expect("guest two-source must not hang")
         .expect("observed-dial must take first success (blackhole must not mask)");
-        let Decision::Direct(qconn, _info) = out else {
+        let Decision::Direct(qconn, _info, _) = out else {
             panic!("two-source guest must yield Decision::Direct（RF1：非 Relay）");
         };
         // 直连对端 = 正常源（黑洞源不得掩蔽先成者；remote∈observed 同 RF1 口径）
@@ -2813,7 +2823,7 @@ mod tests {
             "测试自洽：rogue 与 mock 必须异址（同址则本测试无判别力）"
         );
         // 裁定 4 断言面：非观察源不进 Direct 产物——remote 必为 observed 源
-        let Decision::Direct(qconn, _info) = out else {
+        let Decision::Direct(qconn, _info, _) = out else {
             panic!("observed source must yield Decision::Direct（rogue 被拒后正向腿成立）");
         };
         assert_eq!(
@@ -2938,7 +2948,7 @@ mod tests {
         .await
         .expect("loopback must not hang")
         .expect("loopback must establish Decision::Direct");
-        let Decision::Direct(_qconn, info) = out else {
+        let Decision::Direct(_qconn, info, _) = out else {
             panic!("loopback confirmed must yield Decision::Direct(qconn, DirectInfo)");
         };
         assert_eq!(info.outcome, "confirmed", "回环双向确认 → confirmed");

@@ -49,6 +49,9 @@ fn flash_on(pending: bool, focused: bool) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // T2 映射轨启用闸（fix-4）：portmap hermeticity 闸的生产放行点——启动首行显式
+    // 置开 = 产品默认可用（禁默认关）；测试/harness 进程不置即零组播零拨网关
+    std::env::set_var("AEROFOLD_PORTMAP", "1");
     // U-P-03 T1（plan §4）：MacosLauncher 引入面（LaunchAgent=macOS 自启项通道）
     #[cfg(desktop)]
     use tauri_plugin_autostart::MacosLauncher;
