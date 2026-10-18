@@ -34,6 +34,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
+use crate::portmap;
+
 /// 单条候选（server candidates.Candidate 镜像：type/ip/port/priority 四键 + C1 可选
 /// probe_port）。type 闭集 = lan|ipv4_srflx|ipv6|relay，权威校验在服务端 shape 闸——壳内不重复
 /// 闭集校验（转发载荷为服务端 kept 原文，T3 peers 过滤按 allowlist 取用）。
@@ -184,6 +186,9 @@ const PRIORITY_SRFLX: u32 = 110;
 /// D-3 判据收窄载体：port-only 差异观测（IP 同）时 srflx 项降值——介于 lan=100 与
 /// 满值 srflx=110 之间（C5/F-6：无可断言注记 → 钉 priority 载体）。
 const PRIORITY_SRFLX_DEGRADED: u32 = 105;
+/// T2 映射候选 priority 钉值（K2）：高于 srflx=110——映射腿是显式转发路径，NAT
+/// 确定性优于反射观测；wire 形不变（server filter 零改动）。
+const PRIORITY_PORTMAP: u32 = 120;
 
 /// STUN 最小实现常量（RFC 5389 子集，参照 server/internal/stunobs codec.go 只读
 /// 镜像——C.12 口径：Binding 请求 0x0001 / 成功响应 0x0101 / magic cookie
@@ -431,7 +436,21 @@ where
     let tokio_sock =
         to_tokio_udp(sock).map_err(|e| err(CODE_UDP_BLOCKED, format!("socket convert: {e}")))?;
     let stun = parse_stun_addrs(&opts.stun_servers).await;
-    let cands = generate_candidates(&tokio_sock, &stun).await?;
+    let mut cands = generate_candidates(&tokio_sock, &stun).await?;
+    // T2 映射轨（K5）：acquire 于候选生成 async 上下文内 await（禁 block_on 嵌套）；
+    // 置于生成之后 = 对称 NAT fail-fast 等早退臂不耗映射预算。local_port = punch
+    // socket 本地口（race 起跑点同源）。budget 恒 2s（portmap::PORTMAP_BUDGET 设计值）。
+    let portmap_lease = match tokio_sock.local_addr() {
+        Ok(a) => portmap::acquire_portmap(a.port(), portmap::PORTMAP_BUDGET).await,
+        Err(e) => return Err(err(CODE_UDP_BLOCKED, format!("local_addr: {e}"))),
+    };
+    if let Some(lease) = &portmap_lease {
+        // K2：映射候选 type/priority 单点在 portmap_candidate；合入复用 merge_unique
+        // 全值去重。lease 存活至 run_strict 收束——窗口覆盖候选上报 + punch 竞速 +
+        // QUIC 握手（全需映射转发的时段）；收束 Drop 即发 best-effort DeletePortMapping
+        //（显式 release 会话收尾接线与 renew = 后续任务，K5 挂起④）
+        merge_unique(&mut cands, vec![portmap_candidate(lease.mapped)]);
+    }
     report_candidates(http, &opts, &cands).await?;
 
     // 步③：peers 过滤——入场先 drain pending 表（候选先于 offer 竞态面）再并入
@@ -854,6 +873,23 @@ pub(crate) async fn generate_candidates(
         });
     }
     Ok(cands)
+}
+
+/// portmap 映射候选（K2，T2）：mapped IP ∈ RFC1918 → lan 型（双 NAT 外层 WAN 口
+/// 语义），否则 ipv4_srflx；priority=120 钉值（PRIORITY_PORTMAP）。wire 形不变
+///（server filter 零改动——type 闭集 lan|ipv4_srflx 原样复用）。
+fn portmap_candidate(mapped: SocketAddr) -> Cand {
+    let rfc1918 = match mapped.ip() {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(_) => false,
+    };
+    Cand {
+        kind: if rfc1918 { KIND_LAN } else { KIND_SRFLX }.to_string(),
+        ip: mapped.ip().to_string(),
+        port: mapped.port(),
+        priority: PRIORITY_PORTMAP,
+        probe_port: None, // 公告位于 report_candidates 统一注入
+    }
 }
 
 /// 单 server 一轮 Binding 探测：send_to 错误上抛（udp_blocked 判据）；读超时/非本
@@ -1944,6 +1980,35 @@ mod tests {
         );
         assert_eq!(pool.len(), 3, "全值同去重 + 异体并入恰三");
         assert_eq!(pool[0], cand("lan", "10.0.0.2", 7000), "首条原样保留");
+    }
+
+    /// T2（K2）：portmap 映射候选分型——RFC1918（10/8、172.16/12、192.168/16）→
+    /// lan 型；公网/边界外 → ipv4_srflx；priority=120 钉值。
+    #[test]
+    fn portmap_candidate_rfc1918_classification() {
+        let lan = portmap_candidate(SocketAddr::from(([192, 168, 5, 61], 39983)));
+        assert_eq!(lan.kind, "lan", "192.168/16 → lan 型");
+        assert_eq!(lan.priority, PRIORITY_PORTMAP, "priority=120 钉值");
+        assert_eq!(lan.ip, "192.168.5.22");
+        assert_eq!(lan.port, 39983);
+        assert_eq!(
+            portmap_candidate(SocketAddr::from(([203, 0, 113, 9], 39983))).kind,
+            "ipv4_srflx",
+            "公网映射 IP → srflx 型"
+        );
+        // RFC1918 三段闭集含边界（172.32/12 边界外 = srflx）
+        for ip in [[10u8, 0, 0, 1], [172, 16, 0, 1], [172, 31, 255, 254]] {
+            assert_eq!(
+                portmap_candidate(SocketAddr::from((ip, 1))).kind,
+                "lan",
+                "{ip:?} ∈ RFC1918 → lan 型"
+            );
+        }
+        assert_eq!(
+            portmap_candidate(SocketAddr::from(([172, 32, 0, 1], 1))).kind,
+            "ipv4_srflx",
+            "172.32/12 边界外 → srflx 型"
+        );
     }
 
     // ---------- T4 F：机会式回退（C3/GC1 回退闭集，lan-direct 批 T4） ----------

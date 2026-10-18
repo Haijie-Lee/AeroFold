@@ -23,6 +23,9 @@ pub mod identity;
 pub mod keyring;
 // GC-A7 移动副本生命周期（AN-06 T2）：picked 文件名/清扫纯函数，零平台
 pub mod picked;
+// T2（批 2026-10-18-nat-traversal-two-way）：portmap 候选生产者（K1/K5 契约；
+// K2 分型锚 strict_direct::portmap_candidate）
+pub mod portmap;
 pub mod presence;
 pub mod recv_answer;
 pub mod rest;
