@@ -70,19 +70,19 @@ docs/
 - **会话收尾 / 余量 <10G**：删三树 `debug/incremental/`（增量缓存是大头、纯可再生）。
 - **批关账（campaign gate）**：整删三树 `debug/`；清 `.gotmp` Go 缓存；核 `git worktree list` 无残留 worktree（UC-04 实证：worktree release 11G 撑盘）。
 - **e2e 跑完即清**：`/f/aero-e2e/` 下载载荷等大文件用后即删，小 fixture 保留。
-- **全量体检（2026-11-03 批新增）**：余量 <15G 或盘占用 >80% 时，按上表「可弃」列逐棵走**引用核查**（`grep` docs/.campaign/acceptance + `git check-ignore` + `git ls-files`），命中引用或属先例裁定保留的件一律改判 protected。实证：本批实收 33.2 GB（df 8.0G→42G），工作区 ~50G→15.3G。逐项清单见 `docs/plans/2026-11-03-disk-cleanup-plan.md`，台账 `.caliber/exec/2026-11-03-disk-cleanup/ruling.md`。
+- **全量体检（2026-11-03 批新增）**：余量 <15G 或盘占用 >80% 时，按上表「可弃」列逐棵走**四区引用核查**（`docs/` + `.campaign/evidence/` + `.campaign/program/` + `.caliber/exec/`，见「引用核查面必须全覆盖」），命中引用或属先例裁定保留的件一律改判 protected。**操作步骤走 runbook `docs/runbooks/workspace-cleanup.md`**。实证：本批实收 33.2 GB（df 8.0G→42G），工作区 ~50G→15.3G；台账 `.caliber/exec/2026-11-03-disk-cleanup/ruling.md`。
 
 ### 先例裁定优先（2026-11-03 批确立）
 
 清理前**必查历史批关账留痕**：后写的证据行可能改写先前的「随批关账清理」待裁项。
-实证两例：①`an08-mobile-ui.md:62`（待裁：uiforge「随批关账清理」）被同文件 **`:97`（裁定：保留 `.gotmp/ui-survey/`+`.gotmp/an08-t8/`，「证据面 reproducibility 指针，证据引用优先」）** 改写——读漏裁定行会误删证据指针；②`bundle-ops.md:62` 把 `.gotmp/artifacts/` 的 setup.exe 列为交付物台账条目 → 非临时件。
+实证两例：①**待裁项** `an08/execution-log.md:62`（uiforge「随批关账清理」）被**裁定** `an08-mobile-ui.md:97`（保留 `.gotmp/ui-survey/`+`.gotmp/an08-t8/`，「证据面 reproducibility 指针，证据引用优先」）改写——读漏裁定行会误删证据指针；`an08/execution-log.md:69`「前置四检」记 uiforge node_modules 在位，同族保留；②`bundle-ops.md:62` 把 `.gotmp/artifacts/` 的 setup.exe 列为交付物台账条目 → 非临时件。
 **判据**：同一目录内「待裁项」与「裁定结果」冲突时，以后者为准；跨批次则后批裁定优先。
 
 ### 引用核查面必须全覆盖（2026-11-03 批确立，含一次真实误删）
 
 本项目文档分布在**四处**，引用核查**必须同时扫**：`docs/`、`.campaign/evidence/`、**`.campaign/program/`（台账与裁定件）**、`.caliber/exec/`。
 实证误删：2026-11-03 清理批把 `.gotmp/an07/stop-screen.png` 判为「未归档、无引用」而删（258 KB，不可逆丢失）——因只 grep 了 `docs/` + `.campaign/evidence/`，**漏了 `.campaign/program/`**，而该 PNG 正被 `AN-07-pause-note.md:5` 与 `AN-08-refinement-ruling.md:7,12` 三处指认（AN-08 移动 UI 证据链的「系统级截屏」半边，全树无副本）。
-**纪律**：①「无引用」断言必须四区全扫后才可写下；②删前对**每个**候选跑一遍四区 grep，命中即改判 protected；③跨目录引用**同名不同件**（如 `stop-screen.png` vs `r3-recv-settings.png`）必须逐件按路径核对，不得按主题近似推定。
+**纪律**：①「无引用」断言必须四区全扫后才可写下；②删前对**每个**候选跑一遍四区 grep，命中即改判 protected；③跨目录引用**同名不同件**（如 `stop-screen.png` vs `r3-recv-settings.png`）必须逐件按路径核对，不得按主题近似推定。**逐步操作走 `docs/runbooks/workspace-cleanup.md`**（§3 四区核查 / §5 密钥 / §6 分批双验证 / §7 删后验收）。
 
 ### 红线
 
