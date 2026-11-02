@@ -38,10 +38,15 @@
 
 | 恢复尝试 | 结果 |
 |---|---|
-| 回收站 | 无（`Remove-Item -Force` 不入回收站） |
-| F: 卷影副本 | `vssadmin list shadows /for=F:` → **零命中** |
+| 回收站（Shell.Application 枚举） | 空（`Remove-Item -Force` 不入回收站） |
+| **回收站（`$I` 元数据全量扫）** | **零命中**——遍历全部 SID 目录下 `$I*` 元数据（内含原始路径 UTF-16LE），无一条含 `stop-screen` / `an07` / `gotmp`；全回收站无一件 258,343 B。**证：该件从未进过回收站** |
+| F: 卷影副本 | `vssadmin list shadows /for=F:` → **零命中**（「找不到满足查询的项目」） |
 | 仓内同名/同尺寸副本 | `find` 零命中 |
 | F:\backups（1.2 GB） | 与该件无关 |
+| F: 全盘精确字节扫描（`-size 258343c`，全深度） | 零命中 |
+
+**恢复路径判定的方法论坑（本次实测踩到）**：`find -size -260k -size +257k` 匹配的是**取整到 1K 块**的区间，不是精确字节——用它搜「同尺寸副本」会产出**假阳性**（本批命中 `page_014.png`，实测 264,473 B，原始路径 `F:\workspaces\fw_esp32_ecosystem\docs\protocol\_pdf_check`，与本项目无关）。
+**正确做法**：①用 `-size <N>c`（c = 字节）做精确字节筛选；②对回收站件读配对的 `$I` 元数据（`strings -el` 解 UTF-16LE 原始路径）交叉确认来源；③两者都过才认候选。
 
 **影响面（诚实界定）**：`.gotmp/ui-survey/` 的 9 屏 CDP 截图（`r0`–`r4`/`s0`–`s4`）+ `metrics.json` 全部在盘 → AN-08 证据链「9 屏 CDP 截图 + metrics.json」半边**完整**；丢失的仅是「系统级截屏」这一补充视角（真机系统层状态栏压顶的原生取证）。AN-08-refinement-ruling.md:7 那句「资产 = A + B」现在半边悬空。
 

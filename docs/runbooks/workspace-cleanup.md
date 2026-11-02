@@ -106,6 +106,8 @@ Remove-Item -LiteralPath '<path>' -Recurse -Force
 交付件完整性抽验：`md5sum server/delivery/dist/images/*.tar.gz` 与删前同值。
 
 > **度量口径**：`Get-ChildItem | Measure-Object -Sum Length` 记的是**逻辑大小**，`df` 才是实收——两者可差数 GB（稀疏/共享计量）。**验收一律以 `df` 为准**，不要为「对齐估算值」去凑数。
+>
+> **找「同尺寸副本」时**：`find -size -260k -size +257k` 匹配的是**取整到 1K 块**的区间，会出假阳性（实测命中过一个 264,473 B 的他项目文件）。用 `-size <N>c`（c = 字节）做精确筛选；对回收站件还要读配对的 `$I` 元数据（`strings -el` 解 UTF-16LE 原始路径）确认来源。
 
 ## 8. 留痕
 
