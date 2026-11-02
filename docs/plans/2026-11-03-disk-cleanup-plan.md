@@ -79,7 +79,9 @@ F:  150G total, 142G used, 8.0G avail, 95%
 | `.gotmp/t8-logcat.txt` | 42.4 MB | AN-08 调试 logcat；证据本体在 `.campaign/evidence/android/an08/`；唯一引用是 `2026-10-17-relay-retry-…-plan.md:353` 的**实时重定向落点**（命令目标，非既有件依赖） |
 | `.gotmp/pw-scratch/` | 13.0 MB | Playwright 临时 scratch；零引用 |
 | `.gotmp/an07/recv-pc-v2/` | 60.0 MB | 证据 `34-send-leg-v2-md5.txt` 末行明写「physical file retained at recv-pc-v2/ for re-review; **delete on unit closure**」；AN-07 已 `unit_end` → 授权删 |
-| `.gotmp/an07/screen-now5.png` + `stop-screen.png` | 4.7 MB | 未归档、无引用 |
+
+> **勘误（2026-11-03 独立审查后）**：本节原写 `.gotmp/an07/screen-now5.png` + `stop-screen.png`「未归档、**无引用**」——**该断言对 `stop-screen.png` 不成立**。独立审查席实测：`stop-screen.png` 被 `.campaign/program/AN-07-pause-note.md:5` 与 `.campaign/program/AN-08-refinement-ruling.md:7,12` 三处指认（AN-08 移动 UI 证据链的「系统级截屏」半边，与 `.gotmp/ui-survey/` 的 9 屏 CDP 截图并列为证据资产对），且 `.campaign` 全树 **无副本**（`find` 零命中）。该两文件**已在本批删除**（258,343 B + 4,745,310 B）。恢复路径实测**不存在**：回收站无、F: 无卷影副本（`vssadmin list shadows` 零命中）、仓内无同名/同尺寸副本。
+> 影响面：`.gotmp/ui-survey/` 的 9 屏 CDP 截图（`r0`–`r4`/`s0`–`s4`）与 `metrics.json` **仍全部在盘**，故 AN-08 证据链的「9 屏 CDP 截图 + metrics.json」半边完整；丢失的仅是「系统级截屏」这一补充视角（状态栏压顶的原生层证据）。**该丢失不可逆**，详见 ruling 复量-3。
 
 **Tier D 剔除项**（先例裁定优先，见 ruling 复量-2）：
 

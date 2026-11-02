@@ -78,6 +78,12 @@ docs/
 实证两例：①`an08-mobile-ui.md:62`（待裁：uiforge「随批关账清理」）被同文件 **`:97`（裁定：保留 `.gotmp/ui-survey/`+`.gotmp/an08-t8/`，「证据面 reproducibility 指针，证据引用优先」）** 改写——读漏裁定行会误删证据指针；②`bundle-ops.md:62` 把 `.gotmp/artifacts/` 的 setup.exe 列为交付物台账条目 → 非临时件。
 **判据**：同一目录内「待裁项」与「裁定结果」冲突时，以后者为准；跨批次则后批裁定优先。
 
+### 引用核查面必须全覆盖（2026-11-03 批确立，含一次真实误删）
+
+本项目文档分布在**四处**，引用核查**必须同时扫**：`docs/`、`.campaign/evidence/`、**`.campaign/program/`（台账与裁定件）**、`.caliber/exec/`。
+实证误删：2026-11-03 清理批把 `.gotmp/an07/stop-screen.png` 判为「未归档、无引用」而删（258 KB，不可逆丢失）——因只 grep 了 `docs/` + `.campaign/evidence/`，**漏了 `.campaign/program/`**，而该 PNG 正被 `AN-07-pause-note.md:5` 与 `AN-08-refinement-ruling.md:7,12` 三处指认（AN-08 移动 UI 证据链的「系统级截屏」半边，全树无副本）。
+**纪律**：①「无引用」断言必须四区全扫后才可写下；②删前对**每个**候选跑一遍四区 grep，命中即改判 protected；③跨目录引用**同名不同件**（如 `stop-screen.png` vs `r3-recv-settings.png`）必须逐件按路径核对，不得按主题近似推定。
+
 ### 红线
 
 删除仅限上表「可弃」项；任何 `release/`、`node_modules`、`.git`、源码、`docs` 一律不动；删除前先 `tasklist` 核无 cargo/rustc/tauri 在跑；删后 `df` + `git status` 双验证留痕。
