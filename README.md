@@ -48,6 +48,12 @@
 - 架构真相单页：`docs/architecture/`（p2p-direct-path / relay-limits / wire-contract-transfer / wire-contract-relay / tls-pq）
 - 决策与复盘：`docs/adr/`、`docs/learnings/`（INDEX 检索）；排期与已知问题：`docs/TODO.md`、`docs/known-issues.md`
 
+## 公开版说明
+
+- 本仓库自 2026-11-29 起以 **MIT 许可**公开（见 [LICENSE](LICENSE)）。发布前已对**全部历史提交**做基础设施标识清洗：一切可定位到具体机器的标识（公网 IP、云实例 ID、内网地址、SSH 私钥名）已替换为占位符（RFC 5737 文档保留段等）。**占位符不可路由**——运维类文档中的地址需按本地运维手册还原后再执行。
+- 客户端内置默认服务器基址（`TAURI_DEFAULT_SERVER`）同为占位符；自建部署请按 [docs/runbooks/server-self-host.md](docs/runbooks/server-self-host.md) 换绑，或以 `AEROFOLD_SERVER_URL` 环境变量 / 应用内设置覆盖。
+- `server/cmd/server/main.go` 的 `devDefaultAuthPrivkey` / `devDefaultKeyPepper` 是**仅限本地开发**的默认值：服务端 `secretGuard()` 命中即拒绝启动（除非显式设 `AEROFOLD_ALLOW_INSECURE_DEFAULTS=1`），生产部署必须自带 `.env` 机密。
+
 ## 编辑约定
 
 - 本文件只写不易变内容：定位、入口、稳定路径。易变事实（数值/进度/发布态）一律只给指针，唯一真源在对应 runbook 或 docs/TODO.md。
@@ -55,4 +61,4 @@
 
 ---
 
-> 私人项目，未开源。安装包未签名/未公证，仅自用与小范围分发（安装绕行 → bundle-ops.md）。
+> 开源项目（MIT）。安装包尚未签名/未公证，自行分发前请评估安装绕行（→ bundle-ops.md）。

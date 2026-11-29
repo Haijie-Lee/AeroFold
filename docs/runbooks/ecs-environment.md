@@ -1,5 +1,7 @@
 # ECS 网络环境与软件助手手册
 
+> ⚠️ **公开版占位符**：本文件中的实例公网 IP / instance-id / Tailscale 地址 / SSH 私钥名，均已在公开化时替换为占位符（裁定与理由见 [../adr/ADR-0010-public-release-and-secret-sanitization.md](../adr/ADR-0010-public-release-and-secret-sanitization.md)）。**占位符不可路由**——按本文件操作前，先按本地运维手册（`.caliber/exec/2026-11-29-public-repo-publish/mapping.md`，不入 git）把占位符还原为真实值。
+
 适用：AeroFold 两台阿里云 ECS（cn-beijing）的日常运维——网络诊断入口、云助手/workbench、镜像源矩阵、mihomo 兜底代理。
 建立：2026-09-23（U-M1-06 期间实战复盘）。中继部署面操作见 [relay-operations.md](relay-operations.md)；部署操作陷阱见 [../learnings/2026-09-22-ecs-deploy-chain-pitfalls.md](../learnings/2026-09-22-ecs-deploy-chain-pitfalls.md)。
 

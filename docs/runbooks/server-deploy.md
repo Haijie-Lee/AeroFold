@@ -1,5 +1,6 @@
 # server-deploy — 生产服务器重部署 runbook
 
+> ⚠️ **公开版占位符**：下文与本 runbook 内的一切实例地址均为占位符（公开化清洗，见 [../adr/ADR-0010-public-release-and-secret-sanitization.md](../adr/ADR-0010-public-release-and-secret-sanitization.md)）。**占位符不可路由**；`ssh` 别名 `ecs-prod` 须在本地 `~/.ssh/config` 存在且指向真实主机，地址按本地运维手册（`.caliber/exec/2026-11-29-public-repo-publish/mapping.md`，不入 git）还原。
 > **何时跑**：server/** 任何 merge 到 main 之后（本 runbook 立项原因 = 2026-09-29 history 端点合入后未重部署，生产 404 漂移一整天，见 docs/TODO.md 2026-09-29 行）。
 > **生产形态**：阿里云北京 ECS `203.0.113.10`（ssh 别名 `ecs-prod`，root，~/.ssh/config 已配）；部署根 `/opt/aerofold`——**文件拷贝式部署，不是 git 仓**；容器栈 = docker compose（项目名 server， working_dir `/opt/aerofold/server`）。
 > 实证：2026-09-29 history 端点部署即用本 runbook 步骤原样跑通。
